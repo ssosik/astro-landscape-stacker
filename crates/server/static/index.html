@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>astro-stacker</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f6f6f4; --fg: #1d1d1f; --muted: #6b6b70; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #0d0f14; --fg: #e8e8ea; --muted: #9a9aa2; } }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg);
+         color: var(--fg); font: 16px/1.5 system-ui, sans-serif; padding: 0 16px; }
+  main { max-width: 36rem; }
+  h1 { font-weight: 600; letter-spacing: -0.01em; margin-bottom: 0.25rem; }
+  p { color: var(--muted); }
+  code { font-size: 0.9em; }
+</style>
+</head>
+<body>
+<main>
+  <h1>astro-stacker</h1>
+  <p>Self-hosted nightscape stacking. The server is running; the upload and stacking UI
+     arrives in milestone M2.</p>
+  <p id="health">Checking server…</p>
+</main>
+<script>
+fetch("/api/health").then(r => r.json()).then(h => {
+  document.getElementById("health").textContent = `Server ${h.status}, version ${h.version}, data in ${h.data_dir}.`;
+}).catch(() => { document.getElementById("health").textContent = "Health check failed."; });
+</script>
+</body>
+</html>

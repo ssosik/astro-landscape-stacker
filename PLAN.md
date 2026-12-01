@@ -80,12 +80,15 @@ astro-stacker/
     imageio/                 raw/DNG decode, TIFF/EXR/PNG read+write, ICC, EXIF orientation
     adjust/                  region compositing + adjustments; builds for native and wasm32
     server/                  axum app, job runner, project store, tile pyramids
-    ui/                      Leptos app compiled to wasm (trunk)
+    ui/                      Leptos app compiled to wasm (trunk); not created yet (M2, see
+                             "Decisions" below)
     cli/                     `astro-stack` command line: runs the engine headless (parity tests,
                              scripting, and a fallback when the UI isn't needed)
   reference/python/          the prototype being ported (read-only reference)
   testdata/                  real batches + Python reference outputs (not in git, see README)
+  scripts/                   rawpy reference decode, parity checks, CI batch generator (uv)
   docker/                    Dockerfile (multi-stage: build Rust + wasm, slim runtime image)
+  compose.yaml               `docker compose up --build`, named volume for /data
 ```
 
 ## Engine: porting the Python pipeline
@@ -95,7 +98,7 @@ Stage by stage. Each row names the Python function, so the port can be checked a
 | # | Stage | Python | Rust plan | Notes |
 |---|---|---|---|---|
 | 1 | Discover inputs, pair exports with raws, read EXIF (real bulb time) | `discover`, `load_frame` | `imageio::discover` | Sony bulb: the real exposure is in EXIF ExposureTime; the maker note says 30 s |
-| 2 | Decode raw / DNG / TIFF to linear RGB float, apply orientation | `develop_raw` (LibRaw via rawpy), `load_tiff`, `icc_trc` | `rawler` for ARW and DNG; fall back to LibRaw via FFI if `rawler`'s demosaic or colour is not good enough; `tiff` crate; `lcms2` for ICC curves | DxO DNGs are linear, already demosaiced and lens-corrected |
+| 2 | Decode raw / DNG / TIFF to linear RGB float, apply orientation | `develop_raw` (LibRaw via rawpy), `load_tiff`, `icc_trc` | **Done for DxO DNGs (M0):** `imageio::raw` (`rawler` decode + dcraw's colour pipeline), `imageio::tiff`, `imageio::icc` (ICC TRC parser ported; no `lcms2` needed so far). ARW needs a demosaic (M5) | DxO DNGs are linear, already demosaiced and lens-corrected. Matches rawpy within 3/65535 on batch03b and batch06a |
 | 3 | Hot-pixel repair across frames | `fix_hot_pixels` | `engine::hotpix` | |
 | 4 | Automatic sky mask on the median frame | `auto_sky_mask`, `refine_branches`, `_water` | `engine::mask` | Otsu, morphology, connected components, distance transforms |
 | 5 | Ground registration on the horizon silhouette (multi-scale ECC, robust init) | `ecc_align`, `robust_ecc`, `ground_homographies`, `horizon_band` | `engine::ground_align`: port ECC (~300 lines) on `nalgebra` | Hardest numerical port. `opencv` crate as a feature-gated fallback |
@@ -242,8 +245,12 @@ stacking.
   unedited to edited layers to reproduce the user's PhotoLab edit. Keep it as a test:
   apply a strong shadow lift and saturation boost to the layers, then check for halos and
   rims at region edges.
-- **CI:** only unit tests and a downscaled batch (frames binned 4×, created by a script
-  from `testdata/`). Full-size runs are local (`cargo test --release -- --ignored`).
+- **CI:** only unit tests and a downscaled batch (frames binned, created by
+  `scripts/make_ci_batch.py` from `testdata/`). Full-size runs are local
+  (`cargo test --release -- --ignored`, `scripts/check_decode_parity.sh`).
+  - Open: where the CI batch lives. 4× binning gives 67 MB for batch15a's 4 frames (float
+    TIFF, zlib), too big for git. Options: 8× binning, Git LFS, or a release asset fetched
+    by CI.
 
 ## Milestones
 
@@ -263,6 +270,28 @@ demo and an exit check.
 **Total: about 5–7 months part-time.** M0–M2 alone, about 2.5 months, already replaces the
 terminal step and is a natural point to review the plan.
 
+## Status
+
+**M0 (scaffold): done, 2026-12-01.**
+- Workspace: `engine` (`Image`, orientation, diff statistics), `imageio` (DNG decode, TIFF
+  read/write, ICC curves), `adjust` (empty), `server` (landing page, `/api/health`), `cli`
+  (`astro-stack decode`, `astro-stack compare`).
+- Exit checks:
+  - `docker compose up --build` serves the landing page (Docker Desktop, Apple Silicon).
+  - DNG → TIFF matches rawpy: max difference 3/65535 on batch03b and batch06a
+    (`scripts/check_decode_parity.sh`). The remainder is LibRaw's integer truncation.
+- CI workflow (fmt, clippy, tests, Docker build) is written; it runs once there is a GitHub
+  remote.
+- Findings:
+  - `rawler` decodes DxO's LinearRaw DNGs (0.2 s per frame). LibRaw's colour for them is
+    dcraw's `cam_xyz_coeff` on the D65 `ColorMatrix`, with as-shot WB normalised to a
+    minimum of 1 and clipping after WB and after the matrix; `imageio::raw` reproduces it.
+  - Linear 16-bit output has no embedded profile yet, so viewers assume sRGB. Embedding a
+    linear profile comes with stage 14.
+  - `rawler` is LGPL-2.1, so it constrains the project licence (see below).
+
+**Next: M1**, starting with stage 1 (discovery, EXIF bulb time) and stage 3 (hot pixels).
+
 ## Risks and open questions
 
 - **ECC port accuracy** (M1). Ground alignment is what makes tracked shots work. Mitigation:
@@ -279,9 +308,14 @@ terminal step and is a natural point to review the plan.
 - **Segment Anything model size and licence.** It's optional; decide at M3 after trying
   superpixel tools.
 
-**Decisions to make before M0**
+**Open decisions** (none blocked M0)
 1. UI framework: Leptos (all-Rust) or TypeScript (Svelte/React) plus a wasm `adjust` module.
+   Needed by M2; the M0 landing page is plain HTML served by the server.
 2. Upload size and retention limits; whether to keep the original raws after stacking.
-3. Licence for the project, and whether it will be published.
+   Needed by M2.
+3. Licence for the project, and whether it will be published. Every dependency so far is
+   permissive (MIT / Apache-2.0 / BSD / Zlib) except `rawler` (LGPL-2.1). Later candidates:
+   LibRaw (LGPL-2.1 or CDDL), lensfun (LGPL-3; its database is CC BY-SA 3.0), Segment
+   Anything (Apache-2.0).
 4. Whether the Python skills keep evolving in parallel. If so, port every Python fix and
    add a parity case for it.

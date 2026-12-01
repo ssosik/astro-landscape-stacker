@@ -1,0 +1,17 @@
+[package]
+name = "cli"
+description = "astro-stack: run the stacking engine from the command line"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "astro-stack"
+path = "src/main.rs"
+
+[dependencies]
+engine.workspace = true
+imageio.workspace = true
+anyhow.workspace = true
+clap.workspace = true

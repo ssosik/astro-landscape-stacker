@@ -1,0 +1,16 @@
+# docker compose up --build    then open http://localhost:8080
+# Give Docker Desktop at least 16 GB of memory for full-size stacks (see PLAN.md).
+services:
+  astro-stacker:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    ports:
+      - "8080:8080"
+    volumes:
+      # a named volume, not a bind mount: macOS file sharing is slow for multi-GB files
+      - astro-data:/data
+    restart: unless-stopped
+
+volumes:
+  astro-data:

@@ -1,0 +1,10 @@
+//! Stacking algorithms on in-memory image buffers. No file I/O, no async: callers (the `cli`
+//! and the `server`) decode inputs with `imageio` and hand this crate plain buffers.
+//!
+//! The pipeline is a port of `reference/python/milky_way_stack.py`; see `PLAN.md` for the
+//! stage-by-stage mapping.
+
+pub mod image;
+pub mod stats;
+
+pub use image::Image;

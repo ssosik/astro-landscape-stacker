@@ -1,0 +1,6 @@
+# keep the build context small: test data is ~4.5 GB
+/testdata
+/target
+/.git
+/reference
+**/.DS_Store

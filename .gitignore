@@ -1,5 +1,6 @@
 /target/
 /dist/
+/data/
 # test data is large (~4.5 GB of raws and reference TIFFs); keep only its README in git
 /testdata/**
 !/testdata/README.md

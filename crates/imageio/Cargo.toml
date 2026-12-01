@@ -1,0 +1,15 @@
+[package]
+name = "imageio"
+description = "Raw/DNG decode and TIFF read/write into linear float images"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+engine.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+rawler.workspace = true
+tiff.workspace = true
+rayon.workspace = true
