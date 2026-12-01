@@ -17,6 +17,8 @@ target/release/astro-stack stack frames/*.tif --ground-frame untracked.tif -o ou
 target/release/astro-stack stack --help                                # all options
 
 docker compose up --build                                              # web UI on http://localhost:8080
+
+cd crates/ui && trunk build --release                                  # the UI for a local astro-server
 ```
 
 `stack` does what `reference/python/milky_way_stack.py` does, with the same options and outputs:
@@ -35,7 +37,9 @@ TIFFs decode today; Bayer raws (ARW, ...) need the demosaic planned for M5.
 - `crates/imageio`: raw/DNG decode (rawler, LibRaw-matching colour), TIFF/PNG/JPEG output, ICC curves.
 - `crates/adjust`: region compositing and adjustments (M4; empty for now).
 - `crates/server`: axum web server (`astro-server`): projects, resumable uploads, stacking jobs
-  with live progress over a WebSocket, results (API in `crates/server/src/api.rs`). UI to come.
+  with live progress over a WebSocket, results and viewer tiles (API in `crates/server/src/api.rs`).
+- `crates/api`: the API's JSON types, shared by the server and the UI.
+- `crates/ui`: the browser UI (Leptos, wasm32; its own workspace, built with `trunk`).
 - `crates/cli`: `astro-stack` command line.
 - `scripts/`: `rawpy_decode.py` (reference decode), `check_decode_parity.sh` (M0 check against
   rawpy), `make_ci_batch.py` (downscaled batches for CI), and `parity/` (each stage of the Python

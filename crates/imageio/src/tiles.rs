@@ -9,32 +9,13 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
+pub use api::{Level, PyramidInfo};
 use engine::{Image, Plane};
 use rayon::prelude::*;
-use serde::{Deserialize, Serialize};
 
 use crate::out::Stretch;
 
 pub const TILE: usize = 512;
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Level {
-    pub width: usize,
-    pub height: usize,
-    pub columns: usize,
-    pub rows: usize,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PyramidInfo {
-    pub width: usize,
-    pub height: usize,
-    pub tile: usize,
-    /// "jpg" or "png".
-    pub format: String,
-    /// Level 0 is full resolution.
-    pub levels: Vec<Level>,
-}
 
 /// How a layer's samples become 8-bit tiles.
 pub enum Render<'a> {

@@ -5,22 +5,8 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct FrameMeta {
-    pub make: Option<String>,
-    pub model: Option<String>,
-    pub lens: Option<String>,
-    /// Exposure time in seconds (EXIF ExposureTime: on Sony bulb exposures this is the real
-    /// duration, while the maker note says 30 s).
-    pub exposure_s: Option<f64>,
-    pub aperture: Option<f64>,
-    pub iso: Option<u32>,
-    pub focal_mm: Option<f64>,
-    /// Capture time, `YYYY-MM-DDTHH:MM:SS[.fff][±HH:MM]` (local time as the camera recorded it).
-    pub taken: Option<String>,
-}
+pub use api::FrameMeta;
 
 /// EXIF `YYYY:MM:DD HH:MM:SS` plus sub-seconds and offset, as ISO 8601.
 pub fn iso_time(dt: &str, subsec: Option<&str>, offset: Option<&str>) -> Option<String> {

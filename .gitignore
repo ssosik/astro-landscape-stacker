@@ -5,3 +5,5 @@
 /testdata/**
 !/testdata/README.md
 .DS_Store
+/crates/ui/dist/
+/crates/ui/target/

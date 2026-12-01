@@ -1,0 +1,97 @@
+//! The project list: create a project (one per batch of frames), open one.
+
+use api::{JobState, Project};
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use leptos_router::hooks::use_navigate;
+
+use crate::{api as http, fmt};
+
+#[component]
+pub fn ProjectsPage() -> impl IntoView {
+    let projects = RwSignal::new(None::<Vec<Project>>);
+    let error = RwSignal::new(None::<String>);
+    let name = RwSignal::new(String::new());
+    let navigate = use_navigate();
+
+    let load = move || {
+        spawn_local(async move {
+            match http::get::<Vec<Project>>("/api/projects").await {
+                Ok(v) => projects.set(Some(v)),
+                Err(e) => error.set(Some(e)),
+            }
+        })
+    };
+    load();
+
+    let create = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let n = name.get_untracked();
+        if n.trim().is_empty() {
+            return;
+        }
+        let navigate = navigate.clone();
+        spawn_local(async move {
+            match http::post_json::<_, Project>("/api/projects", &serde_json::json!({ "name": n })).await {
+                Ok(p) => navigate(&format!("/p/{}", p.id), Default::default()),
+                Err(e) => error.set(Some(e)),
+            }
+        });
+    };
+
+    view! {
+        <section class="card">
+            <h1>"Projects"</h1>
+            <p class="muted">
+                "One project per batch: upload its frames, stack them, inspect the result and its layers."
+            </p>
+            <form class="row" on:submit=create>
+                <input
+                    type="text"
+                    placeholder="Name, e.g. Lake, 11 Sep, batch 3"
+                    prop:value=move || name.get()
+                    on:input=move |ev| name.set(event_target_value(&ev))
+                />
+                <button type="submit" class="primary">"New project"</button>
+            </form>
+            <Show when=move || error.get().is_some()>
+                <p class="error">{move || error.get()}</p>
+            </Show>
+        </section>
+        <section class="card">
+            {move || match projects.get() {
+                None => view! { <p class="muted">"Loading…"</p> }.into_any(),
+                Some(v) if v.is_empty() => view! { <p class="muted">"No projects yet."</p> }.into_any(),
+                Some(v) => view! {
+                    <ul class="projects">
+                        {v.into_iter().map(|p| {
+                            let (cls, label) = job_label(&p);
+                            view! {
+                                <li>
+                                    <a href=format!("/p/{}", p.id)>{p.name.clone()}</a>
+                                    <span class=format!("badge {cls}")>{label}</span>
+                                    <span class="muted small">{format!("created {}", fmt::when(p.created))}</span>
+                                </li>
+                            }
+                        }).collect_view()}
+                    </ul>
+                }.into_any(),
+            }}
+        </section>
+    }
+}
+
+pub fn job_label(p: &Project) -> (&'static str, String) {
+    match &p.job {
+        None => ("idle", "Not stacked yet".into()),
+        Some(j) => match j.state {
+            JobState::Queued => ("busy", "Queued".into()),
+            JobState::Running => ("busy", format!("Stacking: {} ({:.0}%)", j.stage, j.progress * 100.0)),
+            JobState::Done => {
+                ("done", format!("Stacked {}", j.finished_at.map(fmt::when).unwrap_or_default()))
+            }
+            JobState::Failed => ("failed", "Stack failed".into()),
+            JobState::Interrupted => ("failed", "Interrupted".into()),
+        },
+    }
+}

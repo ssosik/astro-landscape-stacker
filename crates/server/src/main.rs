@@ -1,5 +1,6 @@
 //! astro-stacker web server (see lib.rs). Configuration from the environment: ASTRO_DATA
-//! (default ./data), ASTRO_ADDR (default 0.0.0.0:8080).
+//! (default ./data), ASTRO_ADDR (default 0.0.0.0:8080), ASTRO_UI_DIR (the built UI; default
+//! crates/ui/dist when it exists, for development from the repository).
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -22,7 +23,15 @@ async fn main() -> Result<()> {
         .parse()
         .context("ASTRO_ADDR must be host:port")?;
 
-    let state = server::start(server::Config::new(data_dir.clone()))?;
+    let mut cfg = server::Config::new(data_dir.clone());
+    cfg.ui_dir = std::env::var_os("ASTRO_UI_DIR")
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from("crates/ui/dist")).filter(|d| d.join("index.html").is_file()));
+    match &cfg.ui_dir {
+        Some(d) => tracing::info!("serving the UI from {}", d.display()),
+        None => tracing::warn!("no UI build found (set ASTRO_UI_DIR, or run `trunk build` in crates/ui)"),
+    }
+    let state = server::start(cfg)?;
     let app = server::app(state);
     let listener = tokio::net::TcpListener::bind(addr).await.with_context(|| format!("binding {addr}"))?;
     tracing::info!("astro-stacker listening on http://{addr}, data in {}", data_dir.display());

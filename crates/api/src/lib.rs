@@ -1,0 +1,160 @@
+//! JSON types of the astro-stacker HTTP API (see `server::api` for the routes), shared by the
+//! server and the browser UI. Plain serde types only, so they compile for wasm32 too.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+/// The viewer's layers, by name.
+pub const LAYERS: &[&str] = &["result", "sky", "ground", "matte", "skycount"];
+
+/// What a client receives over a project's event stream (`GET …/events`, WebSocket).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Event {
+    /// A log line, `t` seconds after the job started.
+    Log { t: f64, message: String },
+    /// The stage the pipeline is in and the estimated fraction done.
+    Progress { stage: String, fraction: f32 },
+    /// The job's state changed.
+    Status { state: JobState, error: Option<String> },
+}
+
+/// An uploaded frame (or a partial upload).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct FrameFile {
+    pub name: String,
+    pub size: u64,
+    pub complete: bool,
+    /// Exposure, ISO, capture time, ... (read when the upload completed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<FrameMeta>,
+}
+
+/// Frame metadata: exposure, aperture, ISO, focal length, capture time, camera and lens.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FrameMeta {
+    pub make: Option<String>,
+    pub model: Option<String>,
+    pub lens: Option<String>,
+    /// Exposure time in seconds (EXIF ExposureTime: on Sony bulb exposures this is the real
+    /// duration, while the maker note says 30 s).
+    pub exposure_s: Option<f64>,
+    pub aperture: Option<f64>,
+    pub iso: Option<u32>,
+    pub focal_mm: Option<f64>,
+    /// Capture time, `YYYY-MM-DDTHH:MM:SS[.fff][±HH:MM]` (local time as the camera recorded it).
+    pub taken: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Job {
+    pub state: JobState,
+    pub queued_at: f64,
+    pub started_at: Option<f64>,
+    pub finished_at: Option<f64>,
+    /// 0..1, from the stage the pipeline is in.
+    pub progress: f32,
+    pub stage: String,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum JobState {
+    Queued,
+    Running,
+    Done,
+    Failed,
+    /// The server stopped while the job was queued or running.
+    Interrupted,
+}
+
+impl JobState {
+    pub fn active(self) -> bool {
+        matches!(self, JobState::Queued | JobState::Running)
+    }
+}
+
+/// One level of a tile pyramid.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Level {
+    pub width: usize,
+    pub height: usize,
+    pub columns: usize,
+    pub rows: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub created: f64,
+    #[serde(default)]
+    pub settings: Settings,
+    #[serde(default)]
+    pub job: Option<Job>,
+    /// When the uploaded raws will be deleted (2 hours after a stack finishes).
+    #[serde(default)]
+    pub raws_delete_after: Option<f64>,
+    /// When they were deleted (a new stack then needs a new upload).
+    #[serde(default)]
+    pub raws_deleted_at: Option<f64>,
+    /// Metadata of each uploaded frame, by file name.
+    #[serde(default)]
+    pub frame_meta: BTreeMap<String, FrameMeta>,
+}
+
+impl Project {
+    pub fn busy(&self) -> bool {
+        self.job.as_ref().is_some_and(|j| j.state.active())
+    }
+}
+
+/// A tile pyramid (`…/tiles/{layer}/info.json`): level 0 is full resolution, each further level
+/// half the size; tiles are `tile` px square, smaller at the right and bottom edges.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PyramidInfo {
+    pub width: usize,
+    pub height: usize,
+    pub tile: usize,
+    /// "jpg" or "png".
+    pub format: String,
+    pub levels: Vec<Level>,
+}
+
+/// Stack settings: the options of `astro-stack stack`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Settings {
+    pub kappa: f32,
+    pub ground_tol: f64,
+    pub edge: usize,
+    pub level_scale: f64,
+    /// Restore trails at least this long (px); None removes them.
+    pub keep_streaks: Option<f64>,
+    /// Composite with the binary mask blurred by this many px instead of the soft matte.
+    pub hard_mask: Option<f64>,
+    /// Reference frame (file name or stem); default the middle frame.
+    pub reference: Option<String>,
+    /// File name of a single frame for the ground (an untracked exposure); left out of the stack.
+    pub ground_frame: Option<String>,
+    /// File names left out of the stack.
+    pub excluded: Vec<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            kappa: 3.0,
+            ground_tol: 0.20,
+            edge: 6,
+            level_scale: 32.0,
+            keep_streaks: None,
+            hard_mask: None,
+            reference: None,
+            ground_frame: None,
+            excluded: Vec::new(),
+        }
+    }
+}

@@ -4,3 +4,5 @@
 /.git
 /reference
 **/.DS_Store
+/crates/ui/target
+/crates/ui/dist

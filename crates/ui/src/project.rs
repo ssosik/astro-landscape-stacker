@@ -1,0 +1,471 @@
+//! A project: upload frames, choose which to stack, stack with live progress, view the result.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use api::{Event, FrameFile, JobState, Project, Settings};
+use futures::StreamExt;
+use gloo_net::websocket::Message;
+use gloo_net::websocket::futures::WebSocket;
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use leptos_router::hooks::{use_navigate, use_params_map};
+use wasm_bindgen::JsCast;
+
+use crate::api::{self as http, Output};
+use crate::upload::{is_frame, upload_file};
+use crate::viewer::Viewer;
+use crate::{fmt, projects::job_label};
+
+/// Upload progress of a batch of files.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Uploading {
+    file: String,
+    done_files: usize,
+    files: usize,
+    sent: f64,
+    total: f64,
+}
+
+#[component]
+fn FrameTable(
+    frames: RwSignal<Vec<FrameFile>>,
+    project: RwSignal<Option<Project>>,
+    save_settings: impl Fn(Box<dyn FnOnce(&mut Settings)>) + Copy + Send + Sync + 'static,
+    delete_frame: impl Fn(String) + Copy + Send + Sync + 'static,
+    busy: impl Fn() -> bool + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let settings = move || project.with(|p| p.as_ref().map(|p| p.settings.clone()).unwrap_or_default());
+    view! {
+        <Show when=move || !frames.with(Vec::is_empty) fallback=|| view! { <p class="muted">"No frames yet."</p> }>
+            <table class="frames">
+                <thead>
+                    <tr>
+                        <th title="Stack this frame">"Stack"</th>
+                        <th>"File"</th><th>"Time"</th><th>"Exposure"</th><th>"Aperture"</th><th>"ISO"</th>
+                        <th>"Focal"</th><th>"Size"</th>
+                        <th title="Take the whole ground from this one frame (an untracked exposure)">"Ground frame"</th>
+                        <th title="Align everything to this frame (default: the middle one)">"Reference"</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <For each=move || frames.get() key=|f| (f.name.clone(), f.size, f.complete) let:f>
+                        {
+                            let m = f.meta.clone().unwrap_or_default();
+                            let (n1, n2, n3, n4, n5) = (f.name.clone(), f.name.clone(), f.name.clone(), f.name.clone(), f.name.clone());
+                            let n1b = n1.clone();
+                            let excluded = move || settings().excluded.contains(&n1);
+                            let excluded_row = move || settings().excluded.contains(&n1b);
+                            let ground = move || settings().ground_frame.as_deref() == Some(n2.as_str());
+                            let reference = move || settings().reference.as_deref() == Some(n3.as_str());
+                            view! {
+                                <tr class:excluded=excluded_row class:partial=!f.complete>
+                                    <td>
+                                        <input type="checkbox" prop:checked=move || !excluded() disabled=move || busy() || !f.complete
+                                            on:change=move |_| { let n = n4.clone(); save_settings(Box::new(move |s| {
+                                                if let Some(i) = s.excluded.iter().position(|x| *x == n) { s.excluded.remove(i); } else { s.excluded.push(n); }
+                                            })) }/>
+                                    </td>
+                                    <td>{f.name.clone()}{(!f.complete).then(|| view! { <span class="badge busy">"partial"</span> })}</td>
+                                    <td>{fmt::taken(&m)}</td>
+                                    <td>{fmt::exposure(&m)}</td>
+                                    <td>{fmt::aperture(&m)}</td>
+                                    <td>{fmt::iso(&m)}</td>
+                                    <td>{fmt::focal(&m)}</td>
+                                    <td class="num">{fmt::bytes(f.size)}</td>
+                                    <td>
+                                        <input type="checkbox" prop:checked=ground disabled=move || busy() || !f.complete
+                                            on:change={ let n = f.name.clone(); move |_| { let n = n.clone(); save_settings(Box::new(move |s| {
+                                                s.ground_frame = if s.ground_frame.as_deref() == Some(n.as_str()) { None } else { Some(n) };
+                                            })) } }/>
+                                    </td>
+                                    <td>
+                                        <input type="checkbox" prop:checked=reference disabled=move || busy() || !f.complete
+                                            on:change={ let n = f.name.clone(); move |_| { let n = n.clone(); save_settings(Box::new(move |s| {
+                                                s.reference = if s.reference.as_deref() == Some(n.as_str()) { None } else { Some(n) };
+                                            })) } }/>
+                                    </td>
+                                    <td>
+                                        <button class="small" disabled=busy on:click=move |_| delete_frame(n5.clone())>"Remove"</button>
+                                    </td>
+                                </tr>
+                            }
+                        }
+                    </For>
+                </tbody>
+            </table>
+            <p class="muted small">{move || {
+                let s = settings();
+                let n = frames.with(|f| f.iter().filter(|f| f.complete && !s.excluded.contains(&f.name) && s.ground_frame.as_ref() != Some(&f.name)).count());
+                let total: u64 = frames.with(|f| f.iter().map(|f| f.size).sum());
+                format!("{n} frames will be stacked · {} uploaded", fmt::bytes(total))
+            }}</p>
+        </Show>
+    }
+}
+
+#[component]
+pub fn ProjectPage() -> impl IntoView {
+    let params = use_params_map();
+    let id = move || params.with(|p| p.get("id").unwrap_or_default());
+    let project = RwSignal::new(None::<Project>);
+    let frames = RwSignal::new(Vec::<FrameFile>::new());
+    let outputs = RwSignal::new(Vec::<Output>::new());
+    let error = RwSignal::new(None::<String>);
+    let progress = RwSignal::new((String::new(), 0f32));
+    let log = RwSignal::new(Vec::<String>::new());
+    let uploading = RwSignal::new(None::<Uploading>);
+
+    let refresh = move || {
+        let pid = id();
+        spawn_local(async move {
+            match http::get::<Project>(&format!("/api/projects/{pid}")).await {
+                Ok(p) => project.set(Some(p)),
+                Err(e) => error.set(Some(e)),
+            }
+            if let Ok(f) = http::get::<Vec<FrameFile>>(&format!("/api/projects/{pid}/frames")).await {
+                frames.set(f);
+            }
+            if let Ok(o) = http::get::<Vec<Output>>(&format!("/api/projects/{pid}/outputs")).await {
+                outputs.set(o);
+            }
+        });
+    };
+    refresh();
+
+    // the job's events: log history then live lines, progress, status (reconnects after a drop)
+    let alive = Arc::new(AtomicBool::new(true));
+    {
+        let alive = alive.clone();
+        let pid = id();
+        spawn_local(async move {
+            while alive.load(Ordering::Relaxed) {
+                if let Ok(ws) = WebSocket::open(&http::ws_url(&format!("/api/projects/{pid}/events"))) {
+                    log.set(Vec::new()); // the server replays the history
+                    let (_tx, mut rx) = ws.split();
+                    while let Some(Ok(msg)) = rx.next().await {
+                        if !alive.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let Message::Text(t) = msg else { continue };
+                        match serde_json::from_str::<Event>(&t) {
+                            Ok(Event::Log { t, message }) => {
+                                log.update(|l| l.push(format!("{t:7.1}s  {message}")))
+                            }
+                            Ok(Event::Progress { stage, fraction }) => progress.set((stage, fraction)),
+                            Ok(Event::Status { state, .. }) => {
+                                if state == JobState::Queued {
+                                    log.set(Vec::new());
+                                    progress.set(("Queued".into(), 0.0));
+                                }
+                                refresh();
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                }
+                gloo_timers::future::TimeoutFuture::new(2000).await;
+            }
+        });
+    }
+    on_cleanup(move || alive.store(false, Ordering::Relaxed));
+
+    let busy =
+        move || project.with(|p| p.as_ref().is_some_and(|p| p.busy())) || uploading.with(Option::is_some);
+
+    // settings: every change is saved at once
+    let save_settings = move |f: Box<dyn FnOnce(&mut Settings)>| {
+        let Some(mut s) = project.with_untracked(|p| p.as_ref().map(|p| p.settings.clone())) else { return };
+        f(&mut s);
+        let pid = id();
+        spawn_local(async move {
+            match http::put_json::<_, Project>(&format!("/api/projects/{pid}/settings"), &s).await {
+                Ok(p) => project.set(Some(p)),
+                Err(e) => error.set(Some(e)),
+            }
+        });
+    };
+
+    // upload selected or dropped files, resuming partial uploads
+    let upload = move |files: Vec<web_sys::File>| {
+        let files: Vec<web_sys::File> = files.into_iter().filter(|f| is_frame(&f.name())).collect();
+        if files.is_empty() {
+            error.set(Some(
+                "no frame files (ARW, CR2/CR3, NEF, RAF, DNG, TIFF, …) among the files chosen".into(),
+            ));
+            return;
+        }
+        let pid = id();
+        let have: Vec<FrameFile> = frames.get_untracked();
+        spawn_local(async move {
+            let from = |f: &web_sys::File| {
+                have.iter().find(|h| h.name == f.name()).map_or(0.0, |h| {
+                    if h.complete && h.size as f64 == f.size() {
+                        f.size()
+                    } else if h.complete {
+                        0.0
+                    } else {
+                        h.size as f64
+                    }
+                })
+            };
+            let todo: Vec<(web_sys::File, f64)> = files
+                .into_iter()
+                .map(|f| {
+                    let s = from(&f);
+                    (f, s)
+                })
+                .filter(|(f, s)| *s < f.size() || f.size() == 0.0)
+                .collect();
+            let total: f64 = todo.iter().map(|(f, s)| f.size() - s).sum();
+            uploading.set(Some(Uploading { files: todo.len(), total, ..Default::default() }));
+            for (k, (f, start)) in todo.iter().enumerate() {
+                uploading.update(|u| {
+                    if let Some(u) = u {
+                        u.file = f.name();
+                        u.done_files = k;
+                    }
+                });
+                let r = upload_file(&pid, f, *start, |n| {
+                    uploading.update(|u| {
+                        if let Some(u) = u {
+                            u.sent += n;
+                        }
+                    })
+                })
+                .await;
+                if let Err(e) = r {
+                    error.set(Some(format!("{}: {e}", f.name())));
+                    break;
+                }
+            }
+            uploading.set(None);
+            refresh();
+        });
+    };
+    let on_pick = move |ev: leptos::ev::Event| {
+        let input: web_sys::HtmlInputElement = event_target(&ev);
+        if let Some(list) = input.files() {
+            upload((0..list.length()).filter_map(|i| list.get(i)).collect());
+        }
+        input.set_value("");
+    };
+    let on_drop = move |ev: leptos::ev::DragEvent| {
+        ev.prevent_default();
+        if let Some(list) = ev.data_transfer().and_then(|d| d.files()) {
+            upload((0..list.length()).filter_map(|i| list.get(i)).collect());
+        }
+    };
+
+    // folder picking is a non-standard attribute the typed HTML API doesn't have
+    let folder_input = NodeRef::<leptos::html::Input>::new();
+    Effect::new(move |_| {
+        if let Some(el) = folder_input.get() {
+            let _ = el.set_attribute("webkitdirectory", "");
+        }
+    });
+
+    let stack = move |_| {
+        let pid = id();
+        spawn_local(async move {
+            match http::post_empty::<Project>(&format!("/api/projects/{pid}/stack")).await {
+                Ok(p) => {
+                    log.set(Vec::new());
+                    project.set(Some(p));
+                }
+                Err(e) => error.set(Some(e)),
+            }
+        });
+    };
+    let navigate = use_navigate();
+    let delete_project = move |_| {
+        let confirmed = web_sys::window()
+            .and_then(|w| w.confirm_with_message("Delete this project, its frames and its results?").ok())
+            .unwrap_or(false);
+        if !confirmed {
+            return;
+        }
+        let pid = id();
+        let navigate = navigate.clone();
+        spawn_local(async move {
+            match http::delete(&format!("/api/projects/{pid}")).await {
+                Ok(()) => navigate("/", Default::default()),
+                Err(e) => error.set(Some(e)),
+            }
+        });
+    };
+    let delete_frame = move |name: String| {
+        let pid = id();
+        spawn_local(async move {
+            if let Err(e) = http::delete(&format!("/api/projects/{pid}/frames/{name}")).await {
+                error.set(Some(e));
+            }
+            refresh();
+        });
+    };
+
+    view! {
+        <Show when=move || error.get().is_some()>
+            <div class="error banner" on:click=move |_| error.set(None)>
+                {move || error.get()} <span class="muted small">" (click to dismiss)"</span>
+            </div>
+        </Show>
+        {move || project.get().map(|p| {
+            let (cls, label) = job_label(&p);
+            view! {
+                <section class="card">
+                    <div class="row spread">
+                        <h1>{p.name.clone()}</h1>
+                        <button class="danger small" on:click=delete_project.clone() disabled=busy>"Delete project"</button>
+                    </div>
+                    <span class=format!("badge {cls}")>{label}</span>
+                    {retention_note(&p)}
+                </section>
+            }
+        })}
+
+        // ---- frames
+        <section class="card" on:dragover=|ev: leptos::ev::DragEvent| ev.prevent_default() on:drop=on_drop>
+            <h2>"Frames"</h2>
+            <div class="row">
+                <label class="button">
+                    "Add files…"
+                    <input type="file" multiple hidden on:change=on_pick disabled=busy/>
+                </label>
+                <label class="button">
+                    "Add a folder…"
+                    <input type="file" multiple hidden node_ref=folder_input on:change=on_pick disabled=busy/>
+                </label>
+                <span class="muted small">"or drop files here. Interrupted uploads resume when the same files are added again."</span>
+            </div>
+            {move || uploading.get().map(|u| view! {
+                <div class="upload">
+                    <progress max=u.total.max(1.0) value=u.sent></progress>
+                    <span class="small">{format!("{} ({} of {}) · {} of {}", u.file, u.done_files + 1, u.files, fmt::bytes(u.sent as u64), fmt::bytes(u.total as u64))}</span>
+                </div>
+            })}
+            <FrameTable frames project save_settings delete_frame busy/>
+        </section>
+
+        // ---- settings and stacking
+        {move || project.get().map(|p| view! { <SettingsForm settings=p.settings.clone() save_settings busy/> })}
+        <section class="card">
+            <h2>"Stack"</h2>
+            <div class="row">
+                <button class="primary" on:click=stack disabled=busy>"Stack"</button>
+                {move || project.get().and_then(|p| p.job).map(|j| {
+                    let active = j.state.active();
+                    let (stage, f) = progress.get();
+                    let (stage, f) = if active && !stage.is_empty() { (stage, f) } else { (j.stage.clone(), j.progress) };
+                    view! {
+                        <progress max="1" value=f></progress>
+                        <span class="small">{format!("{stage} · {:.0}%", f * 100.0)}</span>
+                        {j.error.clone().map(|e| view! { <span class="error small">{e}</span> })}
+                    }
+                })}
+            </div>
+            <details>
+                <summary>{move || format!("Log ({} lines)", log.with(Vec::len))}</summary>
+                <pre class="log">{move || log.get().join("\n")}</pre>
+            </details>
+        </section>
+
+        // ---- result
+        {move || {
+            let p = project.get()?;
+            let j = p.job.clone()?;
+            (j.state == JobState::Done).then(|| {
+                let version = j.finished_at.unwrap_or(0.0);
+                view! {
+                    <section class="card">
+                        <h2>"Result"</h2>
+                        <Viewer pid=p.id.clone() version/>
+                        <div class="row small">
+                            "Download: "
+                            {outputs.get().into_iter().map(|o| view! {
+                                <a href=format!("/api/projects/{}/outputs/{}", p.id, o.name) download="">
+                                    {format!("{} ({})", o.name, fmt::bytes(o.size))}
+                                </a>
+                            }).collect_view()}
+                        </div>
+                    </section>
+                }
+            })
+        }}
+    }
+}
+
+#[component]
+fn SettingsForm(
+    settings: Settings,
+    save_settings: impl Fn(Box<dyn FnOnce(&mut Settings)>) + Copy + Send + Sync + 'static,
+    busy: impl Fn() -> bool + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let s = settings;
+    view! {
+        <section class="card">
+            <details>
+                <summary><h2 class="inline">"Settings"</h2></summary>
+                <div class="settings">
+                    {number_input("Rejection (σ)", "Samples further than this many robust sigmas from the median are rejected (planes, satellites)",
+                        s.kappa as f64, "0.1", busy, move |v| save_settings(Box::new(move |s| s.kappa = v as f32)))}
+                    {number_input("Ground light tolerance (%)", "Use frames whose ground is at most this much brighter than the darkest (headlamps, cars)",
+                        s.ground_tol * 100.0, "1", busy, move |v| save_settings(Box::new(move |s| s.ground_tol = v / 100.0)))}
+                    {number_input("Skyline margin (px)", "How far a frame's own ground is grown before its sky is used",
+                        s.edge as f64, "1", busy, move |v| save_settings(Box::new(move |s| s.edge = v.max(0.0) as usize)))}
+                    {number_input("Background matching scale (px, 0 = off)", "Match each frame's sky background to the median at this scale",
+                        s.level_scale, "1", busy, move |v| save_settings(Box::new(move |s| s.level_scale = v.max(0.0))))}
+                    <label title="Lighten satellite, plane and meteor trails back in instead of removing them">
+                        <input type="checkbox" prop:checked=s.keep_streaks.is_some() disabled=busy
+                            on:change=move |ev| { let on = event_target_checked(&ev); save_settings(Box::new(move |s| s.keep_streaks = on.then_some(150.0))) }/>
+                        "Keep trails (≥ 150 px)"
+                    </label>
+                    <label title="Composite with the binary sky mask instead of the soft matte">
+                        <input type="checkbox" prop:checked=s.hard_mask.is_some() disabled=busy
+                            on:change=move |ev| { let on = event_target_checked(&ev); save_settings(Box::new(move |s| s.hard_mask = on.then_some(1.5))) }/>
+                        "Hard mask (1.5 px feather)"
+                    </label>
+                </div>
+            </details>
+        </section>
+    }
+}
+
+/// The element an event came from, as a concrete type.
+fn event_target<T: JsCast>(ev: &leptos::ev::Event) -> T {
+    ev.target().unwrap().unchecked_into::<T>()
+}
+
+/// A number input bound to one settings field.
+fn number_input(
+    label: &'static str,
+    title: &'static str,
+    value: f64,
+    step: &'static str,
+    busy: impl Fn() -> bool + Copy + Send + Sync + 'static,
+    on_set: impl Fn(f64) + Send + Sync + 'static,
+) -> impl IntoView {
+    view! {
+        <label title=title>
+            {label}
+            <input type="number" step=step prop:value=value.to_string() disabled=busy
+                on:change=move |ev| {
+                    let input: web_sys::HtmlInputElement = event_target(&ev);
+                    if let Ok(v) = input.value().parse::<f64>() { on_set(v); }
+                }/>
+        </label>
+    }
+}
+
+fn retention_note(p: &Project) -> impl IntoView + use<> {
+    if let Some(t) = p.raws_deleted_at {
+        Some(
+            view! { <p class="muted small">{format!("The raws were deleted at {} (2 hours after the stack). Upload them again to stack again.", fmt::when(t))}</p> },
+        )
+    } else {
+        p.raws_delete_after.map(|t| view! {
+            <p class="muted small">{format!("The raws are kept until {} (2 hours after the stack), then deleted.", fmt::time_of_day(t))}</p>
+        })
+    }
+}

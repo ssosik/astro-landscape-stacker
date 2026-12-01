@@ -32,6 +32,8 @@ pub struct Config {
     pub raw_retention_s: f64,
     /// How often the janitor looks for raws to delete.
     pub janitor_every: Duration,
+    /// The built browser UI (`trunk build` output); without it, `/` shows a placeholder page.
+    pub ui_dir: Option<PathBuf>,
 }
 
 impl Config {
@@ -41,17 +43,23 @@ impl Config {
             max_upload_bytes: 20_000_000_000,
             raw_retention_s: 2.0 * 3600.0,
             janitor_every: Duration::from_secs(60),
+            ui_dir: None,
         }
     }
 }
 
 pub fn app(state: AppState) -> Router {
-    Router::new()
-        .route("/", get(index))
-        .route("/api/health", get(health))
-        .merge(api::routes())
-        .with_state(state)
-        .layer(tower_http::trace::TraceLayer::new_for_http())
+    let ui = state.cfg.ui_dir.clone().filter(|d| d.join("index.html").is_file());
+    let router = Router::new().route("/api/health", get(health)).merge(api::routes());
+    let router = match ui {
+        // the UI's files; any other path (e.g. /p/<id>) is the app's own route: index.html
+        Some(dir) => router.fallback_service(
+            tower_http::services::ServeDir::new(&dir)
+                .fallback(tower_http::services::ServeFile::new(dir.join("index.html"))),
+        ),
+        None => router.route("/", get(index)),
+    };
+    router.with_state(state).layer(tower_http::trace::TraceLayer::new_for_http())
 }
 
 async fn health(State(s): State<AppState>) -> impl IntoResponse {

@@ -15,113 +15,11 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use serde::{Deserialize, Serialize};
+pub use api::{FrameFile, Job, JobState, Project, Settings};
 
 /// File extensions accepted as frames.
 pub const FRAME_EXTS: &[&str] =
     &["arw", "cr2", "cr3", "nef", "raf", "orf", "rw2", "dng", "pef", "srw", "tif", "tiff"];
-
-/// An uploaded frame (or a partial upload).
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct FrameFile {
-    pub name: String,
-    pub size: u64,
-    pub complete: bool,
-    /// Exposure, ISO, capture time, ... (read when the upload completed).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub meta: Option<imageio::meta::FrameMeta>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct Job {
-    pub state: JobState,
-    pub queued_at: f64,
-    pub started_at: Option<f64>,
-    pub finished_at: Option<f64>,
-    /// 0..1, from the stage the pipeline is in.
-    pub progress: f32,
-    pub stage: String,
-    pub error: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum JobState {
-    Queued,
-    Running,
-    Done,
-    Failed,
-    /// The server stopped while the job was queued or running.
-    Interrupted,
-}
-
-impl JobState {
-    pub fn active(self) -> bool {
-        matches!(self, JobState::Queued | JobState::Running)
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct Project {
-    pub id: String,
-    pub name: String,
-    pub created: f64,
-    #[serde(default)]
-    pub settings: Settings,
-    #[serde(default)]
-    pub job: Option<Job>,
-    /// When the uploaded raws will be deleted (2 hours after a stack finishes).
-    #[serde(default)]
-    pub raws_delete_after: Option<f64>,
-    /// When they were deleted (a new stack then needs a new upload).
-    #[serde(default)]
-    pub raws_deleted_at: Option<f64>,
-    /// Metadata of each uploaded frame, by file name.
-    #[serde(default)]
-    pub frame_meta: std::collections::BTreeMap<String, imageio::meta::FrameMeta>,
-}
-
-impl Project {
-    pub fn busy(&self) -> bool {
-        self.job.as_ref().is_some_and(|j| j.state.active())
-    }
-}
-
-/// Stack settings: the options of `astro-stack stack`.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct Settings {
-    pub kappa: f32,
-    pub ground_tol: f64,
-    pub edge: usize,
-    pub level_scale: f64,
-    /// Restore trails at least this long (px); None removes them.
-    pub keep_streaks: Option<f64>,
-    /// Composite with the binary mask blurred by this many px instead of the soft matte.
-    pub hard_mask: Option<f64>,
-    /// Reference frame (file name or stem); default the middle frame.
-    pub reference: Option<String>,
-    /// File name of a single frame for the ground (an untracked exposure); left out of the stack.
-    pub ground_frame: Option<String>,
-    /// File names left out of the stack.
-    pub excluded: Vec<String>,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            kappa: 3.0,
-            ground_tol: 0.20,
-            edge: 6,
-            level_scale: 32.0,
-            keep_streaks: None,
-            hard_mask: None,
-            reference: None,
-            ground_frame: None,
-            excluded: Vec::new(),
-        }
-    }
-}
 
 pub struct Store {
     root: PathBuf,

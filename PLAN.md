@@ -433,7 +433,18 @@ Desktop (8.3 GB VM, Linux), batch03b:
     Written by each job (new stage "Building the viewer tiles"); served at
     `…/tiles/{layer}/info.json` and `…/tiles/{layer}/{level}/{col}_{row}.{jpg,png}`, cached
     immutably when the URL carries `?v=`.
-- Next: the Leptos UI (`crates/ui`, trunk): projects, upload, stack with live progress, viewer.
+- Step 3, the Leptos UI (`crates/ui`), first version built, **not yet tried in a browser**:
+  - Its own workspace (wasm32 only; `trunk build --release`); JSON types shared with the server
+    through the `api` crate. 0.56 MB of wasm.
+  - Projects list; project page with chunked resumable upload (files, folder, drag and drop),
+    frame table (time, exposure, aperture, ISO, focal length; stack / ground frame / reference
+    choices), settings, Stack with progress and live log (WebSocket), raw retention notice,
+    and a pan-and-zoom tile viewer (result, sky, ground, matte, sky frames) with downloads.
+  - The server serves it from `ASTRO_UI_DIR` (falls back to index.html for app routes);
+    Docker builds it in a `ui` stage (Debian trixie: trunk's wasm-bindgen needs glibc 2.38).
+    CI checks it (fmt, clippy for wasm32, tests).
+- Next: try the UI in a browser and fix what turns up; then the M2 exit check (upload batch03b
+  in the browser, stack, pan and zoom).
 
 ## Risks and open questions
 

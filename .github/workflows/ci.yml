@@ -26,6 +26,25 @@ jobs:
         env:
           ASTRO_REQUIRE_CI_DATA: "1"
 
+  # the browser UI: its own workspace, built for wasm32
+  ui:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: crates/ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/ui
+      - run: cargo fmt --check
+      - run: cargo clippy --target wasm32-unknown-unknown --locked -- -D warnings
+      - run: cargo test --locked
+
   docker:
     runs-on: ubuntu-latest
     steps:

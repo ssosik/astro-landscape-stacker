@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# the browser UI builds for wasm32 only (trunk), in its own workspace: crates/ui/Cargo.toml
+exclude = ["crates/ui"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +12,7 @@ publish = false
 license = "AGPL-3.0-or-later"
 
 [workspace.dependencies]
+api = { path = "crates/api" }
 engine = { path = "crates/engine" }
 imageio = { path = "crates/imageio" }
 anyhow = "1"

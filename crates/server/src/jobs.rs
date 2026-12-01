@@ -8,13 +8,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
-use serde::{Deserialize, Serialize};
+pub use api::{Event, LAYERS};
 use tokio::sync::{broadcast, mpsc};
 
 use crate::store::{Job, JobState, Project, Store, now};
-
-/// The viewer's layers, by name.
-pub const LAYERS: &[&str] = &["result", "sky", "ground", "matte", "skycount"];
 
 /// Stages by the log line that starts them, with the fraction of a run done when they start
 /// (from batch03b timings in Docker: loading and masks ~5%, ground ~7%, stars ~6%, warping ~12%,
@@ -66,18 +63,6 @@ impl Emitter<'_> {
         }
         let _ = self.events.send(e);
     }
-}
-
-/// What a client receives over the project's event stream.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "type", rename_all = "lowercase")]
-pub enum Event {
-    /// A log line, `t` seconds after the job started.
-    Log { t: f64, message: String },
-    /// The stage the pipeline is in and the estimated fraction done.
-    Progress { stage: String, fraction: f32 },
-    /// The job's state changed.
-    Status { state: JobState, error: Option<String> },
 }
 
 pub struct Jobs {
