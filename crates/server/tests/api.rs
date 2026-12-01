@@ -127,7 +127,14 @@ async fn stacks_the_ci_batch_through_the_api() {
         }
     }
     assert_eq!(last_status, Some(JobState::Done));
-    for s in ["Loading frames", "Aligning the ground", "Aligning the stars", "Combining frames", "Saving"] {
+    for s in [
+        "Loading frames",
+        "Aligning the ground",
+        "Aligning the stars",
+        "Combining frames",
+        "Saving",
+        "Building the viewer tiles",
+    ] {
         assert!(stages.iter().any(|x| x == s), "stage {s} in {stages:?}");
     }
     assert!(logs > 20, "{logs} log lines");
@@ -156,6 +163,28 @@ async fn stacks_the_ci_batch_through_the_api() {
             .0,
         StatusCode::NOT_FOUND
     );
+    // tiles: every layer has a pyramid, and tiles are served with the right type and caching
+    for layer in ["result", "sky", "ground", "matte", "skycount"] {
+        let (s, info) =
+            call_json(&app, "GET", &format!("/api/projects/{id}/tiles/{layer}/info.json"), None).await;
+        assert_eq!(s, StatusCode::OK, "{layer}");
+        assert_eq!(info["width"], 1600);
+        assert_eq!(info["levels"].as_array().unwrap().len(), 3, "1600 -> 800 -> 400 px");
+        let ext = info["format"].as_str().unwrap();
+        let uri = format!("/api/projects/{id}/tiles/{layer}/0/3_3.{ext}?v=1");
+        let resp = app.clone().oneshot(Request::get(&uri).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+        assert!(resp.headers()["cache-control"].to_str().unwrap().contains("immutable"));
+    }
+    for bad in [
+        "tiles/nope/info.json",
+        "tiles/result/0/4_0.jpg",
+        "tiles/result/0/..%2F..%2Fproject.json",
+        "tiles/result/0/1_x.jpg",
+    ] {
+        let (s, _) = call(&app, "GET", &format!("/api/projects/{id}/{bad}"), Body::empty(), false).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{bad}");
+    }
     let log = std::fs::read_to_string(state.store.stack_dir(&id).unwrap().join("log.jsonl")).unwrap();
     assert!(log.lines().count() > 20);
     assert!(
@@ -184,7 +213,10 @@ async fn uploads_resume_and_respect_limits() {
     assert_eq!(up("A1.dng", "offset=100", vec![1; 10]).await, StatusCode::CONFLICT);
     assert_eq!(up("A1.dng", "offset=300&complete=true", vec![2; 300]).await, StatusCode::OK);
     let (_, frames) = call_json(&app, "GET", &format!("/api/projects/{id}/frames"), None).await;
-    assert_eq!(frames, json!([{"name": "A1.dng", "size": 600, "complete": true}]));
+    assert_eq!(frames[0]["name"], "A1.dng");
+    assert_eq!(frames[0]["size"], 600);
+    assert_eq!(frames[0]["complete"], true);
+    assert_eq!(frames[0]["meta"]["iso"], Value::Null, "not a real DNG: no metadata, no error");
     // the project limit (1000 bytes here) counts what is already uploaded
     assert_eq!(up("A2.dng", "offset=0&complete=true", vec![3; 500]).await, StatusCode::PAYLOAD_TOO_LARGE);
     let (_, frames) = call_json(&app, "GET", &format!("/api/projects/{id}/frames"), None).await;

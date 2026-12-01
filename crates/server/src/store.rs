@@ -27,6 +27,9 @@ pub struct FrameFile {
     pub name: String,
     pub size: u64,
     pub complete: bool,
+    /// Exposure, ISO, capture time, ... (read when the upload completed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<imageio::meta::FrameMeta>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -73,6 +76,9 @@ pub struct Project {
     /// When they were deleted (a new stack then needs a new upload).
     #[serde(default)]
     pub raws_deleted_at: Option<f64>,
+    /// Metadata of each uploaded frame, by file name.
+    #[serde(default)]
+    pub frame_meta: std::collections::BTreeMap<String, imageio::meta::FrameMeta>,
 }
 
 impl Project {
@@ -142,6 +148,7 @@ impl Store {
             job: None,
             raws_delete_after: None,
             raws_deleted_at: None,
+            frame_meta: Default::default(),
         };
         self.write(&p)?;
         Ok(p)
@@ -181,6 +188,7 @@ impl Store {
 
     /// Uploaded frames and partial uploads, by name.
     pub fn frames(&self, id: &str) -> Result<Vec<FrameFile>> {
+        let meta = self.get(id).map(|p| p.frame_meta).unwrap_or_default();
         let mut v: Vec<FrameFile> = std::fs::read_dir(self.frames_dir(id)?)?
             .filter_map(|e| e.ok())
             .filter_map(|e| {
@@ -188,9 +196,12 @@ impl Store {
                 let size = e.metadata().ok()?.len();
                 match name.strip_suffix(".part") {
                     Some(n) if valid_frame_name(n) => {
-                        Some(FrameFile { name: n.to_string(), size, complete: false })
+                        Some(FrameFile { name: n.to_string(), size, complete: false, meta: None })
                     }
-                    None if valid_frame_name(&name) => Some(FrameFile { name, size, complete: true }),
+                    None if valid_frame_name(&name) => {
+                        let meta = meta.get(&name).cloned();
+                        Some(FrameFile { name, size, complete: true, meta })
+                    }
                     _ => None,
                 }
             })

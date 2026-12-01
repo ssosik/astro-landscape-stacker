@@ -4,9 +4,11 @@
 pub mod batch;
 pub mod discover;
 pub mod icc;
+pub mod meta;
 pub mod out;
 pub mod raw;
 pub mod tiff;
+pub mod tiles;
 
 use std::path::Path;
 

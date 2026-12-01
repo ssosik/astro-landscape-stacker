@@ -74,6 +74,39 @@ impl OutSpace {
     }
 }
 
+/// The display stretch of the previews and viewer tiles: per channel, subtract 0.9 x the 5th
+/// percentile (the sky background), scale so the 99.8th percentile maps to 1, arcsinh.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stretch {
+    pub bg: [f32; 3],
+    pub top: f32,
+}
+
+impl Stretch {
+    /// Linear value of channel `c` → display value in 0..1.
+    #[inline]
+    pub fn apply(&self, v: f32, c: usize) -> f32 {
+        let x = (v - self.bg[c] * 0.9).max(0.0);
+        (((x / self.top) * 8.0).asinh() / 8f32.asinh()).clamp(0.0, 1.0)
+    }
+
+    /// Measured on `img` downsampled to `width` px wide (what the preview shows).
+    pub fn measure(img: &Image, width: usize) -> (Self, [Plane<f32>; 3]) {
+        let (w, h) = (img.width, img.height);
+        let (pw, ph) = (width, (width as f64 * h as f64 / w as f64) as usize);
+        let small: [Plane<f32>; 3] =
+            std::array::from_fn(|c| engine::resize::area_by(w, h, pw, ph, |i| img.plane(c)[i]));
+        let bg: [f32; 3] = std::array::from_fn(|c| {
+            let mut v = small[c].data.clone();
+            engine::filters::percentile_inplace(&mut v, 5.0) as f32
+        });
+        let mut all: Vec<f32> =
+            (0..3).flat_map(|c| small[c].data.iter().map(move |&s| (s - bg[c] * 0.9).max(0.0))).collect();
+        let top = engine::filters::percentile_inplace(&mut all, 99.8) as f32;
+        (Self { bg, top }, small)
+    }
+}
+
 /// Read a greyscale PNG (8 or 16 bit) as values in [0, 1].
 pub fn read_png_gray(path: &Path) -> Result<Plane<f32>> {
     let file =
@@ -111,32 +144,11 @@ pub fn save_png16(path: &Path, p: &Plane<f32>) -> Result<()> {
 /// The stretched JPEG preview (`width` px wide): background subtracted (5th percentile per
 /// channel), scaled to the 99.8th percentile, arcsinh stretch.
 pub fn save_preview(path: &Path, img: &Image, width: usize) -> Result<()> {
-    let (w, h) = (img.width, img.height);
-    let (pw, ph) = (width, (width as f64 * h as f64 / w as f64) as usize);
-    let small: Vec<Plane<f32>> =
-        (0..3).map(|c| engine::resize::area(&Plane::from_vec(w, h, img.plane(c).to_vec()), pw, ph)).collect();
-    let mut x: Vec<Plane<f32>> = small
-        .iter()
-        .map(|p| {
-            let mut v = p.data.clone();
-            let bg = engine::filters::percentile_inplace(&mut v, 5.0) as f32;
-            p.map(|s| (s - bg * 0.9).max(0.0))
-        })
-        .collect();
-    let mut all: Vec<f32> = x.iter().flat_map(|p| p.data.iter().copied()).collect();
-    let top = engine::filters::percentile_inplace(&mut all, 99.8) as f32;
-    let k = 8f32.asinh();
-    for p in &mut x {
-        for v in &mut p.data {
-            *v = ((*v / top) * 8.0).asinh() / k;
-        }
-    }
+    let (stretch, small) = Stretch::measure(img, width);
+    let (pw, ph) = (small[0].width, small[0].height);
     let rgb: Vec<u8> = (0..pw * ph)
-        .flat_map(|i| (0..3).map(move |c| i * 3 + c))
-        .map(|j| {
-            let (i, c) = (j / 3, j % 3);
-            (x[c].data[i].clamp(0.0, 1.0) * 255.0) as u8
-        })
+        .flat_map(|i| (0..3).map(move |c| (i, c)))
+        .map(|(i, c)| (stretch.apply(small[c].data[i], c) * 255.0) as u8)
         .collect();
     let enc =
         jpeg_encoder::Encoder::new_file(path, 90).with_context(|| format!("creating {}", path.display()))?;

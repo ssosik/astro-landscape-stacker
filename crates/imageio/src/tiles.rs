@@ -1,0 +1,173 @@
+//! Tile pyramids for the zoomable viewer. Level 0 is full resolution; each further level halves
+//! the size (area-averaged in linear light) until the image fits in one tile. Tiles are
+//! `TILE` px square (smaller at the right and bottom edges), stored as
+//! `<dir>/<level>/<column>_<row>.<ext>` with `<dir>/info.json` describing the pyramid.
+//!
+//! Colour layers are shown with the preview's display stretch (`out::Stretch`) and stored as
+//! JPEG; single-channel layers (the matte, the sky frame count) are stored as greyscale PNG.
+
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use engine::{Image, Plane};
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use crate::out::Stretch;
+
+pub const TILE: usize = 512;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Level {
+    pub width: usize,
+    pub height: usize,
+    pub columns: usize,
+    pub rows: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PyramidInfo {
+    pub width: usize,
+    pub height: usize,
+    pub tile: usize,
+    /// "jpg" or "png".
+    pub format: String,
+    /// Level 0 is full resolution.
+    pub levels: Vec<Level>,
+}
+
+/// How a layer's samples become 8-bit tiles.
+pub enum Render<'a> {
+    /// Three channels through the display stretch (JPEG).
+    Rgb(&'a Stretch),
+    /// One channel, `v * scale` clamped to 0..1 (PNG).
+    Grey(f32),
+}
+
+fn levels(w: usize, h: usize) -> Vec<Level> {
+    let mut v = Vec::new();
+    let (mut lw, mut lh) = (w, h);
+    loop {
+        v.push(Level { width: lw, height: lh, columns: lw.div_ceil(TILE), rows: lh.div_ceil(TILE) });
+        if lw.max(lh) <= TILE {
+            return v;
+        }
+        (lw, lh) = ((lw / 2).max(1), (lh / 2).max(1));
+    }
+}
+
+/// Pyramid of one plane, `v * scale` as grey.
+pub fn write_grey(dir: &Path, p: &Plane<f32>, scale: f32) -> Result<PyramidInfo> {
+    write_pyramid(dir, &[&p.data], p.width, p.height, Render::Grey(scale))
+}
+
+/// Write the pyramid of `planes` (1 or 3 linear planes of one size) into `dir`.
+pub fn write_pyramid(
+    dir: &Path,
+    planes: &[&[f32]],
+    width: usize,
+    height: usize,
+    render: Render,
+) -> Result<PyramidInfo> {
+    let lv = levels(width, height);
+    let format = if matches!(render, Render::Rgb(_)) { "jpg" } else { "png" };
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    // the current level's planes: borrowed at level 0, owned (downsampled) after
+    let mut owned: Vec<Plane<f32>> = Vec::new();
+    for (k, l) in lv.iter().enumerate() {
+        if k > 0 {
+            let src: Vec<Plane<f32>> = if k == 1 {
+                planes
+                    .iter()
+                    .map(|p| engine::resize::area_by(width, height, l.width, l.height, |i| p[i]))
+                    .collect()
+            } else {
+                owned.iter().map(|p| engine::resize::area(p, l.width, l.height)).collect()
+            };
+            owned = src;
+        }
+        let cur: Vec<&[f32]> =
+            if k == 0 { planes.to_vec() } else { owned.iter().map(|p| &p.data[..]).collect() };
+        let level_dir = dir.join(k.to_string());
+        std::fs::create_dir_all(&level_dir)?;
+        let tiles: Vec<(usize, usize)> =
+            (0..l.rows).flat_map(|r| (0..l.columns).map(move |c| (c, r))).collect();
+        tiles.par_iter().try_for_each(|&(c, r)| -> Result<()> {
+            let (x0, y0) = (c * TILE, r * TILE);
+            let (tw, th) = ((l.width - x0).min(TILE), (l.height - y0).min(TILE));
+            let path = level_dir.join(format!("{c}_{r}.{format}"));
+            match &render {
+                Render::Rgb(st) => {
+                    let mut rgb = Vec::with_capacity(tw * th * 3);
+                    for y in y0..y0 + th {
+                        for x in x0..x0 + tw {
+                            let i = y * l.width + x;
+                            for (ch, p) in cur.iter().enumerate() {
+                                rgb.push((st.apply(p[i], ch) * 255.0) as u8);
+                            }
+                        }
+                    }
+                    jpeg_encoder::Encoder::new_file(&path, 88)?.encode(
+                        &rgb,
+                        tw as u16,
+                        th as u16,
+                        jpeg_encoder::ColorType::Rgb,
+                    )?;
+                }
+                Render::Grey(scale) => {
+                    let mut g = Vec::with_capacity(tw * th);
+                    for y in y0..y0 + th {
+                        for x in x0..x0 + tw {
+                            g.push(((cur[0][y * l.width + x] * scale).clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+                        }
+                    }
+                    crate::out::save_png8(&path, tw, th, &g)?;
+                }
+            }
+            Ok(())
+        })?;
+    }
+    let info = PyramidInfo { width, height, tile: TILE, format: format.into(), levels: lv };
+    std::fs::write(dir.join("info.json"), serde_json::to_vec_pretty(&info)?)?;
+    Ok(info)
+}
+
+/// Pyramid of a 3-channel image through the display stretch.
+pub fn write_rgb(dir: &Path, img: &Image, stretch: &Stretch) -> Result<PyramidInfo> {
+    let planes = [img.plane(0), img.plane(1), img.plane(2)];
+    write_pyramid(dir, &planes, img.width, img.height, Render::Rgb(stretch))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn level_sizes() {
+        let l = levels(7008, 4672);
+        assert_eq!(l[0], Level { width: 7008, height: 4672, columns: 14, rows: 10 });
+        assert_eq!(l.last().unwrap().width.max(l.last().unwrap().height), 438);
+        assert_eq!(l.len(), 5);
+        assert_eq!(levels(300, 200).len(), 1);
+    }
+
+    #[test]
+    fn writes_tiles_and_info() {
+        let t = tempfile::tempdir().unwrap();
+        let p = Plane::from_vec(1100, 600, (0..660_000).map(|i| (i % 1100) as f32 / 1100.0).collect());
+        let info = write_grey(t.path(), &p, 1.0).unwrap();
+        // 1100x600 -> 550x300 (still wider than a tile) -> 275x150
+        assert_eq!(info.levels.len(), 3);
+        assert_eq!((info.levels[0].columns, info.levels[0].rows), (3, 2));
+        assert_eq!((info.levels[1].columns, info.levels[1].rows), (2, 1));
+        assert!(t.path().join("0/2_1.png").is_file());
+        assert!(t.path().join("1/1_0.png").is_file());
+        assert!(t.path().join("2/0_0.png").is_file());
+        let back: PyramidInfo =
+            serde_json::from_slice(&std::fs::read(t.path().join("info.json")).unwrap()).unwrap();
+        assert_eq!(back, info);
+        // the right edge tile is narrower: 1100 - 2 * 512 = 76 px
+        let edge = crate::out::read_png_gray(&t.path().join("0/2_0.png")).unwrap();
+        assert_eq!((edge.width, edge.height), (76, 512));
+    }
+}

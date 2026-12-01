@@ -11,6 +11,11 @@
 //! | POST | `/api/projects/{id}/stack` | queue a stack |
 //! | GET | `/api/projects/{id}/events` | WebSocket: log history, then live `jobs::Event`s |
 //! | GET | `/api/projects/{id}/outputs`, `…/outputs/{file}` | results of the last stack |
+//! | GET | `/api/projects/{id}/tiles/{layer}/info.json` | tile pyramid (`imageio::tiles::PyramidInfo`) |
+//! | GET | `/api/projects/{id}/tiles/{layer}/{level}/{col}_{row}.jpg` | a tile (`.png` for matte, skycount) |
+//!
+//! Tile layers: result, sky, ground, matte, skycount. With `?v=<anything>` (the UI passes the
+//! stack's finish time) tiles are cached by the browser indefinitely.
 
 use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -52,6 +57,11 @@ struct NewProject {
     name: String,
 }
 
+#[derive(Deserialize)]
+struct Version {
+    v: Option<String>,
+}
+
 fn conflict(e: impl std::fmt::Display) -> ApiError {
     ApiError(StatusCode::CONFLICT, e.to_string())
 }
@@ -87,6 +97,12 @@ async fn delete_frame(
     if !found {
         return Err(not_found(format!("no frame {name}")));
     }
+    s.store
+        .update(&id, |p| {
+            p.frame_meta.remove(&name);
+            Ok(())
+        })
+        .map_err(internal)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -135,6 +151,28 @@ async fn get_output(
 
 async fn get_project(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<impl IntoResponse> {
     Ok(Json(s.store.get(&id).map_err(not_found)?))
+}
+
+async fn get_tile(
+    State(s): State<AppState>,
+    Path((id, layer, level, tile)): Path<(String, String, u32, String)>,
+    Query(q): Query<Version>,
+) -> ApiResult<Response> {
+    let dir = tile_layer_dir(&s, &id, &layer)?;
+    let (stem, ext) = tile.rsplit_once('.').ok_or_else(|| not_found("no such tile"))?;
+    let ok = matches!(ext, "jpg" | "png")
+        && stem.split_once('_').is_some_and(|(c, r)| {
+            !c.is_empty() && !r.is_empty() && c.chars().chain(r.chars()).all(|ch| ch.is_ascii_digit())
+        });
+    if !ok {
+        return Err(not_found("no such tile"));
+    }
+    let bytes = tokio::fs::read(dir.join(level.to_string()).join(&tile))
+        .await
+        .map_err(|_| not_found("no such tile"))?;
+    let mime = if ext == "jpg" { "image/jpeg" } else { "image/png" };
+    let cache = if q.v.is_some() { "public, max-age=31536000, immutable" } else { "no-cache" };
+    Ok(([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, cache)], bytes).into_response())
 }
 
 fn internal(e: impl std::fmt::Display) -> ApiError {
@@ -203,6 +241,8 @@ pub fn routes() -> Router<AppState> {
         .route("/api/projects/{id}/events", get(events))
         .route("/api/projects/{id}/outputs", get(list_outputs))
         .route("/api/projects/{id}/outputs/{file}", get(get_output))
+        .route("/api/projects/{id}/tiles/{layer}/info.json", get(tile_info))
+        .route("/api/projects/{id}/tiles/{layer}/{level}/{tile}", get(get_tile))
 }
 
 async fn start_stack(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<impl IntoResponse> {
@@ -252,6 +292,25 @@ async fn stream_events(s: AppState, id: String, mut socket: WebSocket) {
             },
         }
     }
+}
+
+async fn tile_info(
+    State(s): State<AppState>,
+    Path((id, layer)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    let dir = tile_layer_dir(&s, &id, &layer)?;
+    let bytes =
+        tokio::fs::read(dir.join("info.json")).await.map_err(|_| not_found("no tiles yet: stack first"))?;
+    Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-cache")], bytes)
+        .into_response())
+}
+
+fn tile_layer_dir(s: &AppState, id: &str, layer: &str) -> ApiResult<std::path::PathBuf> {
+    s.store.get(id).map_err(not_found)?;
+    if !crate::jobs::LAYERS.contains(&layer) {
+        return Err(not_found(format!("no layer {layer}")));
+    }
+    Ok(s.store.stack_dir(id).map_err(internal)?.join("tiles").join(layer))
 }
 
 /// A file as a stream of chunks.
@@ -322,16 +381,28 @@ async fn upload_chunk(
     }
     file.flush().await.map_err(internal)?;
     drop(file);
+    let mut meta = None;
     if q.complete {
-        tokio::fs::rename(&part, dir.join(&name)).await.map_err(internal)?;
+        let path = dir.join(&name);
+        tokio::fs::rename(&part, &path).await.map_err(internal)?;
+        // exposure, ISO, capture time for the frame list (unreadable metadata is no error: the
+        // stack itself decides whether the file is usable)
+        let m =
+            tokio::task::spawn_blocking(move || imageio::meta::read_meta(&path)).await.map_err(internal)?;
+        let m = m.unwrap_or_else(|e| {
+            tracing::warn!("{name}: no metadata: {e:#}");
+            Default::default()
+        });
         // raws are here again: a new stack can run
         s.store
             .update(&id, |p| {
                 p.raws_deleted_at = None;
                 p.raws_delete_after = None;
+                p.frame_meta.insert(name.clone(), m.clone());
                 Ok(())
             })
             .map_err(internal)?;
+        meta = Some(m);
     }
-    Ok(Json(json!({ "name": name, "size": size, "complete": q.complete })))
+    Ok(Json(json!({ "name": name, "size": size, "complete": q.complete, "meta": meta })))
 }

@@ -16,6 +16,8 @@ tiff.workspace = true
 png.workspace = true
 jpeg-encoder.workspace = true
 rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 regex.workspace = true
 
 [dev-dependencies]

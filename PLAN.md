@@ -422,8 +422,18 @@ Desktop (8.3 GB VM, Linux), batch03b:
     stacked through the API (its output passes the same parity bars as the CLI's). Checked on
     the real binary with curl and a WebSocket client.
 - Toolchain: rustup (stable 1.100, `wasm32-unknown-unknown` installed) for the Leptos UI.
-- Next: EXIF on the frame list (exposure, ISO, time), the tile pyramid and viewer endpoints,
-  then the Leptos UI (`crates/ui`, trunk).
+- Step 2 done (frame metadata, tiles):
+  - `imageio::meta`: exposure (EXIF ExposureTime, the real bulb time), aperture, ISO, focal
+    length, capture time with sub-seconds and offset, camera, lens; rawler for raws and DNGs,
+    the EXIF directory for TIFF exports. Read when an upload completes, stored in
+    `project.json`, returned with the frame list.
+  - `imageio::tiles`: 512 px tile pyramids (level 0 = full resolution, halving in linear light
+    until one tile). Result, sky and ground as JPEG through the preview's display stretch
+    (`out::Stretch`, measured once on the result); matte and sky frame count as grey PNG.
+    Written by each job (new stage "Building the viewer tiles"); served at
+    `…/tiles/{layer}/info.json` and `…/tiles/{layer}/{level}/{col}_{row}.{jpg,png}`, cached
+    immutably when the URL carries `?v=`.
+- Next: the Leptos UI (`crates/ui`, trunk): projects, upload, stack with live progress, viewer.
 
 ## Risks and open questions
 

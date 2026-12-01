@@ -13,6 +13,9 @@ use tokio::sync::{broadcast, mpsc};
 
 use crate::store::{Job, JobState, Project, Store, now};
 
+/// The viewer's layers, by name.
+pub const LAYERS: &[&str] = &["result", "sky", "ground", "matte", "skycount"];
+
 /// Stages by the log line that starts them, with the fraction of a run done when they start
 /// (from batch03b timings in Docker: loading and masks ~5%, ground ~7%, stars ~6%, warping ~12%,
 /// level matching ~15%, combining ~12%, matte and layers ~33%, saving ~10%).
@@ -28,6 +31,7 @@ const STAGES: &[(&str, &str, f32)] = &[
     ("Splitting", "Sky and ground layers", 0.57),
     ("Compositing", "Compositing", 0.89),
     ("Saving", "Saving", 0.90),
+    ("Building the viewer tiles", "Building the viewer tiles", 0.95),
 ];
 
 /// Writes events to the broadcast channel and to `log.jsonl`, and keeps the project's job
@@ -200,6 +204,8 @@ fn run(store: &Store, id: &str, events: &broadcast::Sender<Event>) -> Result<()>
         engine::pipeline::run(frames, &ids, gf, &opts, &mut |m| em.line(m)).map_err(anyhow::Error::msg)?;
     em.line("Saving the results".into());
     imageio::batch::OutputPaths::new(&stack.join("stack.tif")).save(&o, &space, true, ids.len())?;
+    em.line("Building the viewer tiles".into());
+    write_tiles(&stack.join("tiles"), &o, ids.len())?;
     drop(o);
     let _ = std::fs::remove_dir_all(&cache).and_then(|_| std::fs::create_dir_all(&cache));
     em.line("Done".into());
@@ -266,6 +272,19 @@ pub fn start(store: Arc<Store>, retention_s: f64) -> Arc<Jobs> {
         }
     });
     jobs
+}
+
+/// Tile pyramids of the result and its layers (one display stretch, measured on the result, for
+/// all three colour layers so they compare), the matte and the sky frame count.
+fn write_tiles(dir: &Path, o: &engine::pipeline::Output, n_frames: usize) -> Result<()> {
+    use imageio::tiles::{write_grey, write_rgb};
+    let (stretch, _) = imageio::out::Stretch::measure(&o.result, 2400);
+    write_rgb(&dir.join("result"), &o.result, &stretch)?;
+    write_rgb(&dir.join("sky"), &o.sky, &stretch)?;
+    write_rgb(&dir.join("ground"), &o.ground, &stretch)?;
+    write_grey(&dir.join("matte"), &o.alpha, 1.0)?;
+    write_grey(&dir.join("skycount"), &o.count, 1.0 / n_frames as f32)?;
+    Ok(())
 }
 
 #[cfg(test)]

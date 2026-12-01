@@ -824,6 +824,8 @@ dependencies = [
  "rawler",
  "rayon",
  "regex",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
  "tiff",
