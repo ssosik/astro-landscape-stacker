@@ -362,10 +362,17 @@ terminal step and is a natural point to review the plan.
   | batch06a vs `reference/` (2026-11-29) | 6.1e-4 / 0.0086% | 8.0e-4 / 5.7e-4 | 66 s |
   | batch06a vs current Python (regenerated) | 2.2e-5 / 0.0009% | 8.2e-5 / 1.1e-4 | 66 s / 15.6 min |
   | batch14a ground frame | ECC 0.996 (> 0.9) | | 107 s |
+  | batch14a vs Python (same rawpy TIFFs) | 1.3e-5 / 0.0023% | 1.2e-4 / 9.5e-4 | 107 s / 15 min |
   - batch06a's checked-in reference predates the batch03b matte guards and the skyline-strip
     fix; against the current (frozen) Python the differences drop to the batch03b level.
     Regenerate it (`testdata/README.md`).
   - The residue (about 1–2 16-bit levels) is rawpy's 16-bit rounding of the input frames.
+  - batch14a's ground is one sharp, unaveraged frame, so tiny alignment differences show. Its
+    homography agrees with Python's to 0.01–0.04 px along the horizon band (where ECC
+    measures), but the difference grows down the frame to ~0.35 px at the bottom-left: the
+    perspective terms are weakly constrained far from the band, in Python as in the port
+    (same conditioning issue as batch15a in stage 5). A possible improvement after M1:
+    widen the band on the ground side for `--ground-frame`, or fit an affine first.
 - Remaining for M1: a downscaled CI batch with a parity test (where it lives is an open
   decision), and the `cargo test --release -- --ignored` full-size runs.
 
