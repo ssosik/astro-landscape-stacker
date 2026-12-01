@@ -82,6 +82,13 @@ pub fn read_tiff(path: &Path, read_as: ReadAs) -> Result<LoadedTiff> {
             let lut = curve.lut(u16::MAX as usize + 1);
             deinterleave(w, h, channels, keep, &v, |s| lut[s as usize])
         }
+        DecodingResult::F16(v) => {
+            return Ok(LoadedTiff {
+                image: deinterleave(w, h, channels, keep, &v, |s| s.to_f32()).oriented(orientation),
+                icc,
+                transfer: Transfer::LinearFloat,
+            });
+        }
         DecodingResult::F32(v) => {
             return Ok(LoadedTiff {
                 image: deinterleave(w, h, channels, keep, &v, |s| s).oriented(orientation),

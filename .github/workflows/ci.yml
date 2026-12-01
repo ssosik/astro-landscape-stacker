@@ -19,9 +19,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      # unit tests only; parity checks need testdata/ and run locally
-      # (scripts/check_decode_parity.sh)
+      # the CI batch (a release asset): parity of the whole pipeline with the Python version.
+      # Full-size parity runs locally: cargo test --release -p cli -- --ignored
+      - run: scripts/fetch_ci_data.sh
       - run: cargo test --workspace --locked
+        env:
+          ASTRO_REQUIRE_CI_DATA: "1"
 
   docker:
     runs-on: ubuntu-latest

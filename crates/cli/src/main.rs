@@ -172,6 +172,25 @@ enum Cmd {
         #[arg(long)]
         stage10: Option<PathBuf>,
     },
+    /// M1 parity check (PLAN.md "Testing"): compare a `stack --parts` result with a reference
+    /// set. Matte: mean |diff| and share of pixels off by > 0.1; composite and layers: median and
+    /// 99th-percentile |diff| in linear light over the sky and over the ground (reference matte
+    /// > 0.5 / < 0.5). Exits 1 if a bar is missed.
+    Parity {
+        /// Prefix of the result, e.g. out/A7400472_corrected-mwstack
+        result: String,
+        /// Prefix of the reference, e.g. testdata/batch03b/reference/A7400472_stacked
+        reference: String,
+        #[arg(long, default_value_t = 1e-3)]
+        max_matte_mean: f64,
+        /// Largest share (%) of matte pixels off by more than 0.1.
+        #[arg(long, default_value_t = 0.01)]
+        max_matte_share: f64,
+        #[arg(long, default_value_t = 2e-3)]
+        max_p99_sky: f32,
+        #[arg(long, default_value_t = 2e-3)]
+        max_p99_ground: f32,
+    },
     /// Compare two masks (8-bit TIFFs, white = set) and print where they differ.
     MaskDiff { a: PathBuf, b: PathBuf },
 }
@@ -537,6 +556,53 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             log(format!("Wrote {}", out_path.display()));
             Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Parity { result, reference, max_matte_mean, max_matte_share, max_p99_sky, max_p99_ground } => {
+            let p = |prefix: &str, suffix: &str| PathBuf::from(format!("{prefix}{suffix}"));
+            let ma = imageio::out::read_png_gray(&p(&result, "-mask.png"))?;
+            let mb = imageio::out::read_png_gray(&p(&reference, "-mask.png"))?;
+            if !ma.same_shape(&mb) {
+                bail!("matte sizes differ");
+            }
+            let n = ma.len();
+            let d: Vec<f64> = ma.data.iter().zip(&mb.data).map(|(a, b)| (a - b).abs() as f64).collect();
+            let mean = d.iter().sum::<f64>() / n as f64;
+            let share = d.iter().filter(|&&v| v > 0.1).count() as f64 / n as f64 * 100.0;
+            let mut ok = mean < max_matte_mean && share < max_matte_share;
+            println!(
+                "matte: mean |diff| {mean:.2e}, > 0.1 at {share:.4}% of pixels  (bars < {max_matte_mean:e}, < {max_matte_share}%)"
+            );
+            let sky = mb.map(|v| v > 0.5);
+            for (name, suffix) in
+                [("composite", ".tif"), ("sky layer", "-sky.tif"), ("ground layer", "-ground.tif")]
+            {
+                let ia = imageio::read_tiff(&p(&result, suffix), ReadAs::Profile)?.image;
+                let ib = imageio::read_tiff(&p(&reference, suffix), ReadAs::Profile)?.image;
+                for (region, m, bar) in
+                    [("sky", sky.clone(), max_p99_sky), ("ground", sky.not(), max_p99_ground)]
+                {
+                    let pick = |img: &engine::Image| {
+                        let idx: Vec<usize> = (0..n).filter(|&i| m.data[i]).collect();
+                        let data =
+                            (0..3).flat_map(|c| idx.iter().map(move |&i| img.data[c * n + i])).collect();
+                        engine::Image::from_planar(idx.len(), 1, 3, data)
+                    };
+                    let st = diff_stats(&pick(&ia), &pick(&ib), None, 1e-3);
+                    let check = name == "composite";
+                    if check && st.p99 > bar {
+                        ok = false;
+                    }
+                    println!(
+                        "{name:12} over the {region:6}: |diff| median {:.2e}  p99 {:.2e}  max {:.2e}{}",
+                        st.median,
+                        st.p99,
+                        st.max,
+                        if check { format!("  (bar p99 <= {bar:e})") } else { String::new() }
+                    );
+                }
+            }
+            println!("{}", if ok { "PASS" } else { "FAIL" });
+            Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
         Cmd::MaskDiff { a, b } => {
             let (ma, mb) = (imageio::read_mask(&a)?, imageio::read_mask(&b)?);

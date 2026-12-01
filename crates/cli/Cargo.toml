@@ -17,3 +17,6 @@ imageio.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 rayon.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

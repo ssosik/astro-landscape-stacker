@@ -247,9 +247,8 @@ stacking.
 - **CI:** only unit tests and a downscaled batch (frames binned, created by
   `scripts/make_ci_batch.py` from `testdata/`). Full-size runs are local
   (`cargo test --release -- --ignored`, `scripts/check_decode_parity.sh`).
-  - Open: where the CI batch lives. 4× binning gives 67 MB for batch15a's 4 frames (float
-    TIFF, zlib), too big for git. Options: 8× binning, Git LFS, or a release asset fetched
-    by CI.
+  - The CI batch is a full-resolution crop (binning breaks the pixel-sized constants), stored as
+    a release asset; see Status.
 
 ## Milestones
 
@@ -373,8 +372,18 @@ terminal step and is a natural point to review the plan.
     perspective terms are weakly constrained far from the band, in Python as in the port
     (same conditioning issue as batch15a in stage 5). A possible improvement after M1:
     widen the band on the ground side for `--ground-frame`, or fit an affine first.
-- Remaining for M1: a downscaled CI batch with a parity test (where it lives is an open
-  decision), and the `cargo test --release -- --ignored` full-size runs.
+- Parity tests (`crates/cli/tests/parity.rs`, comparing with `astro-stack parity`):
+  - CI batch: a full-resolution 1600x1600 crop of batch15a, not a binned copy. The pipeline's
+    constants are in pixels; at 4x and 8x binning ground ECC fails on every frame, in Python
+    too. On the crop it aligns frame 3 and fails on frames 0 and 1 identically in both (the
+    band's capture range scales with the short side). Bars: matte as Python-vs-Python, composite
+    p99 5e-4 (sky) and 5e-3 (ground; measured 2.2e-3, the crop's weakly conditioned ECC).
+    Stored as the GitHub release asset `ci-data-v1` (77 MB), fetched and checksum-verified by
+    `scripts/fetch_ci_data.sh`.
+  - Full size, `cargo test --release -p cli -- --ignored`: batch03b and batch06a against
+    `testdata/*/reference/` (batch06a's reference regenerated; the old one kept in
+    `reference/2026-11-29/`). 111 s for both.
+- **M1 is complete** once the `ci-data-v1` release exists and CI is green with it.
 
 ## Risks and open questions
 
@@ -406,5 +415,4 @@ terminal step and is a natural point to review the plan.
 **Open decisions**
 1. Upload size and retention limits; whether to keep the original raws after stacking.
    Needed by M2.
-2. Where the CI test batch lives (see [Testing](#testing)): 8x-binned in git, Git LFS, or a
-   release asset. Until then CI runs unit tests only.
+2. ~~Where the CI test batch lives~~: a GitHub release asset (decided 2026-12-01).
