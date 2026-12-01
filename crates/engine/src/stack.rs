@@ -1,0 +1,220 @@
+//! Stage 7: warp every frame into a sky stack (aligned on the stars) and a ground stack
+//! (aligned on the horizon), each with a per-frame weight mask. Port of the "Warping sky and
+//! ground" loop of `main` in `reference/python/milky_way_stack.py`.
+//!
+//! - Sky: Lanczos-4 `remap` through the frame's sky warp; weight = the frame's own sky
+//!   (eroded by `edge` px so its ground never leaks in), remapped bilinearly, > 0.999.
+//! - Ground: Lanczos-4 `warpPerspective` through the ground homography; weight = coverage
+//!   (a warped plane of ones), > 0.999.
+//! - The reference frame goes in unwarped (sky weight: its own eroded sky; ground weight: 1).
+//! - Stacks are stored as `f16`, as in the Python (half the memory of `f32`).
+
+use half::f16;
+use rayon::prelude::*;
+
+use crate::image::Image;
+use crate::linalg::Mat3;
+use crate::morph::{Kernel, erode};
+use crate::plane::{Mask, Plane};
+use crate::stars::SkyWarp;
+use crate::warp::{bilinear, remap_lanczos4, warp_linear, warp_perspective_lanczos4};
+
+/// A planar RGB image stored as `f16`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HalfImage {
+    pub width: usize,
+    pub height: usize,
+    pub data: Vec<f16>,
+}
+
+impl HalfImage {
+    pub fn from_planes(width: usize, height: usize, planes: [Plane<f32>; 3]) -> Self {
+        let mut data = Vec::with_capacity(width * height * 3);
+        for p in &planes {
+            data.extend(p.data.iter().map(|&v| f16::from_f32(v)));
+        }
+        Self { width, height, data }
+    }
+
+    pub fn from_image(img: &Image) -> Self {
+        Self {
+            width: img.width,
+            height: img.height,
+            data: img.data.iter().map(|&v| f16::from_f32(v)).collect(),
+        }
+    }
+
+    pub fn plane(&self, c: usize) -> &[f16] {
+        let n = self.width * self.height;
+        &self.data[c * n..(c + 1) * n]
+    }
+
+    pub fn plane_mut(&mut self, c: usize) -> &mut [f16] {
+        let n = self.width * self.height;
+        &mut self.data[c * n..(c + 1) * n]
+    }
+
+    pub fn to_image(&self) -> Image {
+        Image::from_planar(self.width, self.height, 3, self.data.iter().map(|v| v.to_f32()).collect())
+    }
+}
+
+/// One frame's contribution to a stack.
+pub struct Layer {
+    pub image: HalfImage,
+    pub weight: Mask,
+}
+
+/// A frame warped into both stacks.
+pub struct Warped {
+    pub sky: Layer,
+    pub ground: Layer,
+}
+
+/// Warp one frame. `sky_mask` is the frame's own sky (the reference mask moved by its ground
+/// homography); `sky_warp` is None for the reference frame.
+pub fn warp_frame(
+    frame: &Image,
+    sky_mask: &Mask,
+    sky_warp: Option<&SkyWarp>,
+    ground_h: &Mat3,
+    edge: usize,
+) -> Warped {
+    let (w, h) = (frame.width, frame.height);
+    let own_sky = erode(sky_mask, &Kernel::rect(2 * edge + 1, 2 * edge + 1));
+    let Some(wp) = sky_warp else {
+        let image = HalfImage::from_image(frame);
+        return Warped {
+            sky: Layer { image: image.clone(), weight: own_sky },
+            ground: Layer { image, weight: Mask::filled(w, h, true) },
+        };
+    };
+    let planes = |c: usize| Plane::from_vec(w, h, frame.plane(c).to_vec());
+
+    // sky: maps as the Python builds them (f64, stored as f32)
+    let map = |x: usize, y: usize| {
+        let (mx, my) = wp.map(x as f64, y as f64);
+        (mx as f32, my as f32)
+    };
+    let sky_planes: [Plane<f32>; 3] = std::array::from_fn(|c| remap_lanczos4(&planes(c), w, h, &map));
+    let own = own_sky.to_f32();
+    let mut sky_w = vec![false; w * h];
+    sky_w.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        for (x, o) in row.iter_mut().enumerate() {
+            let (mx, my) = map(x, y);
+            *o = bilinear(&own, mx as f64, my as f64) > 0.999;
+        }
+    });
+
+    // ground
+    let ground_planes: [Plane<f32>; 3] =
+        std::array::from_fn(|c| warp_perspective_lanczos4(&planes(c), ground_h, w, h));
+    let cov = warp_linear(&Plane::filled(w, h, 1f32), ground_h, w, h);
+    Warped {
+        sky: Layer { image: HalfImage::from_planes(w, h, sky_planes), weight: Mask::from_vec(w, h, sky_w) },
+        ground: Layer { image: HalfImage::from_planes(w, h, ground_planes), weight: cov.map(|v| v > 0.999) },
+    }
+}
+
+/// Each frame's own sky: the reference sky mask moved by the frame's ground homography
+/// (nearest, replicated border), the reference's mask as is.
+pub fn frame_sky_masks(sky_ref: &Mask, ground: &[Mat3], reference: usize) -> Vec<Mask> {
+    let (w, h) = (sky_ref.width, sky_ref.height);
+    ground
+        .iter()
+        .enumerate()
+        .map(|(i, g)| {
+            if i == reference {
+                sky_ref.clone()
+            } else {
+                crate::warp::warp_mask_forward_replicate(sky_ref, g, w, h)
+            }
+        })
+        .collect()
+}
+
+/// Sky and ground stacks of a batch, one layer per frame.
+pub struct Stacks {
+    pub sky: Vec<Layer>,
+    pub ground: Vec<Layer>,
+}
+
+impl Stacks {
+    pub fn len(&self) -> usize {
+        self.sky.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sky.is_empty()
+    }
+
+    /// Approximate memory held, in bytes.
+    pub fn bytes(&self) -> usize {
+        self.sky.iter().chain(&self.ground).map(|l| l.image.data.len() * 2 + l.weight.len()).sum()
+    }
+}
+
+/// Warp all frames (consumed one at a time, so each frame's f32 copy is freed as soon as its
+/// f16 layers exist). `sky_fits[i]` is None for the reference.
+pub fn build_stacks(
+    frames: Vec<Image>,
+    sky_masks: &[Mask],
+    sky_fits: &[Option<SkyWarp>],
+    ground: &[Mat3],
+    edge: usize,
+) -> Stacks {
+    let mut sky = Vec::with_capacity(frames.len());
+    let mut grd = Vec::with_capacity(frames.len());
+    for (i, f) in frames.into_iter().enumerate() {
+        let wf = warp_frame(&f, &sky_masks[i], sky_fits[i].as_ref(), &ground[i], edge);
+        drop(f);
+        sky.push(wf.sky);
+        grd.push(wf.ground);
+    }
+    Stacks { sky, ground: grd }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::linalg::IDENTITY;
+
+    fn frame(w: usize, h: usize) -> Image {
+        let mut img = Image::new(w, h, 3);
+        for c in 0..3 {
+            for (i, v) in img.plane_mut(c).iter_mut().enumerate() {
+                *v = ((i % w) as f32 * 0.37 + (i / w) as f32 * 0.11 + c as f32).sin() * 0.25 + 0.5;
+            }
+        }
+        img
+    }
+
+    #[test]
+    fn reference_frame_passes_through() {
+        let f = frame(40, 30);
+        let sky = Mask::from_vec(40, 30, (0..1200).map(|i| i / 40 < 15).collect());
+        let wr = warp_frame(&f, &sky, None, &IDENTITY, 2);
+        assert_eq!(wr.sky.image, HalfImage::from_image(&f));
+        // eroded by 2: sky rows 0..13 (the top border doesn't erode)
+        assert!(wr.sky.weight.get(5, 12) && !wr.sky.weight.get(5, 13));
+        assert_eq!(wr.ground.weight.count(), 1200);
+    }
+
+    #[test]
+    fn shifted_frame_moves_and_loses_coverage_at_the_edge() {
+        let f = frame(40, 30);
+        let sky = Mask::filled(40, 30, true);
+        // reference pixel (x, y) is at (x + 3, y) in this frame
+        let shift = [[1.0, 0.0, 3.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let wp = SkyWarp::new(shift, 40, 30);
+        let wr = warp_frame(&f, &sky, Some(&wp), &shift, 0);
+        // whole-pixel shifts copy pixels exactly (Lanczos weight 1 at fraction 0)
+        let si = wr.sky.image.to_image();
+        assert_eq!(si.plane(1)[10 * 40 + 5], half::f16::from_f32(f.plane(1)[10 * 40 + 8]).to_f32());
+        let gi = wr.ground.image.to_image();
+        assert_eq!(gi.plane(2)[10 * 40 + 5], si.plane(2)[10 * 40 + 5]);
+        // the last 3 columns map outside the frame: no weight there
+        assert!(wr.ground.weight.get(36, 10) && !wr.ground.weight.get(37, 10));
+        assert!(wr.sky.weight.get(36, 10) && !wr.sky.weight.get(37, 10));
+    }
+}

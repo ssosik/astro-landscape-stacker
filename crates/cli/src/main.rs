@@ -96,6 +96,20 @@ enum Cmd {
         #[command(flatten)]
         disc: DiscoverArgs,
     },
+    /// Warp every frame into the sky and ground stacks (stage 7) after stages 1-6, and report
+    /// each frame's weight coverage. `--dump DIR` writes each frame's layers as 16-bit TIFFs
+    /// (sRGB-encoded, for viewing) and weights as masks.
+    Warp {
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        #[command(flatten)]
+        disc: DiscoverArgs,
+        /// Pixels a frame's own ground is grown before its sky is used.
+        #[arg(long, default_value_t = 6)]
+        edge: usize,
+        #[arg(long)]
+        dump: Option<PathBuf>,
+    },
     /// Compare two masks (8-bit TIFFs, white = set) and print where they differ.
     MaskDiff { a: PathBuf, b: PathBuf },
 }
@@ -251,19 +265,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Stars { inputs, disc } => {
             let d = disc.run(&inputs)?;
             let p = prepare(&d)?;
-            let (w, h) = (p.sky.width, p.sky.height);
-            let sky_masks: Vec<engine::Mask> = p
-                .ground
-                .iter()
-                .enumerate()
-                .map(|(i, g)| {
-                    if i == p.reference {
-                        p.sky.clone()
-                    } else {
-                        engine::warp::warp_mask_forward_replicate(&p.sky, &g.h, w, h)
-                    }
-                })
-                .collect();
+            let gh: Vec<_> = p.ground.iter().map(|g| g.h).collect();
+            let sky_masks = engine::stack::frame_sky_masks(&p.sky, &gh, p.reference);
             let t = Instant::now();
             let engine::stars::SkyAlignment { stars, fits } =
                 engine::stars::sky_alignment(&p.frames, p.reference, &sky_masks, &mut |l| eprintln!("{l}"))
@@ -287,6 +290,49 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         );
                     }
                 }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Warp { inputs, disc, edge, dump } => {
+            let d = disc.run(&inputs)?;
+            let p = prepare(&d)?;
+            let gh: Vec<_> = p.ground.iter().map(|g| g.h).collect();
+            let sky_masks = engine::stack::frame_sky_masks(&p.sky, &gh, p.reference);
+            let al =
+                engine::stars::sky_alignment(&p.frames, p.reference, &sky_masks, &mut |l| eprintln!("{l}"))
+                    .map_err(anyhow::Error::msg)?;
+            let warps: Vec<_> = al.fits.into_iter().map(|f| f.map(|f| f.warp)).collect();
+            let t = Instant::now();
+            let stacks = engine::stack::build_stacks(p.frames, &sky_masks, &warps, &gh, edge);
+            eprintln!(
+                "warped {} frames in {:.1}s; stacks hold {:.2} GB",
+                stacks.len(),
+                t.elapsed().as_secs_f32(),
+                stacks.bytes() as f64 / 1e9
+            );
+            for (i, (s, g)) in stacks.sky.iter().zip(&stacks.ground).enumerate() {
+                let pct = |m: &engine::Mask| m.count() as f64 / m.len() as f64 * 100.0;
+                println!("{i:2} sky weight {:6.2}%  ground weight {:6.2}%", pct(&s.weight), pct(&g.weight));
+            }
+            if let Some(dir) = dump {
+                std::fs::create_dir_all(&dir)?;
+                for (i, (s, g)) in stacks.sky.iter().zip(&stacks.ground).enumerate() {
+                    imageio::write_tiff16(
+                        &dir.join(format!("{i:02}-sky.tif")),
+                        &s.image.to_image(),
+                        Encoding16::Srgb,
+                        None,
+                    )?;
+                    imageio::write_tiff16(
+                        &dir.join(format!("{i:02}-ground.tif")),
+                        &g.image.to_image(),
+                        Encoding16::Srgb,
+                        None,
+                    )?;
+                    imageio::write_mask(&dir.join(format!("{i:02}-sky-weight.tif")), &s.weight)?;
+                    imageio::write_mask(&dir.join(format!("{i:02}-ground-weight.tif")), &g.weight)?;
+                }
+                eprintln!("layers written to {}", dir.display());
             }
             Ok(ExitCode::SUCCESS)
         }

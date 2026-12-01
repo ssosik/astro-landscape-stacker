@@ -18,6 +18,7 @@ pub mod morph;
 pub mod phasecorr;
 pub mod plane;
 pub mod resize;
+pub mod stack;
 pub mod stars;
 pub mod stats;
 pub mod warp;
