@@ -16,3 +16,4 @@ engine.workspace = true
 imageio.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+rayon.workspace = true

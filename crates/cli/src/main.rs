@@ -48,6 +48,65 @@ enum Cmd {
         #[arg(long, default_value_t = 0.01)]
         threshold: f32,
     },
+    /// List the frames a stack would use (stage 1), pairing raws with their exports.
+    Discover {
+        /// Batch folder(s), raw files, or TIFFs to stack as-is.
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        #[command(flatten)]
+        disc: DiscoverArgs,
+    },
+    /// Load a batch and run hot-pixel detection (stage 3); print the count and the repaired
+    /// pixel indices (y * width + x). For parity checks against scripts/parity/hotpix.py.
+    Hotpix {
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        #[command(flatten)]
+        disc: DiscoverArgs,
+        /// Threshold in robust sigmas.
+        #[arg(long, default_value_t = 8.0)]
+        k: f32,
+    },
+}
+
+#[derive(clap::Args)]
+struct DiscoverArgs {
+    /// auto: use TIFF/DNG exports when every frame has one, else raws.
+    #[arg(long, value_enum, default_value_t = SourceArg::Auto)]
+    source: SourceArg,
+    /// Extra folder to look for exports in (exports/ next to the raws is automatic).
+    #[arg(long = "exports")]
+    export_dirs: Vec<PathBuf>,
+    /// Regex after the raw stem that marks an export.
+    #[arg(long, default_value = imageio::discover::DEFAULT_EXPORT_SUFFIX)]
+    export_suffix: String,
+}
+
+impl DiscoverArgs {
+    fn run(&self, inputs: &[PathBuf]) -> Result<imageio::discover::Discovery> {
+        use imageio::discover::{DiscoverOptions, Source};
+        let opts = DiscoverOptions {
+            export_dirs: self.export_dirs.clone(),
+            suffix_re: self.export_suffix.clone(),
+            source: match self.source {
+                SourceArg::Auto => Source::Auto,
+                SourceArg::Raw => Source::Raw,
+                SourceArg::Export => Source::Export,
+            },
+        };
+        let d = imageio::discover::discover(inputs, &opts)?;
+        for n in &d.notes {
+            eprintln!("{n}");
+        }
+        Ok(d)
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum SourceArg {
+    Auto,
+    Raw,
+    Export,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -93,6 +152,30 @@ fn run(cli: Cli) -> Result<ExitCode> {
             eprintln!("wrote {} in {:.2}s total", output.display(), t.elapsed().as_secs_f32());
             Ok(ExitCode::SUCCESS)
         }
+        Cmd::Discover { inputs, disc } => {
+            let d = disc.run(&inputs)?;
+            println!("{} frames from {:?}", d.frames.len(), d.kind);
+            for f in &d.frames {
+                println!("{}\t{}", f.id, f.path.display());
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Hotpix { inputs, disc, k } => {
+            let d = disc.run(&inputs)?;
+            let t = Instant::now();
+            let mut frames = load_frames(&d)?;
+            eprintln!("loaded {} frames in {:.1}s", frames.len(), t.elapsed().as_secs_f32());
+            let t = Instant::now();
+            let r = engine::hotpix::fix_hot_pixels(&mut frames, k);
+            eprintln!("hot-pixel pass in {:.2}s", t.elapsed().as_secs_f32());
+            println!("frames {} kind {:?}", frames.len(), d.kind);
+            println!("noise {:.8} threshold {:.8}", r.noise, r.threshold);
+            println!("hot {}", r.pixels.len());
+            for i in r.pixels {
+                println!("{i}");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         Cmd::Compare { a, b, linear, max_p99, max_median, threshold } => {
             let read_as = if linear { ReadAs::Linear } else { ReadAs::Profile };
             let ia = imageio::load_image(&a, read_as)?;
@@ -136,4 +219,33 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
     }
+}
+
+/// Decode every discovered frame in parallel, checking they share one size.
+fn load_frames(d: &imageio::discover::Discovery) -> Result<Vec<engine::Image>> {
+    use rayon::prelude::*;
+    if d.frames.len() < 2 {
+        bail!(
+            "need at least 2 frames, found {} (a folder is searched for raws and DNGs; name TIFFs \
+             individually)",
+            d.frames.len()
+        );
+    }
+    let frames: Vec<engine::Image> =
+        d.frames.par_iter().map(|f| imageio::load_image(&f.path, ReadAs::Profile)).collect::<Result<_>>()?;
+    if let Some(first) = frames.first() {
+        for (f, img) in d.frames.iter().zip(&frames) {
+            if (img.width, img.height) != (first.width, first.height) {
+                bail!(
+                    "{} is {}x{}, the first frame is {}x{}",
+                    f.id,
+                    img.width,
+                    img.height,
+                    first.width,
+                    first.height
+                );
+            }
+        }
+    }
+    Ok(frames)
 }

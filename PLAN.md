@@ -96,9 +96,9 @@ Stage by stage. Each row names the Python function, so the port can be checked a
 
 | # | Stage | Python | Rust plan | Notes |
 |---|---|---|---|---|
-| 1 | Discover inputs, pair exports with raws, read EXIF (real bulb time) | `discover`, `load_frame` | `imageio::discover` | Sony bulb: the real exposure is in EXIF ExposureTime; the maker note says 30 s |
+| 1 | Discover inputs, pair exports with raws | `discover`, `load_frame` | **Done:** `imageio::discover`, `astro-stack discover` | The stacker never reads EXIF. Reading it (Sony bulb: the real exposure is in EXIF ExposureTime; the maker note says 30 s) moves to M2, for the upload screen |
 | 2 | Decode raw / DNG / TIFF to linear RGB float, apply orientation | `develop_raw` (LibRaw via rawpy), `load_tiff`, `icc_trc` | **Done for DxO DNGs (M0):** `imageio::raw` (`rawler` decode + dcraw's colour pipeline), `imageio::tiff`, `imageio::icc` (ICC TRC parser ported; no `lcms2` needed so far). ARW needs a demosaic (M5) | DxO DNGs are linear, already demosaiced and lens-corrected. Matches rawpy within 3/65535 on batch03b and batch06a |
-| 3 | Hot-pixel repair across frames | `fix_hot_pixels` | `engine::hotpix` | |
+| 3 | Hot-pixel repair across frames | `fix_hot_pixels` | **Done:** `engine::hotpix`, `engine::filters::median3` | Exact parity on batch15a (417 pixels, same indices and threshold; `scripts/parity/hotpix.py`). batch03b has none: DxO already repairs them |
 | 4 | Automatic sky mask on the median frame | `auto_sky_mask`, `refine_branches`, `_water` | `engine::mask` | Otsu, morphology, connected components, distance transforms |
 | 5 | Ground registration on the horizon silhouette (multi-scale ECC, robust init) | `ecc_align`, `robust_ecc`, `ground_homographies`, `horizon_band` | `engine::ground_align`: port ECC (~300 lines) on `nalgebra` | Hardest numerical port. `opencv` crate as a feature-gated fallback |
 | 6 | Star detection, matching, homography + smooth residual warp | `detect_stars`, `match`, `translation_guess`, `fit_homography`, residual-field class | `engine::stars` (`kiddo` k-d tree for matching) | Log the residual per frame (Python: ~0.2 px) |
@@ -289,7 +289,11 @@ terminal step and is a natural point to review the plan.
     linear profile comes with stage 14.
   - `rawler` is LGPL-2.1; compatible with the chosen AGPL licence (see below).
 
-**Next: M1**, starting with stage 1 (discovery, EXIF bulb time) and stage 3 (hot pixels).
+**M1 (engine parity): in progress.**
+- Stage 1 (discovery) and stage 3 (hot pixels) are done; see the stage table.
+- Per-stage parity scripts live in `scripts/parity/`. They import the Python reference
+  module and print what the matching `astro-stack` debug command prints.
+- Next: stage 4 (automatic sky mask), then stage 5 (ground registration, ECC).
 
 ## Risks and open questions
 

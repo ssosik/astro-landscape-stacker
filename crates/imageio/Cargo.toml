@@ -14,3 +14,7 @@ thiserror.workspace = true
 rawler.workspace = true
 tiff.workspace = true
 rayon.workspace = true
+regex.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

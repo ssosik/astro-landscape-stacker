@@ -4,6 +4,8 @@
 //! The pipeline is a port of `reference/python/milky_way_stack.py`; see `PLAN.md` for the
 //! stage-by-stage mapping.
 
+pub mod filters;
+pub mod hotpix;
 pub mod image;
 pub mod stats;
 

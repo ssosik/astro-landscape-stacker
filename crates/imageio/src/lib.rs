@@ -1,6 +1,7 @@
 //! Image input and output: raw/DNG decoding, TIFF read/write and ICC tone curves, all to and
 //! from `engine::Image` (linear float).
 
+pub mod discover;
 pub mod icc;
 pub mod raw;
 pub mod tiff;
