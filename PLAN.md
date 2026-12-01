@@ -1,0 +1,287 @@
+# astro-stacker: plan
+
+A self-hosted nightscape stacker with a web UI, running in one Docker container. Upload a
+batch of raw frames, stack them with a star-aligned sky and a separately aligned, sharp
+foreground, mark the image's regions (sky, water, trees, horizon), adjust each region, and
+export the merged result. No DxO PhotoLab round trips between steps.
+
+It is a Rust reimplementation of the Python prototype in `reference/python/`
+(`milky_way_stack.py`, `composite_layers.py`, documented in `SKILL.md`). That prototype already
+beats Starry Landscape Stacker on tracked shots (no foreground ghosting, soft matte, no halos).
+What it lacks is a usable workflow: today each image needs a stacker run, two PhotoLab edits,
+a composite script and a final PhotoLab pass.
+
+## Goals
+
+1. **Same or better results than the Python stacker** on the test batches in `testdata/`.
+   Measured, not eyeballed (see [Testing](#testing)).
+2. **One guided workflow in the browser**: upload → stack → regions → adjust → export.
+3. **Runs anywhere Docker does**, including Docker Desktop on macOS (Apple Silicon), with no
+   GPU in the container.
+4. **Non-destructive**: masks and adjustments are saved as settings over the stacked
+   layers, so any step can be revisited without re-stacking.
+
+## Non-goals for v1
+
+- Replacing DxO PhotoLab's DeepPRIME denoise or full raw development. v1 accepts DxO's
+  "denoising and optical corrections only" DNG exports, and also decodes plain raws (M5).
+- Multi-user accounts or cloud hosting. Single user, local container.
+- Panoramas, star trails, timelapse. The other Python skills (`star-trails`,
+  `night-sky-batches`) can be added later as more pipelines.
+- Advanced local retouching (cloning, healing, dodge and burn). Export a 16-bit TIFF for that.
+
+## Architecture
+
+```
+ Browser                                            Docker container
+ ┌──────────────────────────────────┐               ┌────────────────────────────────────────┐
+ │ UI (Rust → wasm, Leptos)         │  HTTP + WS    │ server (axum, tokio)                   │
+ │  - upload, job progress          │◄─────────────►│  - uploads, projects, job queue        │
+ │  - zoomable tiled viewer         │  JSON, tiles, │  - progress/log events over WebSocket  │
+ │  - region editor (canvas/WebGPU) │  proxy images │  - tile server (pyramids)              │
+ │  - adjustment preview:           │               │                                        │
+ │      `adjust` crate on proxies   │               │ engine (native, rayon, many threads)   │
+ │      (WebGPU, or wasm on the CPU)│               │  - decode, align, stack, matte, split  │
+ └──────────────────────────────────┘               │  - `adjust` crate at full size         │
+                                                    │  - export TIFF / EXR                   │
+                                                    │                                        │
+                                                    │ /data volume: projects, frames, layers │
+                                                    └────────────────────────────────────────┘
+```
+
+**Where the work runs**
+- **Stacking runs natively in the container, not in WebAssembly.**
+  - Eight to ten 33-megapixel frames held in full precision are about 1 GB per copy, and
+    the pipeline holds several copies (sky stack, ground stack, weights).
+  - Browser wasm32 is limited to 4 GB, threads need special headers, and it has no
+    file-system access.
+- **The browser handles interaction and previews.** Region edits and adjustments are
+  previewed on a downsampled proxy (about 2400 px on the long side). When the user exports,
+  the server re-applies the same settings at full size.
+- **One adjustment crate serves both sides.**
+  - The `adjust` crate (colour maths, curves, region blending) compiles both to wasm for the
+    preview and natively for the export. The preview is guaranteed to match the final.
+  - Its GPU path uses `wgpu`, which runs in the browser on WebGPU. In the container there is
+    no GPU, so it falls back to a CPU path that gives the same result.
+- **Docker on macOS runs a Linux virtual machine** with no Metal or GPU access.
+  - Allocate at least 16 GB of memory to Docker Desktop.
+  - Keep project data in a named Docker volume, not a bind-mounted Mac folder, because file
+    sharing is slow for multi-GB files.
+  - Uploads and downloads go through the browser, so the user never touches the volume
+    directly.
+
+## Repository layout
+
+```
+astro-stacker/
+  Cargo.toml                 workspace
+  crates/
+    engine/                  pure algorithms on image buffers; no I/O, no async
+    imageio/                 raw/DNG decode, TIFF/EXR/PNG read+write, ICC, EXIF orientation
+    adjust/                  region compositing + adjustments; builds for native and wasm32
+    server/                  axum app, job runner, project store, tile pyramids
+    ui/                      Leptos app compiled to wasm (trunk)
+    cli/                     `astro-stack` command line: runs the engine headless (parity tests,
+                             scripting, and a fallback when the UI isn't needed)
+  reference/python/          the prototype being ported (read-only reference)
+  testdata/                  real batches + Python reference outputs (not in git, see README)
+  docker/                    Dockerfile (multi-stage: build Rust + wasm, slim runtime image)
+```
+
+## Engine: porting the Python pipeline
+
+Stage by stage. Each row names the Python function, so the port can be checked against it.
+
+| # | Stage | Python | Rust plan | Notes |
+|---|---|---|---|---|
+| 1 | Discover inputs, pair exports with raws, read EXIF (real bulb time) | `discover`, `load_frame` | `imageio::discover` | Sony bulb: the real exposure is in EXIF ExposureTime; the maker note says 30 s |
+| 2 | Decode raw / DNG / TIFF to linear RGB float, apply orientation | `develop_raw` (LibRaw via rawpy), `load_tiff`, `icc_trc` | `rawler` for ARW and DNG; fall back to LibRaw via FFI if `rawler`'s demosaic or colour is not good enough; `tiff` crate; `lcms2` for ICC curves | DxO DNGs are linear, already demosaiced and lens-corrected |
+| 3 | Hot-pixel repair across frames | `fix_hot_pixels` | `engine::hotpix` | |
+| 4 | Automatic sky mask on the median frame | `auto_sky_mask`, `refine_branches`, `_water` | `engine::mask` | Otsu, morphology, connected components, distance transforms |
+| 5 | Ground registration on the horizon silhouette (multi-scale ECC, robust init) | `ecc_align`, `robust_ecc`, `ground_homographies`, `horizon_band` | `engine::ground_align`: port ECC (~300 lines) on `nalgebra` | Hardest numerical port. `opencv` crate as a feature-gated fallback |
+| 6 | Star detection, matching, homography + smooth residual warp | `detect_stars`, `match`, `translation_guess`, `fit_homography`, residual-field class | `engine::stars` (`kiddo` k-d tree for matching) | Log the residual per frame (Python: ~0.2 px) |
+| 7 | Warp frames into sky and ground stacks, with coverage weights | main loop, `cv2.remap` / `warpPerspective` | `engine::warp`: bilinear/bicubic remap, rayon over rows | |
+| 8 | Ground frame selection (headlamp / car light rejection) | `ground light excess` block | `engine::ground_select` | `--ground-tol` |
+| 9 | Sky background matching to the per-pixel median | `level_match`, `_norm_conv`, `nan_median0` | `engine::level_match` | The slowest Python stage (~2.5 min); parallelise per frame |
+| 10 | Kappa-sigma clipped mean, satellite and plane trail detection | `clipped_mean`, `find_streaks` | `engine::combine`, strips of 128 rows | `--keep-streaks` |
+| 11 | Optional single ground frame (untracked exposure) | `--ground-frame` path | `engine::ground_frame` | Test: batch14a |
+| 12 | Soft matte (luminance key, colour check, holes, crown key, water) | `soft_matte`, `_local_level`, `_extend` | `engine::matte` | Many tuned guards; see SKILL.md "Guards added for batch03b" |
+| 13 | Layer split + strip-above-skyline fix | `decompose_layers`, `_fill`, `_skyline_strip_fix` | `engine::layers` | Output: sky layer, ground layer, alpha |
+| 14 | Encode and save (sRGB or the input's ICC profile, 16-bit TIFF) | `OutSpace`, `save_tiff`, `preview` | `imageio::write` | |
+| 15 | Recombine edited layers | `composite_layers.py` | becomes the `adjust` crate's compositor | Blend in linear light |
+
+**Implementation choices**
+- **Buffers:** planar `f32` images (`Vec<f32>` per channel, or `ndarray::Array3`). Work in
+  row strips like the Python code. Frame stacks too big for memory are memory-mapped
+  (`memmap2`) from scratch files in the data volume.
+- **Filters needed:**
+  - Gaussian blur at large sigma, done separably or as a recursive (IIR) filter.
+  - Median filters, including float medians larger than 5 px (OpenCV couldn't, which forced
+    a workaround in the Python code).
+  - Grey-level erode/dilate, distance transform, connected components, area resize.
+  - `imageproc` covers some of these; write the rest, and benchmark them against OpenCV.
+- **Parallelism:** `rayon` everywhere. The Python code is mostly C-backed already, so expect
+  modest speedups on filters but large ones on the Python-loop stages (level matching, matte,
+  per-frame loops). Target: under 3 minutes for batch03b on 8 cores, against about 9 today.
+- **Determinism:** fixed seeds and stable ordering, so parity tests are repeatable.
+
+## Data model and formats
+
+One project per batch, in the `/data` volume:
+
+```
+/data/projects/<id>/
+  project.json            name, frame list, EXIF, chosen reference, stack settings, version
+  frames/                 uploaded originals (ARW, DNG, TIFF), untouched
+  cache/                  decoded linear frames, f16, memory-mapped (deletable)
+  stack/
+    sky.exr               linear float sky layer        (EXR; 32-bit or half float)
+    ground.exr            linear float ground layer
+    alpha.exr             soft matte from the engine
+    skycount.png          diagnostics
+    log.jsonl             stage timings and log lines (same content the Python log prints)
+  regions/
+    <region>.exr          one soft mask per region (float), plus regions.json (names,
+                          type, stack order, source: auto | painted | derived)
+  edits.json              adjustment settings per region, versioned (undo history)
+  preview/                pyramid tiles (WebP) for the viewer, rebuilt as needed
+  exports/                16-bit TIFF with ICC profile; optional layered TIFF
+```
+
+- **Linear float throughout.** No intermediate is gamma-encoded or 16-bit.
+  - EXR because it is standard, compressed, and opens in Affinity and Photoshop for
+    debugging.
+  - Tiles and proxies are the only 8-bit images, and only for display.
+- **Edits are data, not pixels.** Changing a mask re-renders; nothing is baked until export.
+- **Export:** 16-bit TIFF in sRGB or Display P3 with the profile embedded, and optionally
+  32-bit float TIFF or EXR for further editing elsewhere.
+
+## UI workflow
+
+1. **Upload**
+   - Drag in a folder of frames, uploaded with resumable chunks. ~70 MB per ARW, so a
+     batch is under 1 GB.
+   - The server reads EXIF and shows thumbnails with the exposure, ISO, time and flags, as
+     `night-sky-batches` does: twilight, headlamp, bumped.
+   - The user can exclude frames and choose an optional single ground frame (an untracked
+     exposure).
+2. **Stack**
+   - One button. Stage-by-stage progress, with per-frame diagnostics (star residuals, ECC
+     scores, ground light excess) in a collapsible log.
+   - Takes minutes, so the job runs server-side and the page can be closed and reopened.
+3. **Regions**
+   - Starts with automatic regions: **sky** (soft matte), **water** (reflection detection),
+     **ground**, a **horizon band**, and **trees/vegetation**.
+   - Tools:
+     - Brush to add or subtract, refined to the image's edges (guided filter on the
+       stacked image), so a rough stroke snaps to the treeline.
+     - Click to select a region, using connected areas or superpixels in v1. Optionally
+       Segment Anything (an AI selection model) through ONNX Runtime (`ort` crate) on the
+       CPU, if accuracy needs it (~1–3 s per click on a CPU).
+     - Horizon line tool: draw a polyline, then feather above and below it. Useful for the
+       twilight band.
+     - Linear and radial gradients, intersected with any region (for example, "lower 15% of
+       the sky").
+   - Overlay view: tinted regions, edge only, or soloed.
+4. **Adjust**
+   - Per region, in linear light: exposure, black point, white balance (temperature and
+     tint), contrast with a pivot, tone curve, saturation and vibrance, HSL by hue band,
+     a gentle denoise and sharpen, and a "background flatten" for sky gradients.
+   - Live preview on the proxy. Before/after split, and per-region solo.
+   - These are the edits currently made in PhotoLab, including the graduated filter for
+     red twilight near the horizon (see SKILL.md).
+5. **Export**
+   - Global finishing (crop, straighten, final curve), then a full-resolution render on
+     the server and a download.
+
+## Raw development without DxO (milestone M5)
+
+Today's quality relies on DxO's DeepPRIME denoise and lens corrections being applied before
+stacking.
+
+**Options, in order**
+- (a) **Keep accepting DxO DNG exports.** They work today and are the default path for v1.
+- (b) **Built-in raw development:**
+  - `rawler` decode.
+  - Demosaic: RCD or AMaZE, ported or wrapped.
+  - Camera colour matrix from the DNG or the `rawler` camera database.
+  - Lens corrections from the lensfun database through FFI: distortion, vignetting and
+    lateral chromatic aberration. Check that the Sony FE 24mm F1.4 GM profile exists.
+- (c) **Rely on the stack for noise.** Stacking N frames cuts random noise by √N (about 3×
+  for 9 frames), so a light per-frame denoise may be enough. Measure (b) without a denoiser
+  against DxO DNGs on batch03b and batch06a before investing in an AI denoiser.
+
+**Risks of (b)**
+- Colour rendering and lens profiles take a lot of fine-tuning.
+- Distortion correction must match across all frames, or the ground frame won't line up
+  (see `testdata/batch14a/WORKFLOW-dxo-python.md`).
+
+## Testing
+
+`testdata/README.md` describes each batch.
+
+**Parity tests**
+- The `cli` crate runs the full pipeline on a batch, and a test harness compares the result
+  with `testdata/*/reference/` (Python outputs).
+- Metrics:
+  - Median and 99th-percentile absolute difference of the stacked image, over sky and over
+    ground separately.
+  - Alpha (matte) mean absolute difference, plus the share of pixels differing by more
+    than 0.1. Python-vs-Python regressions were held to < 0.001 and < 0.01%.
+  - Star residuals and ECC scores from the log, within ±10%.
+  - Diagnostic crops (treeline, gaps in the canopy, water edge) written side by side for
+    review.
+- Bit-exact parity is not the goal: different resampling and filter implementations will
+  differ slightly. The tests catch structural regressions: ghosting, halos, rims, mis-keyed
+  water.
+
+**Other tests**
+- **Unit tests per stage** on small synthetic images: a known homography, a synthetic
+  star field, a synthetic treeline with gaps.
+- **Edit emulation:** the Python debugging technique fitted a per-channel curve from
+  unedited to edited layers to reproduce the user's PhotoLab edit. Keep it as a test:
+  apply a strong shadow lift and saturation boost to the layers, then check for halos and
+  rims at region edges.
+- **CI:** only unit tests and a downscaled batch (frames binned 4×, created by a script
+  from `testdata/`). Full-size runs are local (`cargo test --release -- --ignored`).
+
+## Milestones
+
+Estimates assume part-time work by one developer with AI assistance. Each milestone has a
+demo and an exit check.
+
+| | Milestone | Scope | Estimate | Exit check |
+|---|---|---|---|---|
+| M0 | Scaffold | Cargo workspace, Docker multi-stage build, `cli` that decodes a DNG and writes a TIFF, test-data scripts, CI | 1 wk | `docker compose up` serves a hello page; DNG → TIFF matches rawpy within tolerance |
+| M1 | Engine parity on DxO DNGs | Stages 1–14, headless | 6–8 wks | batch03b and batch06a parity metrics pass; batch14a with ground frame aligns (ECC > 0.9) |
+| M2 | Server + upload + stack UI | Projects, job queue, progress over WebSocket, tiled viewer of the result and layers | 2–3 wks | Upload batch03b in the browser, stack, pan and zoom the result |
+| M3 | Region editor | Auto regions, brush with edge snap, click-select, horizon and gradient tools, overlays | 3–5 wks | Rebuild the batch03b regions and fix the far-left tree in the UI alone |
+| M4 | Adjustments + export | `adjust` crate (wasm + native), per-region controls, live proxy preview, full-res export | 3–4 wks | Reproduce the batch03b final edit (including the red-horizon fix) without PhotoLab |
+| M5 | Raw development without DxO | Decode, demosaic, colour, lensfun corrections | 3–5 wks | Stacking ARWs directly gets within agreed noise/sharpness of the DxO-DNG path |
+| M6 | Polish | Batch sorting on upload (`night-sky-batches` logic), presets, layered export, docs | 2–3 wks | A new shoot goes from upload to export without the terminal |
+
+**Total: about 5–7 months part-time.** M0–M2 alone, about 2.5 months, already replaces the
+terminal step and is a natural point to review the plan.
+
+## Risks and open questions
+
+- **ECC port accuracy** (M1). Ground alignment is what makes tracked shots work. Mitigation:
+  the `opencv` crate behind a feature flag, so the rest of M1 isn't blocked.
+- **Matte tuning drift.** The soft matte has many tuned constants and guards from real
+  failures (batch03b ghosting, far-left tree, bubble rims, the strip above the skyline).
+  Port them one-to-one first; improve later, behind parity tests.
+- **Memory in Docker Desktop.** Default VM sizes (8 GB) are too small for 10 full frames in
+  `f32`. Use memory-mapped stacks and `f16` caches, and document a 16 GB minimum.
+- **Raw quality without DxO** (M5). This may stay "DxO DNG recommended" for a while.
+- **Wasm UI framework choice.** Leptos (signals, server functions) is the default. A
+  TypeScript UI is the fallback if wasm UI tooling slows M2–M3. It doesn't change the
+  engine, server or the `adjust` crate (which still compiles to wasm).
+- **Segment Anything model size and licence.** It's optional; decide at M3 after trying
+  superpixel tools.
+
+**Decisions to make before M0**
+1. UI framework: Leptos (all-Rust) or TypeScript (Svelte/React) plus a wasm `adjust` module.
+2. Upload size and retention limits; whether to keep the original raws after stacking.
+3. Licence for the project, and whether it will be published.
+4. Whether the Python skills keep evolving in parallel. If so, port every Python fix and
+   add a parity case for it.
