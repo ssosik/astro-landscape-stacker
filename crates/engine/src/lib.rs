@@ -8,14 +8,17 @@ pub mod blur;
 pub mod ecc;
 pub mod filters;
 pub mod ground;
+pub mod homography;
 pub mod hotpix;
 pub mod image;
 pub mod label;
 pub mod linalg;
 pub mod mask;
 pub mod morph;
+pub mod phasecorr;
 pub mod plane;
 pub mod resize;
+pub mod stars;
 pub mod stats;
 pub mod warp;
 

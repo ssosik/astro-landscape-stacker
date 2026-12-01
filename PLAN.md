@@ -101,7 +101,7 @@ Stage by stage. Each row names the Python function, so the port can be checked a
 | 3 | Hot-pixel repair across frames | `fix_hot_pixels` | **Done:** `engine::hotpix`, `engine::filters::median3` | Exact parity on batch15a (417 pixels, same indices and threshold; `scripts/parity/hotpix.py`). batch03b has none: DxO already repairs them |
 | 4 | Automatic sky mask of the reference frame | `auto_sky_mask`, `refine_branches`, `_large_bright`, `_water` | **Done:** `engine::mask` on OpenCV-compatible primitives (`resize`, `morph`, `label`, `blur`, `filters`) | Same input frame: identical masks on batch03b and batch06a, 1 px off on batch15a (`scripts/parity/skymask.py`). Full Rust path: 0.003% / 0.0004% of pixels differ, because rawpy rounds pixels down to 16-bit and the Rust decode keeps float precision. 1.9 s vs. Python's 4.1–4.8 s on batch03b |
 | 5 | Ground registration on the horizon silhouette (multi-scale ECC, robust init) | `ecc_align`, `robust_ecc`, `ground_homographies`, `horizon_band` | **Done:** `engine::ecc` (port of OpenCV 5.1 `findTransformECC`, affine + homography, input mask), `engine::ground`, `engine::warp`, `engine::linalg`; no `nalgebra` or `opencv` needed | Worst ground difference vs Python: 0.064 px (batch03b), 0.19 px (batch06a), from the decode differences. 6 s vs 98 s (batch03b). batch15a: see Status |
-| 6 | Star detection, matching, homography + smooth residual warp | `detect_stars`, `match`, `translation_guess`, `fit_homography`, residual-field class | `engine::stars` (`kiddo` k-d tree for matching) | Log the residual per frame (Python: ~0.2 px) |
+| 6 | Star detection, matching, homography + smooth residual warp | `detect_stars`, `match`, `translation_guess`, `fit_homography`, `Warp` | **Done:** `engine::stars`, `engine::homography` (RANSAC + DLT + LM, as `cv2.findHomography`), `engine::phasecorr` (`cv2.phaseCorrelate` on `rustfft`); grid matching, no k-d tree needed | Complete sky warps agree with Python within 0.005 px (batch03b), 0.0003 px (06a), 0.009 px (15a); same kept-star counts (±2) and residuals (0.17–0.26 px). 2.0 s vs 4.3 s |
 | 7 | Warp frames into sky and ground stacks, with coverage weights | main loop, `cv2.remap` / `warpPerspective` | `engine::warp`: bilinear/bicubic remap, rayon over rows | |
 | 8 | Ground frame selection (headlamp / car light rejection) | `ground light excess` block | `engine::ground_select` | `--ground-tol` |
 | 9 | Sky background matching to the per-pixel median | `level_match`, `_norm_conv`, `nan_median0` | `engine::level_match` | The slowest Python stage (~2.5 min); parallelise per frame |
@@ -322,7 +322,16 @@ terminal step and is a natural point to review the plan.
   did not help (its SIMD float sums differ too), so the more accurate f64 version is kept.
   Improvement for after M1 (behind parity tests): a damped (Levenberg–Marquardt) ECC step, or
   fewer degrees of freedom when the skyline is straight.
-- Next: stage 6 (stars), then stages 7–10 (warp, ground selection, level matching, combine).
+- Stage 6 (stars, sky warps) is done.
+  - `findHomography(RANSAC)` ends with a DLT refit and LM on the inliers, so its result
+    depends on the inlier set, not on the random samples: a seeded RANSAC gives the same
+    homographies.
+  - Rectangular morphology now runs separably (O(1) per pixel); the 61x61 erosion of each
+    frame's star region went from 3.3 s to 0.9 s for 9 frames.
+  - `scripts/parity/stars.py` + `compare_stars.py` compare the complete warps (homography
+    plus cubic residual) over the sky.
+- Next: stage 7 (warp into sky and ground stacks), then 8–10 (ground selection, level
+  matching, combine).
 
 ## Risks and open questions
 

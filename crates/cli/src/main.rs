@@ -88,6 +88,14 @@ enum Cmd {
         #[command(flatten)]
         disc: DiscoverArgs,
     },
+    /// Sky alignment (stage 6): detect stars in each frame's sky and fit each frame's sky warp
+    /// (homography + cubic residual) to the reference. Runs stages 1-5 first.
+    Stars {
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        #[command(flatten)]
+        disc: DiscoverArgs,
+    },
     /// Compare two masks (8-bit TIFFs, white = set) and print where they differ.
     MaskDiff { a: PathBuf, b: PathBuf },
 }
@@ -233,28 +241,52 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Cmd::Ground { inputs, disc } => {
             let d = disc.run(&inputs)?;
+            let p = prepare(&d)?;
+            for (j, f) in p.ground.iter().enumerate() {
+                let cc = if j == p.reference { "ref".to_string() } else { format!("{:.3}", f.cc) };
+                println!("{j:2} shift {:7.3} ecc {cc} H {}", f.shift, fmt_h(&f.h));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Stars { inputs, disc } => {
+            let d = disc.run(&inputs)?;
+            let p = prepare(&d)?;
+            let (w, h) = (p.sky.width, p.sky.height);
+            let sky_masks: Vec<engine::Mask> = p
+                .ground
+                .iter()
+                .enumerate()
+                .map(|(i, g)| {
+                    if i == p.reference {
+                        p.sky.clone()
+                    } else {
+                        engine::warp::warp_mask_forward_replicate(&p.sky, &g.h, w, h)
+                    }
+                })
+                .collect();
             let t = Instant::now();
-            let mut frames = load_frames(&d)?;
-            engine::hotpix::fix_hot_pixels(&mut frames, 8.0);
-            let r = frames.len() / 2;
-            let sky = engine::mask::auto_sky_mask(&frames[r]).sky;
-            eprintln!(
-                "loaded, repaired and masked in {:.1}s; reference {}",
-                t.elapsed().as_secs_f32(),
-                d.frames[r].id
-            );
-            let t = Instant::now();
-            use rayon::prelude::*;
-            let pyramids: Vec<_> = frames.par_iter().map(engine::ground::Pyramid::new).collect();
-            drop(frames);
-            let fits = engine::ground::ground_homographies(&pyramids, r, &sky, &mut |l| eprintln!("{l}"));
-            eprintln!("ground registration {:.1}s", t.elapsed().as_secs_f32());
-            for (j, f) in fits.iter().enumerate() {
-                let hh = f.h;
-                let cc = if j == r { "ref".to_string() } else { format!("{:.3}", f.cc) };
-                let vals: Vec<String> =
-                    hh.iter().flatten().map(|v| format!("{:.7e}", v / hh[2][2])).collect();
-                println!("{j:2} shift {:7.3} ecc {cc} H {}", f.shift, vals.join(" "));
+            let engine::stars::SkyAlignment { stars, fits } =
+                engine::stars::sky_alignment(&p.frames, p.reference, &sky_masks, &mut |l| eprintln!("{l}"))
+                    .map_err(anyhow::Error::msg)?;
+            eprintln!("stars stage {:.1}s", t.elapsed().as_secs_f32());
+            for (i, f) in fits.iter().enumerate() {
+                match f {
+                    None => println!("{i:2} stars {} ref", stars[i].len()),
+                    Some(f) => {
+                        let wp = &f.warp;
+                        let coefs: Vec<String> =
+                            wp.cx.iter().chain(&wp.cy).map(|v| format!("{v:.9e}")).collect();
+                        println!(
+                            "{i:2} stars {} kept {} rms {:.4} shift {:.3} W {} {}",
+                            stars[i].len(),
+                            f.n_stars,
+                            f.rms,
+                            f.shift,
+                            fmt_h(&wp.h),
+                            coefs.join(" ")
+                        );
+                    }
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -363,4 +395,37 @@ fn load_frames(d: &imageio::discover::Discovery) -> Result<Vec<engine::Image>> {
         }
     }
     Ok(frames)
+}
+
+/// Stages 1-5 of a batch: frames (hot pixels repaired), reference index, sky mask of the
+/// reference, ground fits.
+struct Prepared {
+    frames: Vec<engine::Image>,
+    reference: usize,
+    sky: engine::Mask,
+    ground: Vec<engine::ground::GroundFit>,
+}
+
+fn prepare(d: &imageio::discover::Discovery) -> Result<Prepared> {
+    use rayon::prelude::*;
+    let t = Instant::now();
+    let mut frames = load_frames(d)?;
+    engine::hotpix::fix_hot_pixels(&mut frames, 8.0);
+    let reference = frames.len() / 2;
+    let sky = engine::mask::auto_sky_mask(&frames[reference]).sky;
+    eprintln!(
+        "loaded, repaired and masked in {:.1}s; reference {}",
+        t.elapsed().as_secs_f32(),
+        d.frames[reference].id
+    );
+    let t = Instant::now();
+    let pyramids: Vec<_> = frames.par_iter().map(engine::ground::Pyramid::new).collect();
+    let ground = engine::ground::ground_homographies(&pyramids, reference, &sky, &mut |l| eprintln!("{l}"));
+    eprintln!("ground registration {:.1}s", t.elapsed().as_secs_f32());
+    Ok(Prepared { frames, reference, sky, ground })
+}
+
+/// A homography normalised to h22 = 1, 9 values with 7 significant digits.
+fn fmt_h(h: &engine::linalg::Mat3) -> String {
+    h.iter().flatten().map(|v| format!("{:.7e}", v / h[2][2])).collect::<Vec<_>>().join(" ")
 }

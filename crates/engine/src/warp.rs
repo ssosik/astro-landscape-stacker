@@ -37,6 +37,18 @@ pub fn bilinear(src: &Plane<f32>, sx: f64, sy: f64) -> f32 {
     top * (1.0 - fy) + bot * fy
 }
 
+/// Nearest-neighbour source pixel (column, row) of destination (x, y), rounded as OpenCV
+/// does: ties to even in `warpAffine`, half up in `warpPerspective`. May lie outside.
+#[inline]
+pub fn nearest_coord(m: &Mat3, x: f64, y: f64, perspective: bool) -> (f64, f64) {
+    let (sx, sy) = map_point(m, x, y);
+    if perspective {
+        ((sx + 0.5).floor(), (sy + 0.5).floor())
+    } else {
+        (sx.round_ties_even(), sy.round_ties_even())
+    }
+}
+
 /// Nearest-neighbour index with OpenCV's rounding: ties to even in `warpAffine`, half up in
 /// `warpPerspective`. None when outside the source.
 #[inline]
@@ -51,6 +63,24 @@ pub fn nearest_index(m: &Mat3, w: usize, h: usize, x: f64, y: f64, perspective: 
         return None;
     }
     Some(iy as usize * w + ix as usize)
+}
+
+/// `cv2.warpPerspective(mask, m, (dw, dh), INTER_NEAREST, BORDER_REPLICATE)` (forward map,
+/// no `WARP_INVERSE_MAP`): `dst(x) = src(inv(m) x)`, with coordinates outside the source
+/// clamped to its edge.
+pub fn warp_mask_forward_replicate(src: &Mask, m: &Mat3, dw: usize, dh: usize) -> Mask {
+    let inv = crate::linalg::inv3(m).unwrap_or(crate::linalg::IDENTITY);
+    let (w, h) = (src.width as f64, src.height as f64);
+    let mut data = vec![false; dw * dh];
+    data.par_chunks_mut(dw).enumerate().for_each(|(y, row)| {
+        for (x, o) in row.iter_mut().enumerate() {
+            let (ix, iy) = nearest_coord(&inv, x as f64, y as f64, true);
+            let ix = ix.clamp(0.0, w - 1.0) as usize;
+            let iy = iy.clamp(0.0, h - 1.0) as usize;
+            *o = src.data[iy * src.width + ix];
+        }
+    });
+    Mask::from_vec(dw, dh, data)
 }
 
 /// Bilinear warp of `src` into a `dw x dh` destination.
