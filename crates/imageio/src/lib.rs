@@ -3,6 +3,7 @@
 
 pub mod discover;
 pub mod icc;
+pub mod out;
 pub mod raw;
 pub mod tiff;
 

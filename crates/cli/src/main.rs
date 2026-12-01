@@ -1,7 +1,7 @@
 //! `astro-stack`: the engine without the UI. Used for parity tests against the Python
 //! prototype, scripting, and when a browser isn't needed.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -110,36 +110,67 @@ enum Cmd {
         #[arg(long)]
         dump: Option<PathBuf>,
     },
-    /// Stack a batch through stage 10: sky (clipped mean of the star-aligned frames, levels
-    /// matched) and ground (clipped mean of the horizon-aligned frames that are not lit by
-    /// headlamps). Writes sky.tif and ground.tif (32-bit float, linear) and skycount.tif
-    /// (frames per sky pixel, 255 = all) into OUT_DIR.
+    /// Stack a batch: a star-aligned sky and a separately aligned ground, joined with a soft
+    /// matte. Writes OUT.tif (16-bit, encoded like the input exports, or sRGB) and
+    /// OUT-preview.jpg; with --parts also the sky and ground layers, -mask.png (16-bit sky
+    /// fraction) and -skycount.png.
     Stack {
+        /// Batch folder(s), raw files, or TIFF exports to stack as they are.
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
         #[command(flatten)]
         disc: DiscoverArgs,
+        /// Output TIFF (default: <folder>/<first>-mwstack.tif, -mwstack-export.tif from exports).
         #[arg(short, long)]
-        out_dir: PathBuf,
+        output: Option<PathBuf>,
+        /// Replace existing output files.
+        #[arg(long)]
+        overwrite: bool,
+        /// Sky mask image (white = sky) to use instead of the automatic one.
+        #[arg(long)]
+        mask: Option<PathBuf>,
+        /// Reference frame (file name or stem); default: the middle frame.
+        #[arg(long = "ref")]
+        reference: Option<String>,
         /// Rejection threshold in robust sigmas.
         #[arg(long, default_value_t = 3.0)]
         kappa: f32,
-        /// Use frames whose ground is at most this much brighter than the darkest (0.20); raise
-        /// to e.g. 10 to use every frame.
+        /// Use frames whose ground is at most this much brighter than the darkest; raise to e.g.
+        /// 10 to use every frame.
         #[arg(long, default_value_t = 0.20)]
         ground_tol: f64,
-        /// Pixels a frame's own ground is grown before its sky is used.
+        /// Px a frame's own ground is grown before its sky is used.
         #[arg(long, default_value_t = 6)]
         edge: usize,
-        /// Match each frame's sky background to the per-pixel median at this scale, px (0 = off).
-        #[arg(long, default_value_t = 32.0)]
-        level_scale: f64,
+        /// Composite with the binary sky mask (+ --feather) instead of the soft matte.
+        #[arg(long)]
+        hard_mask: bool,
+        /// Edge feather with --hard-mask, px.
+        #[arg(long, default_value_t = 1.5)]
+        feather: f64,
         /// Keep satellite, plane and meteor trails (lighten them back in) instead of removing them.
         #[arg(long)]
         keep_streaks: bool,
         /// Shortest trail kept by --keep-streaks, px.
         #[arg(long, default_value_t = 150.0)]
         streak_min_len: f64,
+        /// Match each frame's sky background to the per-pixel median at this scale, px (0 = off).
+        #[arg(long, default_value_t = 32.0)]
+        level_scale: f64,
+        /// Take the ground from this one frame (e.g. an untracked exposure with a sharp horizon),
+        /// aligned on the horizon to the reference frame. Process it like the stacked frames.
+        #[arg(long)]
+        ground_frame: Option<PathBuf>,
+        /// Write linear instead of tone-encoded TIFFs.
+        #[arg(long)]
+        linear: bool,
+        /// Also write the sky and ground layers, the mask and the sky frame count.
+        #[arg(long)]
+        parts: bool,
+        /// Also write the stage 10 stacks (sky.tif, ground.tif, 32-bit float) into this folder,
+        /// for parity checks (scripts/parity/compare_stack.py).
+        #[arg(long)]
+        stage10: Option<PathBuf>,
     },
     /// Compare two masks (8-bit TIFFs, white = set) and print where they differ.
     MaskDiff { a: PathBuf, b: PathBuf },
@@ -370,70 +401,141 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Stack {
             inputs,
             disc,
-            out_dir,
+            output,
+            overwrite,
+            mask,
+            reference,
             kappa,
             ground_tol,
             edge,
-            level_scale,
+            hard_mask,
+            feather,
             keep_streaks,
             streak_min_len,
+            level_scale,
+            ground_frame,
+            linear,
+            parts,
+            stage10,
         } => {
+            use imageio::discover::Kind;
+            use imageio::out;
             let t0 = Instant::now();
             let d = disc.run(&inputs)?;
-            std::fs::create_dir_all(&out_dir)?;
-            let p = prepare(&d)?;
-            let gh: Vec<_> = p.ground.iter().map(|g| g.h).collect();
-            let sky_masks = engine::stack::frame_sky_masks(&p.sky, &gh, p.reference);
-            let t = Instant::now();
-            let al =
-                engine::stars::sky_alignment(&p.frames, p.reference, &sky_masks, &mut |l| eprintln!("{l}"))
-                    .map_err(anyhow::Error::msg)?;
-            eprintln!("sky alignment {:.1}s", t.elapsed().as_secs_f32());
-            let warps: Vec<_> = al.fits.into_iter().map(|f| f.map(|f| f.warp)).collect();
-            let t = Instant::now();
-            let mut stacks = engine::stack::build_stacks(p.frames, &sky_masks, &warps, &gh, edge);
-            eprintln!("warped sky and ground {:.1}s", t.elapsed().as_secs_f32());
-            let sel = engine::combine::select_ground_frames(&mut stacks, &p.sky, ground_tol);
-            let line: Vec<String> = sel
-                .excess
-                .iter()
-                .zip(&sel.used)
-                .zip(&d.frames)
-                .map(|((e, u), f)| {
-                    format!(
-                        "{}{} {:.0}%",
-                        imageio::discover::short_id(&f.id),
-                        if *u { "*" } else { "" },
-                        e * 100.0
-                    )
-                })
-                .collect();
-            eprintln!("Ground light excess: {}   (* = used for ground)", line.join("  "));
-            if level_scale > 0.0 {
-                let t = Instant::now();
-                eprintln!("Matching sky backgrounds to the per-pixel median (scale {level_scale}px)...");
-                engine::combine::level_match(&mut stacks.sky, p.reference, level_scale, &mut |l| {
-                    eprintln!("{l}")
-                });
-                eprintln!("level matching {:.1}s", t.elapsed().as_secs_f32());
+            if d.frames.len() < 2 {
+                bail!("need at least 2 frames");
             }
-            let t = Instant::now();
-            let c = engine::combine::combine(
-                &stacks,
-                p.reference,
+            let ids: Vec<String> = d.frames.iter().map(|f| f.id.clone()).collect();
+            let base = if inputs[0].is_dir() {
+                inputs[0].clone()
+            } else {
+                d.frames[0].path.parent().map(Path::to_path_buf).unwrap_or_default()
+            };
+            let suffix = if d.kind == Kind::Export { "-mwstack-export" } else { "-mwstack" };
+            let out_path = output.unwrap_or_else(|| base.join(format!("{}{suffix}.tif", ids[0])));
+            let with = |s: &str| {
+                let stem = out_path.file_stem().unwrap_or_default().to_string_lossy();
+                out_path.with_file_name(format!("{stem}{s}"))
+            };
+            let mut targets = vec![out_path.clone(), with("-preview.jpg")];
+            if parts {
+                targets.extend(["-sky.tif", "-ground.tif", "-mask.png", "-skycount.png"].map(with));
+            }
+            let existing: Vec<String> = targets
+                .iter()
+                .filter(|t| t.exists())
+                .map(|t| t.file_name().unwrap_or_default().to_string_lossy().into_owned())
+                .collect();
+            if !existing.is_empty() && !overwrite {
+                bail!("refusing to overwrite {} (use -o NEW.tif or --overwrite)", existing.join(", "));
+            }
+            if let Some(dir) = out_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                std::fs::create_dir_all(dir)?; // before the long run, not at the end
+            }
+
+            let log = |m: String| eprintln!("[{:6.1}s] {m}", t0.elapsed().as_secs_f32());
+            log(format!(
+                "Loading {} frames from {}s: {} .. {}",
+                d.frames.len(),
+                if d.kind == Kind::Export { "export" } else { "raw" },
+                d.frames[0].path.file_name().unwrap_or_default().to_string_lossy(),
+                d.frames[d.frames.len() - 1].path.file_name().unwrap_or_default().to_string_lossy()
+            ));
+            let frames = load_frames(&d)?;
+            // output encoding: the first export's ICC profile, if any
+            let icc = d.frames[0]
+                .path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff"))
+                .then(|| imageio::read_tiff(&d.frames[0].path, ReadAs::Profile).ok().and_then(|t| t.icc))
+                .flatten();
+            let space = out::OutSpace::new(linear, icc);
+            let gf = match &ground_frame {
+                None => None,
+                Some(p) => {
+                    if !p.is_file() {
+                        bail!("--ground-frame {} not found", p.display());
+                    }
+                    let img = imageio::load_image(p, ReadAs::Profile)?;
+                    let stem = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                    use engine::pipeline::ShotWhen;
+                    let when = if stem < ids[0] {
+                        ShotWhen::Before
+                    } else if stem > ids[ids.len() - 1] {
+                        ShotWhen::After
+                    } else {
+                        ShotWhen::During
+                    };
+                    log(format!("  ground frame {}", p.display()));
+                    Some((img, when))
+                }
+            };
+            let reference_idx = match &reference {
+                None => None,
+                Some(r) => {
+                    let key = Path::new(r).file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                    let i = d.frames.iter().position(|f| {
+                        f.id == key || f.path.file_stem().is_some_and(|s| s.to_string_lossy() == key)
+                    });
+                    Some(i.ok_or_else(|| anyhow::anyhow!("--ref {r} is not among the frames"))?)
+                }
+            };
+            let (w, h) = (frames[0].width, frames[0].height);
+            let sky_mask = match &mask {
+                None => None,
+                Some(p) => Some(load_mask(p, w, h)?),
+            };
+            let opts = engine::pipeline::Options {
+                reference: reference_idx,
+                sky_mask,
                 kappa,
-                keep_streaks.then_some(streak_min_len),
-                &mut |l| eprintln!("{l}"),
-            );
-            eprintln!("combined {:.1}s", t.elapsed().as_secs_f32());
-            let n = stacks.len() as f32;
-            drop(stacks);
-            imageio::write_tiff_f32(&out_dir.join("sky.tif"), &c.sky)?;
-            imageio::write_tiff_f32(&out_dir.join("ground.tif"), &c.ground)?;
-            let cnt: Vec<u8> =
-                c.count.data.iter().map(|&v| ((v / n).clamp(0.0, 1.0) * 255.0) as u8).collect();
-            imageio::write_gray8(&out_dir.join("skycount.tif"), c.count.width, c.count.height, &cnt)?;
-            eprintln!("wrote {} in {:.1}s total", out_dir.display(), t0.elapsed().as_secs_f32());
+                ground_tol,
+                edge,
+                level_scale,
+                keep_streaks: keep_streaks.then_some(streak_min_len),
+                hard_mask: hard_mask.then_some(feather),
+            };
+            log(format!("  output encoding: {}", space.name()));
+            let o = engine::pipeline::run(frames, &ids, gf, &opts, &mut |m| log(m))
+                .map_err(anyhow::Error::msg)?;
+
+            out::save_tiff(&out_path, &o.result, &space)?;
+            out::save_preview(&with("-preview.jpg"), &o.result, 2400)?;
+            if parts {
+                out::save_tiff(&with("-sky.tif"), &o.sky, &space)?;
+                out::save_tiff(&with("-ground.tif"), &o.ground, &space)?;
+                out::save_png16(&with("-mask.png"), &o.alpha)?;
+                let n = ids.len() as f32;
+                let cnt: Vec<u8> =
+                    o.count.data.iter().map(|&v| ((v / n).clamp(0.0, 1.0) * 255.0) as u8).collect();
+                out::save_png8(&with("-skycount.png"), w, h, &cnt)?;
+            }
+            if let Some(dir) = stage10 {
+                std::fs::create_dir_all(&dir)?;
+                imageio::write_tiff_f32(&dir.join("sky.tif"), &o.stacked_sky)?;
+                imageio::write_tiff_f32(&dir.join("ground.tif"), &o.stacked_ground)?;
+            }
+            log(format!("Wrote {}", out_path.display()));
             Ok(ExitCode::SUCCESS)
         }
         Cmd::MaskDiff { a, b } => {
@@ -574,4 +676,26 @@ fn prepare(d: &imageio::discover::Discovery) -> Result<Prepared> {
 /// A homography normalised to h22 = 1, 9 values with 7 significant digits.
 fn fmt_h(h: &engine::linalg::Mat3) -> String {
     h.iter().flatten().map(|v| format!("{:.7e}", v / h[2][2])).collect::<Vec<_>>().join(" ")
+}
+
+/// A sky mask image (white = sky), as the Python `load_mask` reads it: the alpha channel if it
+/// varies, else the mean of the colour channels; normalised to its maximum, resized (linear)
+/// to the frame size if needed, and thresholded at 0.5.
+fn load_mask(path: &Path, w: usize, h: usize) -> Result<engine::Mask> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let grey: engine::Plane<f32> = if ext == "png" {
+        imageio::out::read_png_gray(path)?
+    } else {
+        let t = imageio::read_tiff(path, ReadAs::Linear)?;
+        let n = t.image.pixels();
+        engine::Plane::from_vec(
+            t.image.width,
+            t.image.height,
+            (0..n).map(|i| (t.image.data[i] + t.image.data[n + i] + t.image.data[2 * n + i]) / 3.0).collect(),
+        )
+    };
+    let max = grey.data.iter().copied().fold(0f32, f32::max).max(1e-12);
+    let grey = grey.map(|v| v / max);
+    let grey = if (grey.width, grey.height) != (w, h) { engine::resize::linear(&grey, w, h) } else { grey };
+    Ok(grey.map(|v| v > 0.5))
 }

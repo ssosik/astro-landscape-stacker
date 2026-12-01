@@ -464,6 +464,37 @@ pub fn combine(
     Combined { sky, count: s.count, ground: g.image }
 }
 
+/// Stage 11: the single ground frame, warped onto the reference (`frame`, with its coverage
+/// `cov`), replaces the stacked ground wherever it covers the frame; the stack fills only the
+/// thin border it doesn't. Returns the frame's brightness relative to the stacked ground
+/// (median over the ground well away from the sky; not adjusted), if measurable.
+pub fn apply_ground_frame(
+    ground: &mut Image,
+    frame: &Image,
+    cov: &Plane<f32>,
+    sky_ref: &Mask,
+) -> Option<f64> {
+    let n = cov.len();
+    let ok: Vec<bool> = cov.data.iter().map(|&c| c > 0.999).collect();
+    let gm = dilate(sky_ref, &Kernel::rect(25, 25)).not();
+    let idx: Vec<usize> = (0..n).filter(|&i| gm.data[i] && ok[i]).collect();
+    let ratio = (idx.len() > 1000).then(|| {
+        let mean3 = |img: &Image, i: usize| (img.data[i] + img.data[n + i] + img.data[2 * n + i]) / 3.0;
+        let mut a: Vec<f32> = idx.iter().map(|&i| mean3(frame, i)).collect();
+        let mut b: Vec<f32> = idx.iter().map(|&i| mean3(ground, i)).collect();
+        np_median(&mut a) as f64 / (np_median(&mut b) as f64).max(1e-9)
+    });
+    for c in 0..3 {
+        let src = frame.plane(c).to_vec();
+        for (i, v) in ground.plane_mut(c).iter_mut().enumerate() {
+            if ok[i] {
+                *v = src[i];
+            }
+        }
+    }
+    ratio
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

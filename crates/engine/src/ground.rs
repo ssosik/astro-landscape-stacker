@@ -252,6 +252,43 @@ pub fn ground_homographies(
     fits.into_values().collect()
 }
 
+/// Stage 11: align a single ground frame (an untracked exposure with a sharp horizon) to the
+/// reference. The starting guesses come from the end of the sequence nearest the frame (a
+/// tracker drifts steadily, so a frame shot before or after the batch is offset like the end
+/// frames): no shift, that end frame's fit, and one more step of its drift. `near` is the
+/// index of that end frame (or the reference when the frame was shot mid-sequence).
+pub fn align_ground_frame(
+    pyramids: &[Pyramid],
+    reference: usize,
+    frame: &Pyramid,
+    sky_ref: &Mask,
+    fits: &[GroundFit],
+    near: usize,
+) -> (Mat3, f64) {
+    let n = pyramids.len();
+    let bands = Bands::new(sky_ref);
+    let gnear = fits[near].h;
+    let mut inits = vec![gnear, IDENTITY];
+    let mut predict = gnear;
+    let step: isize = if near == n - 1 { 1 } else { -1 };
+    let prev = near as isize - step;
+    if near != reference && (0..n as isize).contains(&prev) {
+        // extrapolate the drift one more frame
+        let gp = fits[prev as usize].h;
+        predict = mul3(&mul3(&gnear, &inv3(&gp).unwrap_or(IDENTITY)), &gnear);
+        inits.insert(1, predict);
+    }
+    robust_ecc(
+        &pyramids[reference],
+        frame,
+        &bands,
+        (sky_ref.width, sky_ref.height),
+        &inits,
+        Some(&predict),
+        0.01,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

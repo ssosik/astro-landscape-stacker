@@ -106,10 +106,10 @@ Stage by stage. Each row names the Python function, so the port can be checked a
 | 8 | Ground frame selection (headlamp / car light rejection) | `ground light excess` block | **Done:** `engine::combine::select_ground_frames` | `--ground-tol`. Same excess and choice as Python (batch03b drops 474 at 36%) |
 | 9 | Sky background matching to the per-pixel median | `level_match`, `_norm_conv`, `nan_median0` | **Done:** `engine::combine::level_match`; wide Gaussians through FFTs (`blur::separable`) | 5.3 s vs 115 s (batch03b); per-frame corrections match the Python log |
 | 10 | Kappa-sigma clipped mean, satellite and plane trail detection | `clipped_mean`, `find_streaks` | **Done:** `engine::combine::{clipped_mean, find_streaks, combine}`, strips of 128 rows | `--keep-streaks`. Same stacks as Python: ≥99% of samples bit-identical. End to end (batch03b): p99 difference 3e-5 (sky and ground) |
-| 11 | Optional single ground frame (untracked exposure) | `--ground-frame` path | `engine::ground_frame` | Test: batch14a |
-| 12 | Soft matte (luminance key, colour check, holes, crown key, water) | `soft_matte`, `_local_level`, `_extend` | `engine::matte` | Many tuned guards; see SKILL.md "Guards added for batch03b" |
-| 13 | Layer split + strip-above-skyline fix | `decompose_layers`, `_fill`, `_skyline_strip_fix` | `engine::layers` | Output: sky layer, ground layer, alpha |
-| 14 | Encode and save (sRGB or the input's ICC profile, 16-bit TIFF) | `OutSpace`, `save_tiff`, `preview` | `imageio::write` | |
+| 11 | Optional single ground frame (untracked exposure) | `--ground-frame` path | **Done:** `engine::ground::align_ground_frame`, `engine::combine::apply_ground_frame` | batch14a (rawpy TIFFs): ECC 0.996, shift 179 px, -0.10 EV |
+| 12 | Soft matte (luminance key, colour check, holes, crown key, water) | `soft_matte`, `_local_level`, `_extend` | **Done:** `engine::matte` | Same input as Python (batch03b): matte within 1/65535 of the reference PNG |
+| 13 | Layer split + strip-above-skyline fix | `decompose_layers`, `_fill`, `_skyline_strip_fix` | **Done:** `engine::layers` | Same input: layers within 1 code value (16-bit) of the reference TIFFs |
+| 14 | Encode and save (sRGB or the input's ICC profile, 16-bit TIFF) | `OutSpace`, `save_tiff`, `preview` | **Done:** `imageio::out` (TIFF zlib + ICC, 16-bit mask PNG, skycount PNG, JPEG preview) | |
 | 15 | Recombine edited layers | `composite_layers.py` | becomes the `adjust` crate's compositor | Blend in linear light |
 
 **Implementation choices**
@@ -352,8 +352,22 @@ terminal step and is a natural point to review the plan.
     ground; the residue is rawpy's 16-bit rounding of the input.
   - `astro-stack stack` runs stages 1–10 for batch03b in 28 s (Python: about 4.5 min for the
     same stages). Peak memory 11 GB.
-- Next: stage 11 (single ground frame, batch14a), 12 (soft matte), 13 (layer split), 14
-  (encode and save), then the M1 exit checks against `testdata/*/reference/`.
+- Stages 11–14 are done; `engine::pipeline::run` runs stages 3–13 in the order of the Python
+  `main()` (the server will call it too), and `astro-stack stack` takes the Python's options
+  and writes its outputs.
+- **M1 exit checks** (`scripts/parity/compare_reference.py`, which applies the plan's metrics):
+  | Batch | Matte mean \|diff\| / share > 0.1 | Composite p99 \|diff\| sky / ground | Time (Rust / Python) |
+  |---|---|---|---|
+  | batch03b vs `reference/` | 5.8e-6 / 0.0004% | 4.1e-5 / 3.3e-5 | 66 s / ~9 min |
+  | batch06a vs `reference/` (2026-11-29) | 6.1e-4 / 0.0086% | 8.0e-4 / 5.7e-4 | 66 s |
+  | batch06a vs current Python (regenerated) | 2.2e-5 / 0.0009% | 8.2e-5 / 1.1e-4 | 66 s / 15.6 min |
+  | batch14a ground frame | ECC 0.996 (> 0.9) | | 107 s |
+  - batch06a's checked-in reference predates the batch03b matte guards and the skyline-strip
+    fix; against the current (frozen) Python the differences drop to the batch03b level.
+    Regenerate it (`testdata/README.md`).
+  - The residue (about 1–2 16-bit levels) is rawpy's 16-bit rounding of the input frames.
+- Remaining for M1: a downscaled CI batch with a parity test (where it lives is an open
+  decision), and the `cargo test --release -- --ignored` full-size runs.
 
 ## Risks and open questions
 
