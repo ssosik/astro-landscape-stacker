@@ -403,7 +403,27 @@ Desktop (8.3 GB VM, Linux), batch03b:
   temporaries (combine/matte is where 3 GB runs out).
 - `astro-stack stack` logs current/peak resident memory on every line.
 
-**Next:** M2.
+**M2 (server + upload + stack UI): in progress.**
+- Step 1 done (server core):
+  - `server::store`: projects in `/data/projects/<id>/` (`project.json` rewritten atomically;
+    `frames/`, `cache/` with the running job's memory-mapped frames and stacks, `stack/` with
+    `stack.tif`, `-preview.jpg`, `-sky.tif`, `-ground.tif`, `-mask.png`, `-skycount.png`,
+    `log.jsonl`).
+  - `server::jobs`: one worker runs `engine::pipeline::run` (the same steps as
+    `astro-stack stack --parts`, shared through `imageio::batch`); log lines, stage progress and
+    status go to a per-project broadcast (WebSocket) and `log.jsonl`. Jobs left queued or
+    running by a restart are marked interrupted.
+  - `server::api`: projects, settings, resumable chunked upload
+    (`PUT …/frames/<name>?offset=N&complete=true`, 409 with the received size on a wrong
+    offset), the 20 GB per-project limit (413), stack, events (WebSocket), outputs.
+  - Janitor: raws deleted 2 hours after a stack finishes; a new stack then needs a new
+    upload.
+  - Tests (`crates/server/tests/api.rs`): upload rules and limits, retention, and the CI batch
+    stacked through the API (its output passes the same parity bars as the CLI's). Checked on
+    the real binary with curl and a WebSocket client.
+- Toolchain: rustup (stable 1.100, `wasm32-unknown-unknown` installed) for the Leptos UI.
+- Next: EXIF on the frame list (exposure, ISO, time), the tile pyramid and viewer endpoints,
+  then the Leptos UI (`crates/ui`, trunk).
 
 ## Risks and open questions
 

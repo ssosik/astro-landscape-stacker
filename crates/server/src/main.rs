@@ -1,36 +1,10 @@
-//! astro-stacker web server. For now it serves the landing page and a health check; the
-//! project store, upload, job queue and tile server arrive in milestone M2 (see PLAN.md).
+//! astro-stacker web server (see lib.rs). Configuration from the environment: ASTRO_DATA
+//! (default ./data), ASTRO_ADDR (default 0.0.0.0:8080).
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use axum::extract::State;
-use axum::response::{Html, IntoResponse};
-use axum::routing::get;
-use axum::{Json, Router};
-use serde_json::json;
-
-#[derive(Clone)]
-struct AppState {
-    data_dir: PathBuf,
-}
-
-fn app(state: AppState) -> Router {
-    Router::new().route("/", get(index)).route("/api/health", get(health)).with_state(state)
-}
-
-async fn health(State(state): State<AppState>) -> impl IntoResponse {
-    Json(json!({
-        "status": "ok",
-        "version": env!("CARGO_PKG_VERSION"),
-        "data_dir": state.data_dir.display().to_string(),
-    }))
-}
-
-async fn index() -> Html<&'static str> {
-    Html(include_str!("../static/index.html"))
-}
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -48,7 +22,8 @@ async fn main() -> Result<()> {
         .parse()
         .context("ASTRO_ADDR must be host:port")?;
 
-    let app = app(AppState { data_dir: data_dir.clone() });
+    let state = server::start(server::Config::new(data_dir.clone()))?;
+    let app = server::app(state);
     let listener = tokio::net::TcpListener::bind(addr).await.with_context(|| format!("binding {addr}"))?;
     tracing::info!("astro-stacker listening on http://{addr}, data in {}", data_dir.display());
     axum::serve(listener, app).with_graceful_shutdown(shutdown()).await?;

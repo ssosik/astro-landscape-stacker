@@ -6,7 +6,7 @@ A self-hosted nightscape stacker with a web UI, in Rust, packaged as a Docker co
 - mark and adjust the sky, water, trees and horizon;
 - export.
 
-Status: M1 (engine parity) done; M2 (server and UI) next. See [PLAN.md](PLAN.md).
+Status: M1 (engine parity) done; M2 (server and UI) in progress. See [PLAN.md](PLAN.md).
 
 ## Quick start
 
@@ -34,7 +34,8 @@ TIFFs decode today; Bayer raws (ARW, ...) need the demosaic planned for M5.
 - `crates/engine`: the stacking pipeline on in-memory buffers (`engine::pipeline::run`).
 - `crates/imageio`: raw/DNG decode (rawler, LibRaw-matching colour), TIFF/PNG/JPEG output, ICC curves.
 - `crates/adjust`: region compositing and adjustments (M4; empty for now).
-- `crates/server`: axum web server (`astro-server`); landing page and `/api/health` for now.
+- `crates/server`: axum web server (`astro-server`): projects, resumable uploads, stacking jobs
+  with live progress over a WebSocket, results (API in `crates/server/src/api.rs`). UI to come.
 - `crates/cli`: `astro-stack` command line.
 - `scripts/`: `rawpy_decode.py` (reference decode), `check_decode_parity.sh` (M0 check against
   rawpy), `make_ci_batch.py` (downscaled batches for CI), and `parity/` (each stage of the Python

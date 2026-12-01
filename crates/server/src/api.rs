@@ -1,0 +1,337 @@
+//! HTTP API. JSON everywhere except frame uploads (raw bytes) and output downloads.
+//!
+//! | Method | Path | |
+//! |---|---|---|
+//! | GET, POST | `/api/projects` | list; create `{"name": …}` |
+//! | GET, DELETE | `/api/projects/{id}` | |
+//! | PUT | `/api/projects/{id}/settings` | stack settings (`store::Settings`) |
+//! | GET | `/api/projects/{id}/frames` | uploaded frames and partial uploads |
+//! | PUT | `/api/projects/{id}/frames/{name}?offset=N&complete=true` | resumable upload chunk |
+//! | DELETE | `/api/projects/{id}/frames/{name}` | |
+//! | POST | `/api/projects/{id}/stack` | queue a stack |
+//! | GET | `/api/projects/{id}/events` | WebSocket: log history, then live `jobs::Event`s |
+//! | GET | `/api/projects/{id}/outputs`, `…/outputs/{file}` | results of the last stack |
+
+use axum::body::Body;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use futures_util::StreamExt;
+use serde::Deserialize;
+use serde_json::json;
+use tokio::io::AsyncWriteExt;
+
+use crate::AppState;
+use crate::jobs::Event;
+use crate::store::{Settings, valid_frame_name};
+
+/// An error with an HTTP status, rendered as `{"error": …}`.
+pub struct ApiError(StatusCode, String);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "error": self.1 }))).into_response()
+    }
+}
+
+type ApiResult<T> = Result<T, ApiError>;
+
+#[derive(Deserialize)]
+struct Chunk {
+    #[serde(default)]
+    offset: u64,
+    #[serde(default)]
+    complete: bool,
+}
+
+#[derive(Deserialize)]
+struct NewProject {
+    name: String,
+}
+
+fn conflict(e: impl std::fmt::Display) -> ApiError {
+    ApiError(StatusCode::CONFLICT, e.to_string())
+}
+
+async fn create_project(
+    State(s): State<AppState>,
+    Json(b): Json<NewProject>,
+) -> ApiResult<impl IntoResponse> {
+    if b.name.trim().is_empty() {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "a project needs a name".into()));
+    }
+    Ok((StatusCode::CREATED, Json(s.store.create(&b.name).map_err(internal)?)))
+}
+
+async fn delete_frame(
+    State(s): State<AppState>,
+    Path((id, name)): Path<(String, String)>,
+) -> ApiResult<impl IntoResponse> {
+    let p = s.store.get(&id).map_err(not_found)?;
+    if !valid_frame_name(&name) {
+        return Err(not_found(format!("no frame {name}")));
+    }
+    if p.busy() {
+        return Err(conflict("a stack of this project is queued or running"));
+    }
+    let dir = s.store.frames_dir(&id).map_err(internal)?;
+    let mut found = false;
+    for f in [dir.join(&name), dir.join(format!("{name}.part"))] {
+        if tokio::fs::remove_file(&f).await.is_ok() {
+            found = true;
+        }
+    }
+    if !found {
+        return Err(not_found(format!("no frame {name}")));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_project(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<impl IntoResponse> {
+    let p = s.store.get(&id).map_err(not_found)?;
+    if p.busy() {
+        return Err(conflict("a stack of this project is queued or running"));
+    }
+    s.store.delete(&id).map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn events(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    ws: WebSocketUpgrade,
+) -> ApiResult<impl IntoResponse> {
+    s.store.get(&id).map_err(not_found)?;
+    Ok(ws.on_upgrade(move |socket| stream_events(s, id, socket)))
+}
+
+async fn get_output(
+    State(s): State<AppState>,
+    Path((id, file)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    s.store.get(&id).map_err(not_found)?;
+    let ok = file.starts_with("stack")
+        && file.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    if !ok {
+        return Err(not_found(format!("no output {file}")));
+    }
+    let path = s.store.stack_dir(&id).map_err(internal)?.join(&file);
+    let f = tokio::fs::File::open(&path).await.map_err(|_| not_found(format!("no output {file}")))?;
+    let len = f.metadata().await.map(|m| m.len()).unwrap_or(0);
+    let mime = match path.extension().and_then(|e| e.to_str()) {
+        Some("jpg") => "image/jpeg",
+        Some("png") => "image/png",
+        Some("tif") => "image/tiff",
+        Some("jsonl") => "application/x-ndjson",
+        _ => "application/octet-stream",
+    };
+    let body = Body::from_stream(tokio_util_stream(f));
+    Ok(([(header::CONTENT_TYPE, mime.to_string()), (header::CONTENT_LENGTH, len.to_string())], body)
+        .into_response())
+}
+
+async fn get_project(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<impl IntoResponse> {
+    Ok(Json(s.store.get(&id).map_err(not_found)?))
+}
+
+fn internal(e: impl std::fmt::Display) -> ApiError {
+    ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+}
+
+async fn list_frames(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<impl IntoResponse> {
+    s.store.get(&id).map_err(not_found)?;
+    Ok(Json(s.store.frames(&id).map_err(internal)?))
+}
+
+async fn list_outputs(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<impl IntoResponse> {
+    s.store.get(&id).map_err(not_found)?;
+    let dir = s.store.stack_dir(&id).map_err(internal)?;
+    let mut v: Vec<serde_json::Value> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.filter_map(|e| e.ok()) {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with("stack") {
+                v.push(json!({ "name": name, "size": e.metadata().map(|m| m.len()).unwrap_or(0) }));
+            }
+        }
+    }
+    v.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    Ok(Json(v))
+}
+
+async fn list_projects(State(s): State<AppState>) -> ApiResult<impl IntoResponse> {
+    Ok(Json(s.store.list().map_err(internal)?))
+}
+
+fn not_found(e: impl std::fmt::Display) -> ApiError {
+    ApiError(StatusCode::NOT_FOUND, e.to_string())
+}
+
+async fn put_settings(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(settings): Json<Settings>,
+) -> ApiResult<impl IntoResponse> {
+    s.store.get(&id).map_err(not_found)?;
+    let (p, ()) = s
+        .store
+        .update(&id, |p| {
+            if p.busy() {
+                anyhow::bail!("a stack of this project is queued or running");
+            }
+            p.settings = settings;
+            Ok(())
+        })
+        .map_err(conflict)?;
+    Ok(Json(p))
+}
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/projects", get(list_projects).post(create_project))
+        .route("/api/projects/{id}", get(get_project).delete(delete_project))
+        .route("/api/projects/{id}/settings", put(put_settings))
+        .route("/api/projects/{id}/frames", get(list_frames))
+        .route(
+            "/api/projects/{id}/frames/{name}",
+            put(upload_chunk).delete(delete_frame).layer(DefaultBodyLimit::disable()),
+        )
+        .route("/api/projects/{id}/stack", post(start_stack))
+        .route("/api/projects/{id}/events", get(events))
+        .route("/api/projects/{id}/outputs", get(list_outputs))
+        .route("/api/projects/{id}/outputs/{file}", get(get_output))
+}
+
+async fn start_stack(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<impl IntoResponse> {
+    s.store.get(&id).map_err(not_found)?;
+    let p = s.jobs.enqueue(&s.store, &id).map_err(conflict)?;
+    Ok((StatusCode::ACCEPTED, Json(p)))
+}
+
+/// Send the job's log so far and its state, then live events until either side closes.
+async fn stream_events(s: AppState, id: String, mut socket: WebSocket) {
+    // subscribe first, so nothing between the history and the live events is lost
+    let mut rx = s.jobs.channel(&id).subscribe();
+    let mut history: Vec<String> = Vec::new();
+    if let Ok(dir) = s.store.stack_dir(&id)
+        && let Ok(text) = tokio::fs::read_to_string(dir.join("log.jsonl")).await
+    {
+        history = text.lines().map(str::to_string).collect();
+    }
+    if let Ok(p) = s.store.get(&id)
+        && let Some(j) = &p.job
+    {
+        history.push(
+            serde_json::to_string(&Event::Status { state: j.state, error: j.error.clone() })
+                .unwrap_or_default(),
+        );
+    }
+    for line in history {
+        if socket.send(Message::Text(line.into())).await.is_err() {
+            return;
+        }
+    }
+    loop {
+        tokio::select! {
+            ev = rx.recv() => match ev {
+                Ok(e) => {
+                    let Ok(text) = serde_json::to_string(&e) else { continue };
+                    if socket.send(Message::Text(text.into())).await.is_err() {
+                        return;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => return,
+            },
+            msg = socket.recv() => match msg {
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
+                _ => {}
+            },
+        }
+    }
+}
+
+/// A file as a stream of chunks.
+fn tokio_util_stream(
+    f: tokio::fs::File,
+) -> impl futures_util::Stream<Item = std::io::Result<axum::body::Bytes>> + Send + 'static {
+    use tokio::io::AsyncReadExt;
+    futures_util::stream::unfold(f, |mut f| async move {
+        let mut buf = vec![0u8; 1 << 20];
+        match f.read(&mut buf).await {
+            Ok(0) => None,
+            Ok(n) => {
+                buf.truncate(n);
+                Some((Ok(axum::body::Bytes::from(buf)), f))
+            }
+            Err(e) => Some((Err(e), f)),
+        }
+    })
+}
+
+/// Append a chunk to `<name>.part` at `offset` (0 starts over); with `complete`, the upload is
+/// finished and renamed to `<name>`. A client resumes by asking `GET …/frames` for the partial
+/// size. A wrong offset is a 409 whose body gives the size the server has.
+async fn upload_chunk(
+    State(s): State<AppState>,
+    Path((id, name)): Path<(String, String)>,
+    Query(q): Query<Chunk>,
+    body: Body,
+) -> ApiResult<impl IntoResponse> {
+    let p = s.store.get(&id).map_err(not_found)?;
+    if !valid_frame_name(&name) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, format!("not a frame file name: {name}")));
+    }
+    if p.busy() {
+        return Err(conflict("a stack of this project is queued or running"));
+    }
+    let dir = s.store.frames_dir(&id).map_err(internal)?;
+    let part = dir.join(format!("{name}.part"));
+    let have = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
+    if q.offset != 0 && q.offset != have {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            format!("offset {} does not match the {have} bytes received", q.offset),
+        ));
+    }
+    let used =
+        s.store.frames_bytes(&id).map_err(internal)?.saturating_sub(if q.offset == 0 { have } else { 0 });
+    let mut file = if q.offset == 0 {
+        tokio::fs::File::create(&part).await
+    } else {
+        tokio::fs::OpenOptions::new().append(true).open(&part).await
+    }
+    .map_err(internal)?;
+    let mut size = q.offset;
+    let mut stream = body.into_data_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
+        size += chunk.len() as u64;
+        if used - q.offset + size > s.cfg.max_upload_bytes {
+            drop(file);
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err(ApiError(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                format!("a project holds at most {} GB of frames", s.cfg.max_upload_bytes / 1_000_000_000),
+            ));
+        }
+        file.write_all(&chunk).await.map_err(internal)?;
+    }
+    file.flush().await.map_err(internal)?;
+    drop(file);
+    if q.complete {
+        tokio::fs::rename(&part, dir.join(&name)).await.map_err(internal)?;
+        // raws are here again: a new stack can run
+        s.store
+            .update(&id, |p| {
+                p.raws_deleted_at = None;
+                p.raws_delete_after = None;
+                Ok(())
+            })
+            .map_err(internal)?;
+    }
+    Ok(Json(json!({ "name": name, "size": size, "complete": q.complete })))
+}

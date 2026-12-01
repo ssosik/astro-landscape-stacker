@@ -305,68 +305,9 @@ fn fmt_h(h: &engine::linalg::Mat3) -> String {
     h.iter().flatten().map(|v| format!("{:.7e}", v / h[2][2])).collect::<Vec<_>>().join(" ")
 }
 
-/// Decode every discovered frame in parallel, checking they share one size.
+/// Decode every discovered frame (in memory).
 fn load_frames(d: &imageio::discover::Discovery) -> Result<Vec<engine::Image>> {
-    load_frames_to(d, None)
-}
-
-/// `load_frames`, each frame moved into a memory-mapped temp file in `scratch` (if given) as
-/// soon as it is decoded.
-fn load_frames_to(d: &imageio::discover::Discovery, scratch: Option<&Path>) -> Result<Vec<engine::Image>> {
-    use rayon::prelude::*;
-    if d.frames.len() < 2 {
-        bail!(
-            "need at least 2 frames, found {} (a folder is searched for raws and DNGs; name TIFFs \
-             individually)",
-            d.frames.len()
-        );
-    }
-    // a few frames at a time: each decode holds the raw data and its developed copy until done
-    let mut frames: Vec<engine::Image> = Vec::with_capacity(d.frames.len());
-    for group in d.frames.chunks(3) {
-        let loaded: Vec<engine::Image> = group
-            .par_iter()
-            .map(|f| Ok(imageio::load_image(&f.path, ReadAs::Profile)?.into_scratch(scratch)?))
-            .collect::<Result<_>>()?;
-        frames.extend(loaded);
-    }
-    if let Some(first) = frames.first() {
-        for (f, img) in d.frames.iter().zip(&frames) {
-            if (img.width, img.height) != (first.width, first.height) {
-                bail!(
-                    "{} is {}x{}, the first frame is {}x{}",
-                    f.id,
-                    img.width,
-                    img.height,
-                    first.width,
-                    first.height
-                );
-            }
-        }
-    }
-    Ok(frames)
-}
-
-/// A sky mask image (white = sky), as the Python `load_mask` reads it: the alpha channel if it
-/// varies, else the mean of the colour channels; normalised to its maximum, resized (linear)
-/// to the frame size if needed, and thresholded at 0.5.
-fn load_mask(path: &Path, w: usize, h: usize) -> Result<engine::Mask> {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    let grey: engine::Plane<f32> = if ext == "png" {
-        imageio::out::read_png_gray(path)?
-    } else {
-        let t = imageio::read_tiff(path, ReadAs::Linear)?;
-        let n = t.image.pixels();
-        engine::Plane::from_vec(
-            t.image.width,
-            t.image.height,
-            (0..n).map(|i| (t.image.data[i] + t.image.data[n + i] + t.image.data[2 * n + i]) / 3.0).collect(),
-        )
-    };
-    let max = grey.data.iter().copied().fold(0f32, f32::max).max(1e-12);
-    let grey = grey.map(|v| v / max);
-    let grey = if (grey.width, grey.height) != (w, h) { engine::resize::linear(&grey, w, h) } else { grey };
-    Ok(grey.map(|v| v > 0.5))
+    imageio::batch::load_frames(d, None)
 }
 
 fn main() -> ExitCode {
@@ -582,7 +523,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
             scratch,
         } => {
             use imageio::discover::Kind;
-            use imageio::out;
             let t0 = Instant::now();
             let d = disc.run(&inputs)?;
             if d.frames.len() < 2 {
@@ -596,15 +536,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             };
             let suffix = if d.kind == Kind::Export { "-mwstack-export" } else { "-mwstack" };
             let out_path = output.unwrap_or_else(|| base.join(format!("{}{suffix}.tif", ids[0])));
-            let with = |s: &str| {
-                let stem = out_path.file_stem().unwrap_or_default().to_string_lossy();
-                out_path.with_file_name(format!("{stem}{s}"))
-            };
-            let mut targets = vec![out_path.clone(), with("-preview.jpg")];
-            if parts {
-                targets.extend(["-sky.tif", "-ground.tif", "-mask.png", "-skycount.png"].map(with));
-            }
-            let existing: Vec<String> = targets
+            let paths = imageio::batch::OutputPaths::new(&out_path);
+            let existing: Vec<String> = paths
+                .all(parts)
                 .iter()
                 .filter(|t| t.exists())
                 .map(|t| t.file_name().unwrap_or_default().to_string_lossy().into_owned())
@@ -634,15 +568,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 std::fs::create_dir_all(dir)?;
                 log(format!("  frames and stacks in memory-mapped scratch files in {}", dir.display()));
             }
-            let frames = load_frames_to(&d, scratch.as_deref())?;
-            // output encoding: the first export's ICC profile, if any
-            let icc = d.frames[0]
-                .path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff"))
-                .then(|| imageio::read_tiff(&d.frames[0].path, ReadAs::Profile).ok().and_then(|t| t.icc))
-                .flatten();
-            let space = out::OutSpace::new(linear, icc);
+            let frames = imageio::batch::load_frames(&d, scratch.as_deref())?;
+            let space = imageio::batch::output_space(&d, linear);
             let gf = match &ground_frame {
                 None => None,
                 Some(p) => {
@@ -651,33 +578,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     }
                     let img = imageio::load_image(p, ReadAs::Profile)?.into_scratch(scratch.as_deref())?;
                     let stem = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                    use engine::pipeline::ShotWhen;
-                    let when = if stem < ids[0] {
-                        ShotWhen::Before
-                    } else if stem > ids[ids.len() - 1] {
-                        ShotWhen::After
-                    } else {
-                        ShotWhen::During
-                    };
                     log(format!("  ground frame {}", p.display()));
-                    Some((img, when))
+                    Some((img, imageio::batch::shot_when(&stem, &ids)))
                 }
             };
-            let reference_idx = match &reference {
-                None => None,
-                Some(r) => {
-                    let key = Path::new(r).file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                    let i = d.frames.iter().position(|f| {
-                        f.id == key || f.path.file_stem().is_some_and(|s| s.to_string_lossy() == key)
-                    });
-                    Some(i.ok_or_else(|| anyhow::anyhow!("--ref {r} is not among the frames"))?)
-                }
-            };
+            let reference_idx =
+                reference.as_deref().map(|r| imageio::batch::reference_index(&d, r)).transpose()?;
             let (w, h) = (frames[0].width, frames[0].height);
-            let sky_mask = match &mask {
-                None => None,
-                Some(p) => Some(load_mask(p, w, h)?),
-            };
+            let sky_mask = mask.as_deref().map(|p| imageio::batch::load_mask(p, w, h)).transpose()?;
             let opts = engine::pipeline::Options {
                 reference: reference_idx,
                 sky_mask,
@@ -693,18 +601,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             log(format!("  output encoding: {}", space.name()));
             let o = engine::pipeline::run(frames, &ids, gf, &opts, &mut |m| log(m))
                 .map_err(anyhow::Error::msg)?;
-
-            out::save_tiff(&out_path, &o.result, &space)?;
-            out::save_preview(&with("-preview.jpg"), &o.result, 2400)?;
-            if parts {
-                out::save_tiff(&with("-sky.tif"), &o.sky, &space)?;
-                out::save_tiff(&with("-ground.tif"), &o.ground, &space)?;
-                out::save_png16(&with("-mask.png"), &o.alpha)?;
-                let n = ids.len() as f32;
-                let cnt: Vec<u8> =
-                    o.count.data.iter().map(|&v| ((v / n).clamp(0.0, 1.0) * 255.0) as u8).collect();
-                out::save_png8(&with("-skycount.png"), w, h, &cnt)?;
-            }
+            paths.save(&o, &space, parts, ids.len())?;
             if let Some(dir) = stage10 {
                 std::fs::create_dir_all(&dir)?;
                 if let (Some(s), Some(g)) = (&o.stacked_sky, &o.stacked_ground) {

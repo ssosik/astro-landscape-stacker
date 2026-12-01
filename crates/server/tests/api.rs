@@ -1,0 +1,231 @@
+//! Server API tests: projects, resumable uploads and their limits, raw retention, and a whole
+//! stack of the CI batch through the API (skipped without testdata/ci unless
+//! ASTRO_REQUIRE_CI_DATA is set, as in CI).
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use server::jobs::Event;
+use server::store::JobState;
+use tower::ServiceExt;
+
+async fn call(app: &Router, method: &str, uri: &str, body: Body, json_ct: bool) -> (StatusCode, Vec<u8>) {
+    let mut req = Request::builder().method(method).uri(uri);
+    if json_ct {
+        req = req.header("content-type", "application/json");
+    }
+    let resp = app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
+    let status = resp.status();
+    (status, resp.into_body().collect().await.unwrap().to_bytes().to_vec())
+}
+
+async fn call_json(app: &Router, method: &str, uri: &str, v: Option<Value>) -> (StatusCode, Value) {
+    let body = v.map_or(Body::empty(), |v| Body::from(v.to_string()));
+    let (s, b) = call(app, method, uri, body, true).await;
+    (s, serde_json::from_slice(&b).unwrap_or(Value::Null))
+}
+
+fn ci_frames() -> Option<Vec<PathBuf>> {
+    let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/ci/frames");
+    if !d.is_dir() {
+        if std::env::var_os("ASTRO_REQUIRE_CI_DATA").is_some() {
+            panic!("CI data missing: run scripts/fetch_ci_data.sh");
+        }
+        eprintln!("skipped: no testdata/ci (run scripts/fetch_ci_data.sh)");
+        return None;
+    }
+    let mut v: Vec<PathBuf> = std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path()).collect();
+    v.sort();
+    Some(v)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn janitor_deletes_raws_after_retention() {
+    let (_d, state, app) = setup(u64::MAX);
+    let id = new_project(&app).await;
+    std::fs::write(state.store.frames_dir(&id).unwrap().join("A1.dng"), b"raw").unwrap();
+    state
+        .store
+        .update(&id, |p| {
+            p.raws_delete_after = Some(server::store::now() + 3600.0);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(server::sweep(&state.store).unwrap(), 0, "not due yet");
+    state
+        .store
+        .update(&id, |p| {
+            p.raws_delete_after = Some(server::store::now() - 1.0);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(server::sweep(&state.store).unwrap(), 1);
+    assert!(state.store.frames(&id).unwrap().is_empty());
+    let p = state.store.get(&id).unwrap();
+    assert!(p.raws_deleted_at.is_some());
+    // a new stack needs the raws again
+    let (s, body) = call_json(&app, "POST", &format!("/api/projects/{id}/stack"), None).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{body}");
+}
+
+async fn new_project(app: &Router) -> String {
+    let (s, p) = call_json(app, "POST", "/api/projects", Some(json!({"name": "Test batch"}))).await;
+    assert_eq!(s, StatusCode::CREATED);
+    p["id"].as_str().unwrap().to_string()
+}
+
+fn setup(max_upload: u64) -> (tempfile::TempDir, server::AppState, Router) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = server::Config::new(dir.path().to_path_buf());
+    cfg.max_upload_bytes = max_upload;
+    let state = server::start(cfg).unwrap();
+    let app = server::app(state.clone());
+    (dir, state, app)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stacks_the_ci_batch_through_the_api() {
+    let Some(frames) = ci_frames() else { return };
+    let (_d, state, app) = setup(u64::MAX);
+    let id = new_project(&app).await;
+    // upload each frame in 3 chunks
+    for f in &frames {
+        let name = f.file_name().unwrap().to_string_lossy().into_owned();
+        let bytes = std::fs::read(f).unwrap();
+        let step = bytes.len().div_ceil(3);
+        for (k, chunk) in bytes.chunks(step).enumerate() {
+            let last = (k + 1) * step >= bytes.len();
+            let uri = format!("/api/projects/{id}/frames/{name}?offset={}&complete={last}", k * step);
+            let (s, b) = call(&app, "PUT", &uri, Body::from(chunk.to_vec()), false).await;
+            assert_eq!(s, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
+        }
+    }
+    let mut events = state.jobs.channel(&id).subscribe();
+    let (s, _) = call_json(&app, "POST", &format!("/api/projects/{id}/stack"), None).await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    let (s, _) = call_json(&app, "POST", &format!("/api/projects/{id}/stack"), None).await;
+    assert_eq!(s, StatusCode::CONFLICT, "one stack at a time per project");
+    let p = wait_for_job(&app, &id, Duration::from_secs(300)).await;
+    assert_eq!(p["job"]["state"], "done", "{p}");
+    assert_eq!(p["job"]["progress"], 1.0);
+    assert!(p["raws_delete_after"].as_f64().unwrap() > server::store::now() + 7000.0, "raws kept ~2 hours");
+
+    // events: progress through the stages, log lines, and the final status
+    let mut stages = Vec::new();
+    let mut logs = 0;
+    let mut last_status = None;
+    while let Ok(e) = events.try_recv() {
+        match e {
+            Event::Progress { stage, .. } => stages.push(stage),
+            Event::Log { .. } => logs += 1,
+            Event::Status { state, .. } => last_status = Some(state),
+        }
+    }
+    assert_eq!(last_status, Some(JobState::Done));
+    for s in ["Loading frames", "Aligning the ground", "Aligning the stars", "Combining frames", "Saving"] {
+        assert!(stages.iter().any(|x| x == s), "stage {s} in {stages:?}");
+    }
+    assert!(logs > 20, "{logs} log lines");
+
+    // outputs: listed, downloadable, and the same images the CLI writes
+    let (_, outs) = call_json(&app, "GET", &format!("/api/projects/{id}/outputs"), None).await;
+    let names: Vec<&str> = outs.as_array().unwrap().iter().map(|o| o["name"].as_str().unwrap()).collect();
+    for n in [
+        "stack.tif",
+        "stack-preview.jpg",
+        "stack-sky.tif",
+        "stack-ground.tif",
+        "stack-mask.png",
+        "stack-skycount.png",
+    ] {
+        assert!(names.contains(&n), "{n} in {names:?}");
+    }
+    let (s, jpg) =
+        call(&app, "GET", &format!("/api/projects/{id}/outputs/stack-preview.jpg"), Body::empty(), false)
+            .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(&jpg[..2], &[0xFF, 0xD8], "a JPEG");
+    assert_eq!(
+        call(&app, "GET", &format!("/api/projects/{id}/outputs/..%2Fproject.json"), Body::empty(), false)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    let log = std::fs::read_to_string(state.store.stack_dir(&id).unwrap().join("log.jsonl")).unwrap();
+    assert!(log.lines().count() > 20);
+    assert!(
+        state.store.cache_dir(&id).unwrap().read_dir().unwrap().next().is_none(),
+        "scratch files cleaned up"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn uploads_resume_and_respect_limits() {
+    let (_d, _s, app) = setup(1000);
+    let id = new_project(&app).await;
+    let up = |name: &str, q: &str, bytes: Vec<u8>| {
+        let uri = format!("/api/projects/{id}/frames/{name}?{q}");
+        let app = app.clone();
+        async move { call(&app, "PUT", &uri, Body::from(bytes), false).await.0 }
+    };
+    // a traversal attempt arrives percent-encoded (a literal "../" never routes here)
+    assert_eq!(up("..%2Fevil.dng", "offset=0", vec![1]).await, StatusCode::BAD_REQUEST);
+    assert_eq!(up("notes.txt", "offset=0", vec![1]).await, StatusCode::BAD_REQUEST);
+    // two chunks, then the listing shows a partial upload; a wrong offset is refused
+    assert_eq!(up("A1.dng", "offset=0", vec![1; 300]).await, StatusCode::OK);
+    let (_, frames) = call_json(&app, "GET", &format!("/api/projects/{id}/frames"), None).await;
+    assert_eq!(frames[0]["size"], 300);
+    assert_eq!(frames[0]["complete"], false);
+    assert_eq!(up("A1.dng", "offset=100", vec![1; 10]).await, StatusCode::CONFLICT);
+    assert_eq!(up("A1.dng", "offset=300&complete=true", vec![2; 300]).await, StatusCode::OK);
+    let (_, frames) = call_json(&app, "GET", &format!("/api/projects/{id}/frames"), None).await;
+    assert_eq!(frames, json!([{"name": "A1.dng", "size": 600, "complete": true}]));
+    // the project limit (1000 bytes here) counts what is already uploaded
+    assert_eq!(up("A2.dng", "offset=0&complete=true", vec![3; 500]).await, StatusCode::PAYLOAD_TOO_LARGE);
+    let (_, frames) = call_json(&app, "GET", &format!("/api/projects/{id}/frames"), None).await;
+    assert_eq!(frames.as_array().unwrap().len(), 1, "the refused upload left nothing behind");
+    // settings round-trip; deleting a frame and the project
+    let (s, p) = call_json(
+        &app,
+        "PUT",
+        &format!("/api/projects/{id}/settings"),
+        Some(json!({"kappa": 2.5, "excluded": ["A1.dng"]})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(p["settings"]["kappa"], 2.5);
+    assert_eq!(p["settings"]["edge"], 6, "unset settings keep their defaults");
+    assert_eq!(
+        call(&app, "DELETE", &format!("/api/projects/{id}/frames/A1.dng"), Body::empty(), false).await.0,
+        StatusCode::NO_CONTENT
+    );
+    // stacking with no frames fails cleanly
+    let (s, _) = call_json(&app, "POST", &format!("/api/projects/{id}/stack"), None).await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    let p = wait_for_job(&app, &id, Duration::from_secs(20)).await;
+    assert_eq!(p["job"]["state"], "failed");
+    assert!(p["job"]["error"].as_str().unwrap().contains("at least 2 frames"), "{p}");
+    assert_eq!(
+        call(&app, "DELETE", &format!("/api/projects/{id}"), Body::empty(), false).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(call_json(&app, "GET", &format!("/api/projects/{id}"), None).await.0, StatusCode::NOT_FOUND);
+}
+
+async fn wait_for_job(app: &Router, id: &str, limit: Duration) -> Value {
+    let t = std::time::Instant::now();
+    loop {
+        let (_, p) = call_json(app, "GET", &format!("/api/projects/{id}"), None).await;
+        let state = p["job"]["state"].as_str().unwrap_or("");
+        if !matches!(state, "queued" | "running") {
+            return p;
+        }
+        assert!(t.elapsed() < limit, "job still {state} after {limit:?}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
