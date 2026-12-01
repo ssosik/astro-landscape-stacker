@@ -80,8 +80,7 @@ astro-stacker/
     imageio/                 raw/DNG decode, TIFF/EXR/PNG read+write, ICC, EXIF orientation
     adjust/                  region compositing + adjustments; builds for native and wasm32
     server/                  axum app, job runner, project store, tile pyramids
-    ui/                      Leptos app compiled to wasm (trunk); not created yet (M2, see
-                             "Decisions" below)
+    ui/                      Leptos app compiled to wasm (trunk); created in M2
     cli/                     `astro-stack` command line: runs the engine headless (parity tests,
                              scripting, and a fallback when the UI isn't needed)
   reference/python/          the prototype being ported (read-only reference)
@@ -288,7 +287,7 @@ terminal step and is a natural point to review the plan.
     minimum of 1 and clipping after WB and after the matrix; `imageio::raw` reproduces it.
   - Linear 16-bit output has no embedded profile yet, so viewers assume sRGB. Embedding a
     linear profile comes with stage 14.
-  - `rawler` is LGPL-2.1, so it constrains the project licence (see below).
+  - `rawler` is LGPL-2.1; compatible with the chosen AGPL licence (see below).
 
 **Next: M1**, starting with stage 1 (discovery, EXIF bulb time) and stage 3 (hot pixels).
 
@@ -302,20 +301,23 @@ terminal step and is a natural point to review the plan.
 - **Memory in Docker Desktop.** Default VM sizes (8 GB) are too small for 10 full frames in
   `f32`. Use memory-mapped stacks and `f16` caches, and document a 16 GB minimum.
 - **Raw quality without DxO** (M5). This may stay "DxO DNG recommended" for a while.
-- **Wasm UI framework choice.** Leptos (signals, server functions) is the default. A
-  TypeScript UI is the fallback if wasm UI tooling slows M2–M3. It doesn't change the
-  engine, server or the `adjust` crate (which still compiles to wasm).
+- **Wasm UI tooling.** Leptos is decided (pure Rust). If wasm UI tooling slows M2–M3, a
+  TypeScript UI remains a fallback; it wouldn't change the engine, server or `adjust` crate.
 - **Segment Anything model size and licence.** It's optional; decide at M3 after trying
   superpixel tools.
 
-**Open decisions** (none blocked M0)
-1. UI framework: Leptos (all-Rust) or TypeScript (Svelte/React) plus a wasm `adjust` module.
-   Needed by M2; the M0 landing page is plain HTML served by the server.
-2. Upload size and retention limits; whether to keep the original raws after stacking.
+**Decided**
+- UI framework: **Leptos**, all Rust (2026-12-01).
+- Licence: **AGPL-3.0-or-later** (2026-12-01), so nobody can host a closed fork as a
+  service. Dependencies are compatible: all permissive except `rawler` (LGPL-2.1); later
+  candidates LibRaw (LGPL-2.1 or CDDL), lensfun (LGPL-3; database CC BY-SA 3.0) and Segment
+  Anything (Apache-2.0) are compatible too. Once the repository is public, the UI must link
+  to the source (AGPL section 13); add the link in M2.
+
+**Open decisions**
+1. Upload size and retention limits; whether to keep the original raws after stacking.
    Needed by M2.
-3. Licence for the project, and whether it will be published. Every dependency so far is
-   permissive (MIT / Apache-2.0 / BSD / Zlib) except `rawler` (LGPL-2.1). Later candidates:
-   LibRaw (LGPL-2.1 or CDDL), lensfun (LGPL-3; its database is CC BY-SA 3.0), Segment
-   Anything (Apache-2.0).
-4. Whether the Python skills keep evolving in parallel. If so, port every Python fix and
+2. Where the CI test batch lives (see [Testing](#testing)). Needed when a GitHub remote is
+   set up.
+3. Whether the Python skills keep evolving in parallel. If so, port every Python fix and
    add a parity case for it.
