@@ -2,6 +2,36 @@
 
 use rayon::prelude::*;
 
+/// Median of a slice as NumPy computes it (mean of the two middle values for even lengths).
+/// Reorders `v`.
+pub fn median_inplace(v: &mut [f32]) -> f32 {
+    let n = v.len();
+    assert!(n > 0, "median of empty slice");
+    let (lo, &mut m, _) = v.select_nth_unstable_by(n / 2, f32::total_cmp);
+    if n % 2 == 1 {
+        return m;
+    }
+    let below = lo.iter().copied().fold(f32::MIN, f32::max);
+    ((below as f64 + m as f64) / 2.0) as f32
+}
+
+/// 3x3 median filter with replicated borders.
+pub fn median3(src: &[f32], w: usize, h: usize) -> Vec<f32> {
+    assert_eq!(src.len(), w * h);
+    let mut out = vec![0f32; w * h];
+    out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        let ym = y.saturating_sub(1);
+        let yp = (y + 1).min(h - 1);
+        let (r0, r1, r2) = (&src[ym * w..ym * w + w], &src[y * w..y * w + w], &src[yp * w..yp * w + w]);
+        for x in 0..w {
+            let (xm, xp) = (x.saturating_sub(1), (x + 1).min(w - 1));
+            let mut v = [r0[xm], r0[x], r0[xp], r1[xm], r1[x], r1[xp], r2[xm], r2[x], r2[xp]];
+            row[x] = median9(&mut v);
+        }
+    });
+    out
+}
+
 /// Median of the 3x3 neighbourhood of (x, y), replicating edge pixels (OpenCV's `medianBlur`
 /// with ksize 3 uses `BORDER_REPLICATE`).
 #[inline]
@@ -20,18 +50,26 @@ pub fn median3_at(src: &[f32], w: usize, h: usize, x: usize, y: usize) -> f32 {
     median9(&mut v)
 }
 
-/// 3x3 median filter with replicated borders.
-pub fn median3(src: &[f32], w: usize, h: usize) -> Vec<f32> {
+/// 5x5 median filter with replicated borders (`cv2.medianBlur(float32, 5)`).
+pub fn median5(src: &[f32], w: usize, h: usize) -> Vec<f32> {
     assert_eq!(src.len(), w * h);
+    let xi: Vec<[usize; 5]> =
+        (0..w).map(|x| std::array::from_fn(|k| (x + k).saturating_sub(2).min(w - 1))).collect();
     let mut out = vec![0f32; w * h];
     out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-        let ym = y.saturating_sub(1);
-        let yp = (y + 1).min(h - 1);
-        let (r0, r1, r2) = (&src[ym * w..ym * w + w], &src[y * w..y * w + w], &src[yp * w..yp * w + w]);
-        for x in 0..w {
-            let (xm, xp) = (x.saturating_sub(1), (x + 1).min(w - 1));
-            let mut v = [r0[xm], r0[x], r0[xp], r1[xm], r1[x], r1[xp], r2[xm], r2[x], r2[xp]];
-            row[x] = median9(&mut v);
+        let rows: [&[f32]; 5] = std::array::from_fn(|k| {
+            let sy = (y + k).saturating_sub(2).min(h - 1);
+            &src[sy * w..(sy + 1) * w]
+        });
+        let mut v = [0f32; 25];
+        for (x, o) in row.iter_mut().enumerate() {
+            let xs = &xi[x];
+            for (k, r) in rows.iter().enumerate() {
+                for (j, &sx) in xs.iter().enumerate() {
+                    v[k * 5 + j] = r[sx];
+                }
+            }
+            *o = *v.select_nth_unstable_by(12, f32::total_cmp).1;
         }
     });
     out
@@ -68,49 +106,6 @@ fn median9(p: &mut [f32; 9]) -> f32 {
     p[4]
 }
 
-/// 5x5 median filter with replicated borders (`cv2.medianBlur(float32, 5)`).
-pub fn median5(src: &[f32], w: usize, h: usize) -> Vec<f32> {
-    assert_eq!(src.len(), w * h);
-    let xi: Vec<[usize; 5]> =
-        (0..w).map(|x| std::array::from_fn(|k| (x + k).saturating_sub(2).min(w - 1))).collect();
-    let mut out = vec![0f32; w * h];
-    out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-        let rows: [&[f32]; 5] = std::array::from_fn(|k| {
-            let sy = (y + k).saturating_sub(2).min(h - 1);
-            &src[sy * w..(sy + 1) * w]
-        });
-        let mut v = [0f32; 25];
-        for (x, o) in row.iter_mut().enumerate() {
-            let xs = &xi[x];
-            for (k, r) in rows.iter().enumerate() {
-                for (j, &sx) in xs.iter().enumerate() {
-                    v[k * 5 + j] = r[sx];
-                }
-            }
-            *o = *v.select_nth_unstable_by(12, f32::total_cmp).1;
-        }
-    });
-    out
-}
-
-/// `np.percentile(v, q)` with the default linear method. Reorders `v`.
-pub fn percentile_inplace(v: &mut [f32], q: f64) -> f64 {
-    let n = v.len();
-    assert!(n > 0, "percentile of empty slice");
-    let pos = q / 100.0 * (n - 1) as f64;
-    let lo = (pos.floor() as usize).min(n - 1);
-    let t = pos - lo as f64;
-    let (_, &mut a, rest) = v.select_nth_unstable_by(lo, f32::total_cmp);
-    let a = a as f64;
-    if lo + 1 >= n || t == 0.0 {
-        return a;
-    }
-    let b = rest.iter().copied().fold(f32::MAX, f32::min) as f64;
-    // numpy's _lerp
-    let d = b - a;
-    if t >= 0.5 { b - d * (1.0 - t) } else { a + d * t }
-}
-
 /// Otsu's threshold of an 8-bit image, as `cv2.threshold(..., THRESH_OTSU)` computes it.
 /// Pixels `> threshold` are foreground.
 pub fn otsu_u8(v: &[u8]) -> u8 {
@@ -141,38 +136,27 @@ pub fn otsu_u8(v: &[u8]) -> u8 {
     max_val
 }
 
-/// Median of a slice as NumPy computes it (mean of the two middle values for even lengths).
-/// Reorders `v`.
-pub fn median_inplace(v: &mut [f32]) -> f32 {
+/// `np.percentile(v, q)` with the default linear method. Reorders `v`.
+pub fn percentile_inplace(v: &mut [f32], q: f64) -> f64 {
     let n = v.len();
-    assert!(n > 0, "median of empty slice");
-    let (lo, &mut m, _) = v.select_nth_unstable_by(n / 2, f32::total_cmp);
-    if n % 2 == 1 {
-        return m;
+    assert!(n > 0, "percentile of empty slice");
+    let pos = q / 100.0 * (n - 1) as f64;
+    let lo = (pos.floor() as usize).min(n - 1);
+    let t = pos - lo as f64;
+    let (_, &mut a, rest) = v.select_nth_unstable_by(lo, f32::total_cmp);
+    let a = a as f64;
+    if lo + 1 >= n || t == 0.0 {
+        return a;
     }
-    let below = lo.iter().copied().fold(f32::MIN, f32::max);
-    ((below as f64 + m as f64) / 2.0) as f32
+    let b = rest.iter().copied().fold(f32::MAX, f32::min) as f64;
+    // numpy's _lerp
+    let d = b - a;
+    if t >= 0.5 { b - d * (1.0 - t) } else { a + d * t }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn median9_matches_sort() {
-        // deterministic pseudo-random sets
-        let mut seed = 12345u32;
-        for _ in 0..2000 {
-            let mut v = [0f32; 9];
-            for x in &mut v {
-                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-                *x = (seed >> 24) as f32;
-            }
-            let mut sorted = v;
-            sorted.sort_by(f32::total_cmp);
-            assert_eq!(median9(&mut v), sorted[4]);
-        }
-    }
 
     #[test]
     fn median3_removes_spike_and_keeps_edges() {
@@ -212,6 +196,28 @@ mod tests {
     }
 
     #[test]
+    fn median9_matches_sort() {
+        // deterministic pseudo-random sets
+        let mut seed = 12345u32;
+        for _ in 0..2000 {
+            let mut v = [0f32; 9];
+            for x in &mut v {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                *x = (seed >> 24) as f32;
+            }
+            let mut sorted = v;
+            sorted.sort_by(f32::total_cmp);
+            assert_eq!(median9(&mut v), sorted[4]);
+        }
+    }
+
+    #[test]
+    fn numpy_median() {
+        assert_eq!(median_inplace(&mut [3.0, 1.0, 2.0]), 2.0);
+        assert_eq!(median_inplace(&mut [4.0, 1.0, 3.0, 2.0]), 2.5);
+    }
+
+    #[test]
     fn numpy_percentile() {
         let v: Vec<f32> = (1..=10).map(|i| i as f32).collect();
         // np.percentile(np.arange(1, 11), [0.5, 50, 99.5]) = 1.045, 5.5, 9.955
@@ -229,11 +235,5 @@ mod tests {
         assert!((20..200).contains(&t), "t = {t}");
         // cv2.threshold returns the lowest level achieving the max: the first class ends at 20
         assert_eq!(t, 20);
-    }
-
-    #[test]
-    fn numpy_median() {
-        assert_eq!(median_inplace(&mut [3.0, 1.0, 2.0]), 2.0);
-        assert_eq!(median_inplace(&mut [4.0, 1.0, 3.0, 2.0]), 2.5);
     }
 }

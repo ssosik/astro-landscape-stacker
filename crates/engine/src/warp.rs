@@ -8,15 +8,6 @@ use rayon::prelude::*;
 use crate::linalg::Mat3;
 use crate::plane::{Mask, Plane};
 
-/// Source coordinates of destination pixel (x, y) under `m` (affine if its last row is
-/// `0 0 1`).
-#[inline]
-pub fn map_point(m: &Mat3, x: f64, y: f64) -> (f64, f64) {
-    let w = m[2][0] * x + m[2][1] * y + m[2][2];
-    let w = if w != 0.0 { 1.0 / w } else { 0.0 };
-    ((m[0][0] * x + m[0][1] * y + m[0][2]) * w, (m[1][0] * x + m[1][1] * y + m[1][2]) * w)
-}
-
 /// Bilinear sample with constant-0 border.
 #[inline]
 pub fn bilinear(src: &Plane<f32>, sx: f64, sy: f64) -> f32 {
@@ -35,77 +26,6 @@ pub fn bilinear(src: &Plane<f32>, sx: f64, sy: f64) -> f32 {
     let top = at(x0, y0) * (1.0 - fx) + at(x0 + 1, y0) * fx;
     let bot = at(x0, y0 + 1) * (1.0 - fx) + at(x0 + 1, y0 + 1) * fx;
     top * (1.0 - fy) + bot * fy
-}
-
-/// Nearest-neighbour source pixel (column, row) of destination (x, y), rounded as OpenCV
-/// does: ties to even in `warpAffine`, half up in `warpPerspective`. May lie outside.
-#[inline]
-pub fn nearest_coord(m: &Mat3, x: f64, y: f64, perspective: bool) -> (f64, f64) {
-    let (sx, sy) = map_point(m, x, y);
-    if perspective {
-        ((sx + 0.5).floor(), (sy + 0.5).floor())
-    } else {
-        (sx.round_ties_even(), sy.round_ties_even())
-    }
-}
-
-/// Nearest-neighbour index with OpenCV's rounding: ties to even in `warpAffine`, half up in
-/// `warpPerspective`. None when outside the source.
-#[inline]
-pub fn nearest_index(m: &Mat3, w: usize, h: usize, x: f64, y: f64, perspective: bool) -> Option<usize> {
-    let (sx, sy) = map_point(m, x, y);
-    let (ix, iy) = if perspective {
-        ((sx + 0.5).floor(), (sy + 0.5).floor())
-    } else {
-        (sx.round_ties_even(), sy.round_ties_even())
-    };
-    if ix < 0.0 || iy < 0.0 || ix >= w as f64 || iy >= h as f64 {
-        return None;
-    }
-    Some(iy as usize * w + ix as usize)
-}
-
-/// `cv2.warpPerspective(mask, m, (dw, dh), INTER_NEAREST, BORDER_REPLICATE)` (forward map,
-/// no `WARP_INVERSE_MAP`): `dst(x) = src(inv(m) x)`, with coordinates outside the source
-/// clamped to its edge.
-pub fn warp_mask_forward_replicate(src: &Mask, m: &Mat3, dw: usize, dh: usize) -> Mask {
-    let inv = crate::linalg::inv3(m).unwrap_or(crate::linalg::IDENTITY);
-    let (w, h) = (src.width as f64, src.height as f64);
-    let mut data = vec![false; dw * dh];
-    data.par_chunks_mut(dw).enumerate().for_each(|(y, row)| {
-        for (x, o) in row.iter_mut().enumerate() {
-            let (ix, iy) = nearest_coord(&inv, x as f64, y as f64, true);
-            let ix = ix.clamp(0.0, w - 1.0) as usize;
-            let iy = iy.clamp(0.0, h - 1.0) as usize;
-            *o = src.data[iy * src.width + ix];
-        }
-    });
-    Mask::from_vec(dw, dh, data)
-}
-
-/// Bilinear warp of `src` into a `dw x dh` destination.
-pub fn warp_linear(src: &Plane<f32>, m: &Mat3, dw: usize, dh: usize) -> Plane<f32> {
-    let mut data = vec![0f32; dw * dh];
-    data.par_chunks_mut(dw).enumerate().for_each(|(y, row)| {
-        for (x, o) in row.iter_mut().enumerate() {
-            let (sx, sy) = map_point(m, x as f64, y as f64);
-            *o = bilinear(src, sx, sy);
-        }
-    });
-    Plane::from_vec(dw, dh, data)
-}
-
-/// Nearest-neighbour warp of a mask into a `dw x dh` destination (outside = clear), rounding
-/// as `warpPerspective` (`perspective`) or `warpAffine` does.
-pub fn warp_mask(src: &Mask, m: &Mat3, dw: usize, dh: usize, perspective: bool) -> Mask {
-    let mut data = vec![false; dw * dh];
-    data.par_chunks_mut(dw).enumerate().for_each(|(y, row)| {
-        for (x, o) in row.iter_mut().enumerate() {
-            *o = nearest_index(m, src.width, src.height, x as f64, y as f64, perspective)
-                .is_some_and(|i| src.data[i]);
-        }
-    });
-    Mask::from_vec(dw, dh, data)
 }
 
 // ---------------------------------------------------------------- Lanczos-4 (8x8)
@@ -142,17 +62,6 @@ fn lanczos4_coeffs(x: f32) -> [f32; 8] {
     }
     let inv = 1.0 / sum;
     c.map(|v| v * inv)
-}
-
-fn lanczos4_table() -> &'static [[f32; 8]; 32] {
-    static TAB: std::sync::OnceLock<[[f32; 8]; 32]> = std::sync::OnceLock::new();
-    TAB.get_or_init(|| std::array::from_fn(|i| lanczos4_coeffs(i as f32 * (1.0 / 32.0))))
-}
-
-/// Split a fixed-point (1/32 px) coordinate into OpenCV's integer cell and fraction index.
-#[inline]
-fn split32(v: i64) -> (i64, usize) {
-    (v >> 5, (v & 31) as usize)
 }
 
 /// Lanczos-4 sample of a plane at fixed-point position (`X`, `Y` in 1/32 px), constant-0
@@ -201,6 +110,48 @@ pub fn lanczos4_fixed(src: &Plane<f32>, fx: i64, fy: i64) -> f32 {
     sum
 }
 
+fn lanczos4_table() -> &'static [[f32; 8]; 32] {
+    static TAB: std::sync::OnceLock<[[f32; 8]; 32]> = std::sync::OnceLock::new();
+    TAB.get_or_init(|| std::array::from_fn(|i| lanczos4_coeffs(i as f32 * (1.0 / 32.0))))
+}
+
+/// Source coordinates of destination pixel (x, y) under `m` (affine if its last row is
+/// `0 0 1`).
+#[inline]
+pub fn map_point(m: &Mat3, x: f64, y: f64) -> (f64, f64) {
+    let w = m[2][0] * x + m[2][1] * y + m[2][2];
+    let w = if w != 0.0 { 1.0 / w } else { 0.0 };
+    ((m[0][0] * x + m[0][1] * y + m[0][2]) * w, (m[1][0] * x + m[1][1] * y + m[1][2]) * w)
+}
+
+/// Nearest-neighbour source pixel (column, row) of destination (x, y), rounded as OpenCV
+/// does: ties to even in `warpAffine`, half up in `warpPerspective`. May lie outside.
+#[inline]
+pub fn nearest_coord(m: &Mat3, x: f64, y: f64, perspective: bool) -> (f64, f64) {
+    let (sx, sy) = map_point(m, x, y);
+    if perspective {
+        ((sx + 0.5).floor(), (sy + 0.5).floor())
+    } else {
+        (sx.round_ties_even(), sy.round_ties_even())
+    }
+}
+
+/// Nearest-neighbour index with OpenCV's rounding: ties to even in `warpAffine`, half up in
+/// `warpPerspective`. None when outside the source.
+#[inline]
+pub fn nearest_index(m: &Mat3, w: usize, h: usize, x: f64, y: f64, perspective: bool) -> Option<usize> {
+    let (sx, sy) = map_point(m, x, y);
+    let (ix, iy) = if perspective {
+        ((sx + 0.5).floor(), (sy + 0.5).floor())
+    } else {
+        (sx.round_ties_even(), sy.round_ties_even())
+    };
+    if ix < 0.0 || iy < 0.0 || ix >= w as f64 || iy >= h as f64 {
+        return None;
+    }
+    Some(iy as usize * w + ix as usize)
+}
+
 /// `cv2.remap(src, mx, my, INTER_LANCZOS4, BORDER_CONSTANT, 0)` with `f32` maps produced
 /// per pixel by `map` (destination (x, y) → source coordinates).
 pub fn remap_lanczos4(
@@ -219,6 +170,55 @@ pub fn remap_lanczos4(
         }
     });
     Plane::from_vec(dw, dh, data)
+}
+
+/// Split a fixed-point (1/32 px) coordinate into OpenCV's integer cell and fraction index.
+#[inline]
+fn split32(v: i64) -> (i64, usize) {
+    (v >> 5, (v & 31) as usize)
+}
+
+/// Bilinear warp of `src` into a `dw x dh` destination.
+pub fn warp_linear(src: &Plane<f32>, m: &Mat3, dw: usize, dh: usize) -> Plane<f32> {
+    let mut data = vec![0f32; dw * dh];
+    data.par_chunks_mut(dw).enumerate().for_each(|(y, row)| {
+        for (x, o) in row.iter_mut().enumerate() {
+            let (sx, sy) = map_point(m, x as f64, y as f64);
+            *o = bilinear(src, sx, sy);
+        }
+    });
+    Plane::from_vec(dw, dh, data)
+}
+
+/// Nearest-neighbour warp of a mask into a `dw x dh` destination (outside = clear), rounding
+/// as `warpPerspective` (`perspective`) or `warpAffine` does.
+pub fn warp_mask(src: &Mask, m: &Mat3, dw: usize, dh: usize, perspective: bool) -> Mask {
+    let mut data = vec![false; dw * dh];
+    data.par_chunks_mut(dw).enumerate().for_each(|(y, row)| {
+        for (x, o) in row.iter_mut().enumerate() {
+            *o = nearest_index(m, src.width, src.height, x as f64, y as f64, perspective)
+                .is_some_and(|i| src.data[i]);
+        }
+    });
+    Mask::from_vec(dw, dh, data)
+}
+
+/// `cv2.warpPerspective(mask, m, (dw, dh), INTER_NEAREST, BORDER_REPLICATE)` (forward map,
+/// no `WARP_INVERSE_MAP`): `dst(x) = src(inv(m) x)`, with coordinates outside the source
+/// clamped to its edge.
+pub fn warp_mask_forward_replicate(src: &Mask, m: &Mat3, dw: usize, dh: usize) -> Mask {
+    let inv = crate::linalg::inv3(m).unwrap_or(crate::linalg::IDENTITY);
+    let (w, h) = (src.width as f64, src.height as f64);
+    let mut data = vec![false; dw * dh];
+    data.par_chunks_mut(dw).enumerate().for_each(|(y, row)| {
+        for (x, o) in row.iter_mut().enumerate() {
+            let (ix, iy) = nearest_coord(&inv, x as f64, y as f64, true);
+            let ix = ix.clamp(0.0, w - 1.0) as usize;
+            let iy = iy.clamp(0.0, h - 1.0) as usize;
+            *o = src.data[iy * src.width + ix];
+        }
+    });
+    Mask::from_vec(dw, dh, data)
 }
 
 /// `cv2.warpPerspective(src, m, (dw, dh), INTER_LANCZOS4 | WARP_INVERSE_MAP, BORDER_CONSTANT)`.
@@ -244,12 +244,19 @@ pub fn warp_perspective_lanczos4(src: &Plane<f32>, m: &Mat3, dw: usize, dh: usiz
 mod tests {
     use super::*;
 
-    fn ramp() -> Plane<f32> {
-        Plane::from_vec(8, 4, (0..32).map(|i| (i % 8) as f32 * 10.0).collect())
-    }
-
-    fn shift(dx: f64) -> Mat3 {
-        [[1.0, 0.0, dx], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+    #[test]
+    fn lanczos4_matches_opencv() {
+        let src = probe_src();
+        let shifted = |dx: f32| remap_lanczos4(&src, 24, 16, &|x, y| (x as f32 + dx, y as f32));
+        // values from cv2.remap / cv2.warpPerspective (INTER_LANCZOS4) on OpenCV 5.1
+        assert!((shifted(0.3).get(10, 8) - 1.1815114).abs() < 2e-6, "{}", shifted(0.3).get(10, 8));
+        // positions are quantised to 1/32 px: 0.01 px and the 1/64 px tie round to 0
+        assert_eq!(shifted(0.01), src);
+        assert_eq!(shifted(1.0 / 64.0), src);
+        let m = [[1.0, 0.0, 0.3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let p = warp_perspective_lanczos4(&src, &m, 24, 16);
+        assert!((p.get(10, 8) - 1.1815114).abs() < 2e-6);
+        assert!((p.get(23, 8) - 0.8514521).abs() < 2e-6, "edge {}", p.get(23, 8));
     }
 
     #[test]
@@ -270,6 +277,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn nearest_rounding_like_opencv() {
+        let mut m = Mask::filled(8, 4, false);
+        for y in 0..4 {
+            m.set(3, y, true);
+        }
+        let row = |mm: &Mask| mm.row(1).iter().map(|&b| b as u8).collect::<Vec<_>>();
+        // affine, ties to even: 2.5 -> 2, 3.5 -> 4: column 3 is never picked
+        assert_eq!(row(&warp_mask(&m, &shift(0.5), 8, 4, false)), vec![0; 8]);
+        assert_eq!(row(&warp_mask(&m, &shift(0.49), 8, 4, false)), vec![0, 0, 0, 1, 0, 0, 0, 0]);
+        // perspective, half up: 2.5 -> 3
+        assert_eq!(row(&warp_mask(&m, &shift(0.5), 8, 4, true)), vec![0, 0, 1, 0, 0, 0, 0, 0]);
+        assert_eq!(row(&warp_mask(&m, &shift(-0.5), 8, 4, true)), vec![0, 0, 0, 1, 0, 0, 0, 0]);
+    }
+
     /// The 24x16 test image of the OpenCV probe: sin(0.7 x) + cos(0.5 y) + 0.1 x.
     fn probe_src() -> Plane<f32> {
         let (w, h) = (24, 16);
@@ -285,33 +307,11 @@ mod tests {
         )
     }
 
-    #[test]
-    fn lanczos4_matches_opencv() {
-        let src = probe_src();
-        let shifted = |dx: f32| remap_lanczos4(&src, 24, 16, &|x, y| (x as f32 + dx, y as f32));
-        // values from cv2.remap / cv2.warpPerspective (INTER_LANCZOS4) on OpenCV 5.1
-        assert!((shifted(0.3).get(10, 8) - 1.1815114).abs() < 2e-6, "{}", shifted(0.3).get(10, 8));
-        // positions are quantised to 1/32 px: 0.01 px and the 1/64 px tie round to 0
-        assert_eq!(shifted(0.01), src);
-        assert_eq!(shifted(1.0 / 64.0), src);
-        let m = [[1.0, 0.0, 0.3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-        let p = warp_perspective_lanczos4(&src, &m, 24, 16);
-        assert!((p.get(10, 8) - 1.1815114).abs() < 2e-6);
-        assert!((p.get(23, 8) - 0.8514521).abs() < 2e-6, "edge {}", p.get(23, 8));
+    fn ramp() -> Plane<f32> {
+        Plane::from_vec(8, 4, (0..32).map(|i| (i % 8) as f32 * 10.0).collect())
     }
 
-    #[test]
-    fn nearest_rounding_like_opencv() {
-        let mut m = Mask::filled(8, 4, false);
-        for y in 0..4 {
-            m.set(3, y, true);
-        }
-        let row = |mm: &Mask| mm.row(1).iter().map(|&b| b as u8).collect::<Vec<_>>();
-        // affine, ties to even: 2.5 -> 2, 3.5 -> 4: column 3 is never picked
-        assert_eq!(row(&warp_mask(&m, &shift(0.5), 8, 4, false)), vec![0; 8]);
-        assert_eq!(row(&warp_mask(&m, &shift(0.49), 8, 4, false)), vec![0, 0, 0, 1, 0, 0, 0, 0]);
-        // perspective, half up: 2.5 -> 3
-        assert_eq!(row(&warp_mask(&m, &shift(0.5), 8, 4, true)), vec![0, 0, 1, 0, 0, 0, 0, 0]);
-        assert_eq!(row(&warp_mask(&m, &shift(-0.5), 8, 4, true)), vec![0, 0, 0, 1, 0, 0, 0, 0]);
+    fn shift(dx: f64) -> Mat3 {
+        [[1.0, 0.0, dx], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
     }
 }

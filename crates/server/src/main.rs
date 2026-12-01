@@ -16,6 +16,22 @@ struct AppState {
     data_dir: PathBuf,
 }
 
+fn app(state: AppState) -> Router {
+    Router::new().route("/", get(index)).route("/api/health", get(health)).with_state(state)
+}
+
+async fn health(State(state): State<AppState>) -> impl IntoResponse {
+    Json(json!({
+        "status": "ok",
+        "version": env!("CARGO_PKG_VERSION"),
+        "data_dir": state.data_dir.display().to_string(),
+    }))
+}
+
+async fn index() -> Html<&'static str> {
+    Html(include_str!("../static/index.html"))
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -37,22 +53,6 @@ async fn main() -> Result<()> {
     tracing::info!("astro-stacker listening on http://{addr}, data in {}", data_dir.display());
     axum::serve(listener, app).with_graceful_shutdown(shutdown()).await?;
     Ok(())
-}
-
-fn app(state: AppState) -> Router {
-    Router::new().route("/", get(index)).route("/api/health", get(health)).with_state(state)
-}
-
-async fn index() -> Html<&'static str> {
-    Html(include_str!("../static/index.html"))
-}
-
-async fn health(State(state): State<AppState>) -> impl IntoResponse {
-    Json(json!({
-        "status": "ok",
-        "version": env!("CARGO_PKG_VERSION"),
-        "data_dir": state.data_dir.display().to_string(),
-    }))
 }
 
 async fn shutdown() {

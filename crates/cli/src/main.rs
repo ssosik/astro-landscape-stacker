@@ -234,11 +234,44 @@ impl DiscoverArgs {
     }
 }
 
-#[derive(Clone, Copy, ValueEnum)]
-enum SourceArg {
-    Auto,
-    Raw,
-    Export,
+/// Samples resident memory every 20 ms: the current value and the peaks since the last `take`
+/// and overall, in GB. For the log lines of `stack`.
+struct MemWatch {
+    since: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    overall: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl MemWatch {
+    fn overall_peak(&self) -> f64 {
+        self.overall.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e9
+    }
+
+    fn rss() -> u64 {
+        memory_stats::memory_stats().map_or(0, |m| m.physical_mem as u64)
+    }
+
+    fn start() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let since = std::sync::Arc::new(AtomicU64::new(Self::rss()));
+        let overall = std::sync::Arc::new(AtomicU64::new(Self::rss()));
+        let (s, o) = (since.clone(), overall.clone());
+        std::thread::spawn(move || {
+            loop {
+                let r = Self::rss();
+                s.fetch_max(r, Ordering::Relaxed);
+                o.fetch_max(r, Ordering::Relaxed);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        });
+        Self { since, overall }
+    }
+
+    /// (current, peak since the last call) in GB.
+    fn take(&self) -> (f64, f64) {
+        let now = Self::rss();
+        let peak = self.since.swap(now, std::sync::atomic::Ordering::Relaxed).max(now);
+        (now as f64 / 1e9, peak as f64 / 1e9)
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -251,6 +284,91 @@ enum OutEncoding {
     Float32,
 }
 
+/// Stages 1-5 of a batch: frames (hot pixels repaired), reference index, sky mask of the
+/// reference, ground fits.
+struct Prepared {
+    frames: Vec<engine::Image>,
+    reference: usize,
+    sky: engine::Mask,
+    ground: Vec<engine::ground::GroundFit>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum SourceArg {
+    Auto,
+    Raw,
+    Export,
+}
+
+/// A homography normalised to h22 = 1, 9 values with 7 significant digits.
+fn fmt_h(h: &engine::linalg::Mat3) -> String {
+    h.iter().flatten().map(|v| format!("{:.7e}", v / h[2][2])).collect::<Vec<_>>().join(" ")
+}
+
+/// Decode every discovered frame in parallel, checking they share one size.
+fn load_frames(d: &imageio::discover::Discovery) -> Result<Vec<engine::Image>> {
+    load_frames_to(d, None)
+}
+
+/// `load_frames`, each frame moved into a memory-mapped temp file in `scratch` (if given) as
+/// soon as it is decoded.
+fn load_frames_to(d: &imageio::discover::Discovery, scratch: Option<&Path>) -> Result<Vec<engine::Image>> {
+    use rayon::prelude::*;
+    if d.frames.len() < 2 {
+        bail!(
+            "need at least 2 frames, found {} (a folder is searched for raws and DNGs; name TIFFs \
+             individually)",
+            d.frames.len()
+        );
+    }
+    // a few frames at a time: each decode holds the raw data and its developed copy until done
+    let mut frames: Vec<engine::Image> = Vec::with_capacity(d.frames.len());
+    for group in d.frames.chunks(3) {
+        let loaded: Vec<engine::Image> = group
+            .par_iter()
+            .map(|f| Ok(imageio::load_image(&f.path, ReadAs::Profile)?.into_scratch(scratch)?))
+            .collect::<Result<_>>()?;
+        frames.extend(loaded);
+    }
+    if let Some(first) = frames.first() {
+        for (f, img) in d.frames.iter().zip(&frames) {
+            if (img.width, img.height) != (first.width, first.height) {
+                bail!(
+                    "{} is {}x{}, the first frame is {}x{}",
+                    f.id,
+                    img.width,
+                    img.height,
+                    first.width,
+                    first.height
+                );
+            }
+        }
+    }
+    Ok(frames)
+}
+
+/// A sky mask image (white = sky), as the Python `load_mask` reads it: the alpha channel if it
+/// varies, else the mean of the colour channels; normalised to its maximum, resized (linear)
+/// to the frame size if needed, and thresholded at 0.5.
+fn load_mask(path: &Path, w: usize, h: usize) -> Result<engine::Mask> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let grey: engine::Plane<f32> = if ext == "png" {
+        imageio::out::read_png_gray(path)?
+    } else {
+        let t = imageio::read_tiff(path, ReadAs::Linear)?;
+        let n = t.image.pixels();
+        engine::Plane::from_vec(
+            t.image.width,
+            t.image.height,
+            (0..n).map(|i| (t.image.data[i] + t.image.data[n + i] + t.image.data[2 * n + i]) / 3.0).collect(),
+        )
+    };
+    let max = grey.data.iter().copied().fold(0f32, f32::max).max(1e-12);
+    let grey = grey.map(|v| v / max);
+    let grey = if (grey.width, grey.height) != (w, h) { engine::resize::linear(&grey, w, h) } else { grey };
+    Ok(grey.map(|v| v > 0.5))
+}
+
 fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(code) => code,
@@ -259,6 +377,25 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+fn prepare(d: &imageio::discover::Discovery) -> Result<Prepared> {
+    use rayon::prelude::*;
+    let t = Instant::now();
+    let mut frames = load_frames(d)?;
+    engine::hotpix::fix_hot_pixels(&mut frames, 8.0);
+    let reference = frames.len() / 2;
+    let sky = engine::mask::auto_sky_mask(&frames[reference]).sky;
+    eprintln!(
+        "loaded, repaired and masked in {:.1}s; reference {}",
+        t.elapsed().as_secs_f32(),
+        d.frames[reference].id
+    );
+    let t = Instant::now();
+    let pyramids: Vec<_> = frames.par_iter().map(engine::ground::Pyramid::new).collect();
+    let ground = engine::ground::ground_homographies(&pyramids, reference, &sky, &mut |l| eprintln!("{l}"));
+    eprintln!("ground registration {:.1}s", t.elapsed().as_secs_f32());
+    Ok(Prepared { frames, reference, sky, ground })
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
@@ -701,142 +838,5 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
-    }
-}
-
-/// Decode every discovered frame in parallel, checking they share one size.
-fn load_frames(d: &imageio::discover::Discovery) -> Result<Vec<engine::Image>> {
-    load_frames_to(d, None)
-}
-
-/// `load_frames`, each frame moved into a memory-mapped temp file in `scratch` (if given) as
-/// soon as it is decoded.
-fn load_frames_to(d: &imageio::discover::Discovery, scratch: Option<&Path>) -> Result<Vec<engine::Image>> {
-    use rayon::prelude::*;
-    if d.frames.len() < 2 {
-        bail!(
-            "need at least 2 frames, found {} (a folder is searched for raws and DNGs; name TIFFs \
-             individually)",
-            d.frames.len()
-        );
-    }
-    // a few frames at a time: each decode holds the raw data and its developed copy until done
-    let mut frames: Vec<engine::Image> = Vec::with_capacity(d.frames.len());
-    for group in d.frames.chunks(3) {
-        let loaded: Vec<engine::Image> = group
-            .par_iter()
-            .map(|f| Ok(imageio::load_image(&f.path, ReadAs::Profile)?.into_scratch(scratch)?))
-            .collect::<Result<_>>()?;
-        frames.extend(loaded);
-    }
-    if let Some(first) = frames.first() {
-        for (f, img) in d.frames.iter().zip(&frames) {
-            if (img.width, img.height) != (first.width, first.height) {
-                bail!(
-                    "{} is {}x{}, the first frame is {}x{}",
-                    f.id,
-                    img.width,
-                    img.height,
-                    first.width,
-                    first.height
-                );
-            }
-        }
-    }
-    Ok(frames)
-}
-
-/// Stages 1-5 of a batch: frames (hot pixels repaired), reference index, sky mask of the
-/// reference, ground fits.
-struct Prepared {
-    frames: Vec<engine::Image>,
-    reference: usize,
-    sky: engine::Mask,
-    ground: Vec<engine::ground::GroundFit>,
-}
-
-fn prepare(d: &imageio::discover::Discovery) -> Result<Prepared> {
-    use rayon::prelude::*;
-    let t = Instant::now();
-    let mut frames = load_frames(d)?;
-    engine::hotpix::fix_hot_pixels(&mut frames, 8.0);
-    let reference = frames.len() / 2;
-    let sky = engine::mask::auto_sky_mask(&frames[reference]).sky;
-    eprintln!(
-        "loaded, repaired and masked in {:.1}s; reference {}",
-        t.elapsed().as_secs_f32(),
-        d.frames[reference].id
-    );
-    let t = Instant::now();
-    let pyramids: Vec<_> = frames.par_iter().map(engine::ground::Pyramid::new).collect();
-    let ground = engine::ground::ground_homographies(&pyramids, reference, &sky, &mut |l| eprintln!("{l}"));
-    eprintln!("ground registration {:.1}s", t.elapsed().as_secs_f32());
-    Ok(Prepared { frames, reference, sky, ground })
-}
-
-/// A homography normalised to h22 = 1, 9 values with 7 significant digits.
-fn fmt_h(h: &engine::linalg::Mat3) -> String {
-    h.iter().flatten().map(|v| format!("{:.7e}", v / h[2][2])).collect::<Vec<_>>().join(" ")
-}
-
-/// A sky mask image (white = sky), as the Python `load_mask` reads it: the alpha channel if it
-/// varies, else the mean of the colour channels; normalised to its maximum, resized (linear)
-/// to the frame size if needed, and thresholded at 0.5.
-fn load_mask(path: &Path, w: usize, h: usize) -> Result<engine::Mask> {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    let grey: engine::Plane<f32> = if ext == "png" {
-        imageio::out::read_png_gray(path)?
-    } else {
-        let t = imageio::read_tiff(path, ReadAs::Linear)?;
-        let n = t.image.pixels();
-        engine::Plane::from_vec(
-            t.image.width,
-            t.image.height,
-            (0..n).map(|i| (t.image.data[i] + t.image.data[n + i] + t.image.data[2 * n + i]) / 3.0).collect(),
-        )
-    };
-    let max = grey.data.iter().copied().fold(0f32, f32::max).max(1e-12);
-    let grey = grey.map(|v| v / max);
-    let grey = if (grey.width, grey.height) != (w, h) { engine::resize::linear(&grey, w, h) } else { grey };
-    Ok(grey.map(|v| v > 0.5))
-}
-
-/// Samples resident memory every 20 ms: the current value and the peaks since the last `take`
-/// and overall, in GB. For the log lines of `stack`.
-struct MemWatch {
-    since: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    overall: std::sync::Arc<std::sync::atomic::AtomicU64>,
-}
-
-impl MemWatch {
-    fn rss() -> u64 {
-        memory_stats::memory_stats().map_or(0, |m| m.physical_mem as u64)
-    }
-
-    fn start() -> Self {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        let since = std::sync::Arc::new(AtomicU64::new(Self::rss()));
-        let overall = std::sync::Arc::new(AtomicU64::new(Self::rss()));
-        let (s, o) = (since.clone(), overall.clone());
-        std::thread::spawn(move || {
-            loop {
-                let r = Self::rss();
-                s.fetch_max(r, Ordering::Relaxed);
-                o.fetch_max(r, Ordering::Relaxed);
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-        });
-        Self { since, overall }
-    }
-
-    /// (current, peak since the last call) in GB.
-    fn take(&self) -> (f64, f64) {
-        let now = Self::rss();
-        let peak = self.since.swap(now, std::sync::atomic::Ordering::Relaxed).max(now);
-        (now as f64 / 1e9, peak as f64 / 1e9)
-    }
-
-    fn overall_peak(&self) -> f64 {
-        self.overall.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e9
     }
 }

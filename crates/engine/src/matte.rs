@@ -12,6 +12,30 @@ use crate::morph::{Kernel, dilate, erode};
 use crate::plane::{Mask, Plane};
 use crate::resize;
 
+/// Tunables of `soft_matte`, with the Python defaults.
+#[derive(Clone, Debug)]
+pub struct MatteParams {
+    pub full_sky: f32,
+    pub edge_px: usize,
+    pub hole_reach: f64,
+    pub hole_max_area: f64,
+    pub reach: f64,
+    pub crown_reach: f64,
+}
+
+impl Default for MatteParams {
+    fn default() -> Self {
+        Self {
+            full_sky: 1.0,
+            edge_px: 6,
+            hole_reach: 0.08,
+            hole_max_area: 0.003,
+            reach: 0.25,
+            crown_reach: 0.08,
+        }
+    }
+}
+
 /// Normalised smoothing of `gs` over mask `ms` (0/1), continued into unmasked areas at growing
 /// scales (3, 9, 27, 81 x `sig`); each coarser scale blends in smoothly (smoothstep of the
 /// support) where the finer one runs out, so the continuation has no visible steps.
@@ -36,6 +60,33 @@ pub fn extend(gs: &Plane<f32>, ms: &Plane<f32>, sig: f64) -> Plane<f32> {
         den = den.zip_map(&den2, f32::max);
     }
     lv
+}
+
+/// Per-channel `local_level` (Python `_fill`).
+pub fn fill(img: &Image, valid: &Mask, s: usize, sig_px: Option<f64>) -> Image {
+    fill_by(img, valid, s, sig_px, |_, v| v)
+}
+
+fn fill_by(
+    img: &Image,
+    valid: &Mask,
+    s: usize,
+    sig_px: Option<f64>,
+    f: impl Fn(usize, f32) -> f32 + Sync,
+) -> Image {
+    use rayon::prelude::*;
+    let (w, h) = (img.width, img.height);
+    let mut out = Image::new(w, h, 3);
+    out.data.par_chunks_mut(w * h).enumerate().for_each(|(c, dst)| {
+        let p = img.plane(c);
+        dst.copy_from_slice(&local_level_by(w, h, |i| f(c, p[i]), valid, s, sig_px).data);
+    });
+    out
+}
+
+/// `fill` of `min(img, cap)` per channel, without a capped copy of the image.
+pub fn fill_capped(img: &Image, cap: [f32; 3], valid: &Mask, s: usize, sig_px: Option<f64>) -> Image {
+    fill_by(img, valid, s, sig_px, |c, v| v.min(cap[c]))
 }
 
 /// Smooth map of `g`'s level, estimated only from pixels in `mask` and extended everywhere,
@@ -66,60 +117,9 @@ pub fn local_level_by(
     resize::linear(&extend(&gs, &ms, sig), w, h)
 }
 
-/// Per-channel `local_level` (Python `_fill`).
-pub fn fill(img: &Image, valid: &Mask, s: usize, sig_px: Option<f64>) -> Image {
-    fill_by(img, valid, s, sig_px, |_, v| v)
-}
-
-/// `fill` of `min(img, cap)` per channel, without a capped copy of the image.
-pub fn fill_capped(img: &Image, cap: [f32; 3], valid: &Mask, s: usize, sig_px: Option<f64>) -> Image {
-    fill_by(img, valid, s, sig_px, |c, v| v.min(cap[c]))
-}
-
-fn fill_by(
-    img: &Image,
-    valid: &Mask,
-    s: usize,
-    sig_px: Option<f64>,
-    f: impl Fn(usize, f32) -> f32 + Sync,
-) -> Image {
-    use rayon::prelude::*;
-    let (w, h) = (img.width, img.height);
-    let mut out = Image::new(w, h, 3);
-    out.data.par_chunks_mut(w * h).enumerate().for_each(|(c, dst)| {
-        let p = img.plane(c);
-        dst.copy_from_slice(&local_level_by(w, h, |i| f(c, p[i]), valid, s, sig_px).data);
-    });
-    out
-}
-
 fn percentile_of(values: impl Iterator<Item = f32>, q: f64) -> f64 {
     let mut v: Vec<f32> = values.collect();
     percentile_inplace(&mut v, q)
-}
-
-/// Tunables of `soft_matte`, with the Python defaults.
-#[derive(Clone, Debug)]
-pub struct MatteParams {
-    pub full_sky: f32,
-    pub edge_px: usize,
-    pub hole_reach: f64,
-    pub hole_max_area: f64,
-    pub reach: f64,
-    pub crown_reach: f64,
-}
-
-impl Default for MatteParams {
-    fn default() -> Self {
-        Self {
-            full_sky: 1.0,
-            edge_px: 6,
-            hole_reach: 0.08,
-            hole_max_area: 0.003,
-            reach: 0.25,
-            crown_reach: 0.08,
-        }
-    }
 }
 
 /// Per-pixel sky fraction (0..1) for compositing, from a luminance key on the ground-aligned

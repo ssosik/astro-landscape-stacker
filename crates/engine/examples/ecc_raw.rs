@@ -1,13 +1,9 @@
 //! Debug helper: run ECC on raw little-endian f32 images (and an optional u8 mask) written by
 //! a script, to compare against `cv2.findTransformECC` on identical inputs.
 //!   ecc_raw W H template.f32 input.f32 affine|homography [mask.u8]
+
 use engine::ecc::{Criteria, Motion, find_transform_ecc};
 use engine::{Mask, Plane};
-
-fn read_f32(p: &str, w: usize, h: usize) -> Plane<f32> {
-    let b = std::fs::read(p).unwrap();
-    Plane::from_vec(w, h, b.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect())
-}
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
@@ -34,4 +30,9 @@ fn main() {
         }
         Err(e) => println!("error: {e}"),
     }
+}
+
+fn read_f32(p: &str, w: usize, h: usize) -> Plane<f32> {
+    let b = std::fs::read(p).unwrap();
+    Plane::from_vec(w, h, b.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect())
 }

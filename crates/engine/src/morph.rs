@@ -15,13 +15,6 @@ pub struct Kernel {
 }
 
 impl Kernel {
-    /// `np.ones((h, w))` / `MORPH_RECT`.
-    pub fn rect(w: usize, h: usize) -> Self {
-        let (ax, ay) = ((w / 2) as isize, (h / 2) as isize);
-        let rows = (0..h as isize).map(|i| (i - ay, -ax, w as isize - 1 - ax)).collect();
-        Self { rows }
-    }
-
     /// `cv2.getStructuringElement(MORPH_ELLIPSE, (w, h))`.
     pub fn ellipse(w: usize, h: usize) -> Self {
         let r = (h / 2) as isize;
@@ -43,19 +36,13 @@ impl Kernel {
         }
         Self { rows }
     }
-}
 
-/// Per-row prefix sums of set pixels: `p[y * (w + 1) + x]` = set pixels in row y before x.
-fn prefix(m: &Mask) -> Vec<u32> {
-    let w = m.width;
-    let mut p = vec![0u32; (w + 1) * m.height];
-    p.par_chunks_mut(w + 1).enumerate().for_each(|(y, pr)| {
-        let row = m.row(y);
-        for x in 0..w {
-            pr[x + 1] = pr[x] + row[x] as u32;
-        }
-    });
-    p
+    /// `np.ones((h, w))` / `MORPH_RECT`.
+    pub fn rect(w: usize, h: usize) -> Self {
+        let (ax, ay) = ((w / 2) as isize, (h / 2) as isize);
+        let rows = (0..h as isize).map(|i| (i - ay, -ax, w as isize - 1 - ax)).collect();
+        Self { rows }
+    }
 }
 
 impl Kernel {
@@ -66,6 +53,81 @@ impl Kernel {
         (contiguous && self.rows.iter().all(|r| r.1 == x0 && r.2 == x1))
             .then(|| (self.rows[0].0, self.rows.last().unwrap().0, x0, x1))
     }
+}
+
+pub fn dilate(m: &Mask, k: &Kernel) -> Mask {
+    morph(m, k, true)
+}
+
+pub fn erode(m: &Mask, k: &Kernel) -> Mask {
+    morph(m, k, false)
+}
+
+/// Grey-level dilation of a float plane with a `kw x kh` rectangle (`cv2.dilate(src,
+/// np.ones((kh, kw)))`): the maximum over the window, ignoring pixels outside the image.
+pub fn max_filter(src: &crate::plane::Plane<f32>, kw: usize, kh: usize) -> crate::plane::Plane<f32> {
+    let (w, h) = (src.width, src.height);
+    let (ax, ay) = ((kw / 2) as isize, (kh / 2) as isize);
+    let mut tmp = vec![0f32; w * h];
+    tmp.par_chunks_mut(w).enumerate().for_each(|(y, out)| {
+        let row = src.row(y);
+        for (x, o) in out.iter_mut().enumerate() {
+            let lo = (x as isize - ax).max(0) as usize;
+            let hi = ((x as isize - ax + kw as isize - 1).min(w as isize - 1)) as usize;
+            *o = row[lo..=hi].iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        }
+    });
+    let mut data = vec![0f32; w * h];
+    data.par_chunks_mut(w).enumerate().for_each(|(y, out)| {
+        let lo = (y as isize - ay).max(0) as usize;
+        let hi = ((y as isize - ay + kh as isize - 1).min(h as isize - 1)) as usize;
+        out.copy_from_slice(&tmp[lo * w..(lo + 1) * w]);
+        for sy in lo + 1..=hi {
+            for (o, v) in out.iter_mut().zip(&tmp[sy * w..(sy + 1) * w]) {
+                *o = o.max(*v);
+            }
+        }
+    });
+    crate::plane::Plane::from_vec(w, h, data)
+}
+
+fn morph(m: &Mask, k: &Kernel, dilate: bool) -> Mask {
+    if let Some(r) = k.as_rect() {
+        return morph_rect(m, r, dilate);
+    }
+    let (w, h) = (m.width as isize, m.height as isize);
+    let p = prefix(m);
+    let mut out = vec![false; m.len()];
+    out.par_chunks_mut(w as usize).enumerate().for_each(|(y, orow)| {
+        let y = y as isize;
+        for (x, o) in orow.iter_mut().enumerate() {
+            let x = x as isize;
+            let mut res = !dilate; // erode: true until a clear pixel is seen
+            for &(dy, x0, x1) in &k.rows {
+                let sy = y + dy;
+                if sy < 0 || sy >= h {
+                    continue;
+                }
+                let lo = (x + x0).max(0);
+                let hi = (x + x1).min(w - 1);
+                if lo > hi {
+                    continue;
+                }
+                let base = sy as usize * (w as usize + 1);
+                let cnt = p[base + hi as usize + 1] - p[base + lo as usize];
+                if dilate && cnt > 0 {
+                    res = true;
+                    break;
+                }
+                if !dilate && cnt as isize != hi - lo + 1 {
+                    res = false;
+                    break;
+                }
+            }
+            *o = res;
+        }
+    });
+    Mask::from_vec(m.width, m.height, out)
 }
 
 /// Rectangular erode/dilate, separably: rows with row prefix sums, then columns with column
@@ -112,104 +174,32 @@ fn morph_rect(m: &Mask, (dy0, dy1, dx0, dx1): (isize, isize, isize, isize), dila
     Mask::from_vec(w, h, out)
 }
 
-fn morph(m: &Mask, k: &Kernel, dilate: bool) -> Mask {
-    if let Some(r) = k.as_rect() {
-        return morph_rect(m, r, dilate);
-    }
-    let (w, h) = (m.width as isize, m.height as isize);
-    let p = prefix(m);
-    let mut out = vec![false; m.len()];
-    out.par_chunks_mut(w as usize).enumerate().for_each(|(y, orow)| {
-        let y = y as isize;
-        for (x, o) in orow.iter_mut().enumerate() {
-            let x = x as isize;
-            let mut res = !dilate; // erode: true until a clear pixel is seen
-            for &(dy, x0, x1) in &k.rows {
-                let sy = y + dy;
-                if sy < 0 || sy >= h {
-                    continue;
-                }
-                let lo = (x + x0).max(0);
-                let hi = (x + x1).min(w - 1);
-                if lo > hi {
-                    continue;
-                }
-                let base = sy as usize * (w as usize + 1);
-                let cnt = p[base + hi as usize + 1] - p[base + lo as usize];
-                if dilate && cnt > 0 {
-                    res = true;
-                    break;
-                }
-                if !dilate && cnt as isize != hi - lo + 1 {
-                    res = false;
-                    break;
-                }
-            }
-            *o = res;
-        }
-    });
-    Mask::from_vec(m.width, m.height, out)
-}
-
-pub fn dilate(m: &Mask, k: &Kernel) -> Mask {
-    morph(m, k, true)
-}
-
-pub fn erode(m: &Mask, k: &Kernel) -> Mask {
-    morph(m, k, false)
-}
-
 /// `MORPH_OPEN`: erode then dilate with the same element.
 pub fn open(m: &Mask, k: &Kernel) -> Mask {
     dilate(&erode(m, k), k)
 }
 
-/// Grey-level dilation of a float plane with a `kw x kh` rectangle (`cv2.dilate(src,
-/// np.ones((kh, kw)))`): the maximum over the window, ignoring pixels outside the image.
-pub fn max_filter(src: &crate::plane::Plane<f32>, kw: usize, kh: usize) -> crate::plane::Plane<f32> {
-    let (w, h) = (src.width, src.height);
-    let (ax, ay) = ((kw / 2) as isize, (kh / 2) as isize);
-    let mut tmp = vec![0f32; w * h];
-    tmp.par_chunks_mut(w).enumerate().for_each(|(y, out)| {
-        let row = src.row(y);
-        for (x, o) in out.iter_mut().enumerate() {
-            let lo = (x as isize - ax).max(0) as usize;
-            let hi = ((x as isize - ax + kw as isize - 1).min(w as isize - 1)) as usize;
-            *o = row[lo..=hi].iter().copied().fold(f32::NEG_INFINITY, f32::max);
+/// Per-row prefix sums of set pixels: `p[y * (w + 1) + x]` = set pixels in row y before x.
+fn prefix(m: &Mask) -> Vec<u32> {
+    let w = m.width;
+    let mut p = vec![0u32; (w + 1) * m.height];
+    p.par_chunks_mut(w + 1).enumerate().for_each(|(y, pr)| {
+        let row = m.row(y);
+        for x in 0..w {
+            pr[x + 1] = pr[x] + row[x] as u32;
         }
     });
-    let mut data = vec![0f32; w * h];
-    data.par_chunks_mut(w).enumerate().for_each(|(y, out)| {
-        let lo = (y as isize - ay).max(0) as usize;
-        let hi = ((y as isize - ay + kh as isize - 1).min(h as isize - 1)) as usize;
-        out.copy_from_slice(&tmp[lo * w..(lo + 1) * w]);
-        for sy in lo + 1..=hi {
-            for (o, v) in out.iter_mut().zip(&tmp[sy * w..(sy + 1) * w]) {
-                *o = o.max(*v);
-            }
-        }
-    });
-    crate::plane::Plane::from_vec(w, h, data)
+    p
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn from_str(rows: &[&str]) -> Mask {
-        let w = rows[0].len();
-        Mask::from_vec(w, rows.len(), rows.iter().flat_map(|r| r.chars().map(|c| c == '#')).collect())
-    }
-
-    fn to_str(m: &Mask) -> Vec<String> {
-        (0..m.height).map(|y| m.row(y).iter().map(|&b| if b { '#' } else { '.' }).collect()).collect()
-    }
-
     #[test]
-    fn ellipse_matches_opencv_5x5() {
-        // cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-        let k = Kernel::ellipse(5, 5);
-        assert_eq!(k.rows, vec![(-2, 0, 0), (-1, -2, 2), (0, -2, 2), (1, -2, 2), (2, 0, 0)]);
+    fn border_does_not_erode() {
+        let m = from_str(&["###", "###"]);
+        assert_eq!(erode(&m, &Kernel::rect(3, 3)), m);
     }
 
     #[test]
@@ -221,15 +211,34 @@ mod tests {
     }
 
     #[test]
-    fn open_removes_specks_keeps_blocks() {
-        let m = from_str(&["#.....", "...###", "...###", "...###"]);
-        assert_eq!(to_str(&open(&m, &Kernel::rect(3, 3))), vec!["......", "...###", "...###", "...###"]);
+    fn ellipse_matches_opencv_5x5() {
+        // cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+        let k = Kernel::ellipse(5, 5);
+        assert_eq!(k.rows, vec![(-2, 0, 0), (-1, -2, 2), (0, -2, 2), (1, -2, 2), (2, 0, 0)]);
     }
 
     #[test]
-    fn border_does_not_erode() {
-        let m = from_str(&["###", "###"]);
-        assert_eq!(erode(&m, &Kernel::rect(3, 3)), m);
+    fn even_kernel_uses_opencv_anchor() {
+        // 2x2 element with anchor (1, 1): offsets {-1, 0} in x and y
+        let m = from_str(&["....", ".#..", "....", "...."]);
+        assert_eq!(to_str(&dilate(&m, &Kernel::rect(2, 2))), vec!["....", ".##.", ".##.", "...."]);
+    }
+
+    fn from_str(rows: &[&str]) -> Mask {
+        let w = rows[0].len();
+        Mask::from_vec(w, rows.len(), rows.iter().flat_map(|r| r.chars().map(|c| c == '#')).collect())
+    }
+
+    #[test]
+    fn max_filter_window() {
+        let src = crate::plane::Plane::from_vec(5, 1, vec![1.0, 5.0, 2.0, 0.0, 3.0]);
+        assert_eq!(max_filter(&src, 3, 1).data, vec![5.0, 5.0, 5.0, 3.0, 3.0]);
+    }
+
+    #[test]
+    fn open_removes_specks_keeps_blocks() {
+        let m = from_str(&["#.....", "...###", "...###", "...###"]);
+        assert_eq!(to_str(&open(&m, &Kernel::rect(3, 3))), vec!["......", "...###", "...###", "...###"]);
     }
 
     #[test]
@@ -260,16 +269,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn max_filter_window() {
-        let src = crate::plane::Plane::from_vec(5, 1, vec![1.0, 5.0, 2.0, 0.0, 3.0]);
-        assert_eq!(max_filter(&src, 3, 1).data, vec![5.0, 5.0, 5.0, 3.0, 3.0]);
-    }
-
-    #[test]
-    fn even_kernel_uses_opencv_anchor() {
-        // 2x2 element with anchor (1, 1): offsets {-1, 0} in x and y
-        let m = from_str(&["....", ".#..", "....", "...."]);
-        assert_eq!(to_str(&dilate(&m, &Kernel::rect(2, 2))), vec!["....", ".##.", ".##.", "...."]);
+    fn to_str(m: &Mask) -> Vec<String> {
+        (0..m.height).map(|y| m.row(y).iter().map(|&b| if b { '#' } else { '.' }).collect()).collect()
     }
 }

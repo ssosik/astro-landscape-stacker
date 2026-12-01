@@ -13,46 +13,14 @@ use std::time::SystemTime;
 use anyhow::{Context, Result, bail};
 use regex::RegexBuilder;
 
-pub const RAW_EXTS: &[&str] = &["arw", "cr2", "cr3", "nef", "raf", "orf", "rw2", "dng", "pef", "srw"];
-pub const TIFF_EXTS: &[&str] = &["tif", "tiff"];
-pub const EXPORT_EXTS: &[&str] = &["tif", "tiff", "dng"];
-pub const EXPORT_DIRS: &[&str] = &["exports", "export", "dxo", "DxO"];
 /// Regex after the raw stem that marks an export: DxO names exports `<stem>_DxO.dng` or
 /// `<stem>_DxO-2.dng`; a bare `<stem>.tif` also counts.
 pub const DEFAULT_EXPORT_SUFFIX: &str = r"(_DxO(-\d+)?)?";
+pub const EXPORT_DIRS: &[&str] = &["exports", "export", "dxo", "DxO"];
+pub const EXPORT_EXTS: &[&str] = &["tif", "tiff", "dng"];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Source {
-    /// Exports when every frame has one, raws when none do.
-    #[default]
-    Auto,
-    /// Ignore exports.
-    Raw,
-    /// Only frames that have an export.
-    Export,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Raw,
-    Export,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Frame {
-    /// The raw's file stem (or the TIFF's, when TIFFs are named directly).
-    pub id: String,
-    pub path: PathBuf,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Discovery {
-    /// Sorted by id.
-    pub frames: Vec<Frame>,
-    pub kind: Kind,
-    /// Things worth logging (frames left out, several exports for one frame).
-    pub notes: Vec<String>,
-}
+pub const RAW_EXTS: &[&str] = &["arw", "cr2", "cr3", "nef", "raf", "orf", "rw2", "dng", "pef", "srw"];
+pub const TIFF_EXTS: &[&str] = &["tif", "tiff"];
 
 #[derive(Clone, Debug)]
 pub struct DiscoverOptions {
@@ -67,22 +35,37 @@ impl Default for DiscoverOptions {
     }
 }
 
-fn ext_in(p: &Path, exts: &[&str]) -> bool {
-    p.extension().and_then(|e| e.to_str()).is_some_and(|e| exts.iter().any(|x| x.eq_ignore_ascii_case(e)))
+#[derive(Clone, Debug, PartialEq)]
+pub struct Discovery {
+    /// Sorted by id.
+    pub frames: Vec<Frame>,
+    pub kind: Kind,
+    /// Things worth logging (frames left out, several exports for one frame).
+    pub notes: Vec<String>,
 }
 
-fn stem(p: &Path) -> String {
-    p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frame {
+    /// The raw's file stem (or the TIFF's, when TIFFs are named directly).
+    pub id: String,
+    pub path: PathBuf,
 }
 
-fn sorted_files(dir: &Path) -> Result<Vec<PathBuf>> {
-    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
-        .with_context(|| format!("listing {}", dir.display()))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.is_file())
-        .collect();
-    v.sort();
-    Ok(v)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Raw,
+    Export,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Source {
+    /// Exports when every frame has one, raws when none do.
+    #[default]
+    Auto,
+    /// Ignore exports.
+    Raw,
+    /// Only frames that have an export.
+    Export,
 }
 
 pub fn discover(inputs: &[PathBuf], opts: &DiscoverOptions) -> Result<Discovery> {
@@ -211,12 +194,16 @@ pub fn discover(inputs: &[PathBuf], opts: &DiscoverOptions) -> Result<Discovery>
     Ok(Discovery { frames, kind: Kind::Raw, notes })
 }
 
-fn mtime(p: &Path) -> SystemTime {
-    std::fs::metadata(p).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH)
+fn ext_in(p: &Path, exts: &[&str]) -> bool {
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| exts.iter().any(|x| x.eq_ignore_ascii_case(e)))
 }
 
 fn join(v: &[&String]) -> String {
     v.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
+}
+
+fn mtime(p: &Path) -> SystemTime {
+    std::fs::metadata(p).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
 /// Short id for compact logs: the last 3 digits of the frame number (`A7400472_corrected` →
@@ -228,29 +215,46 @@ pub fn short_id(id: &str) -> String {
     s.chars().skip(n.saturating_sub(3)).collect()
 }
 
+fn sorted_files(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+        .with_context(|| format!("listing {}", dir.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_file())
+        .collect();
+    v.sort();
+    Ok(v)
+}
+
+fn stem(p: &Path) -> String {
+    p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
 
-    fn touch(p: &Path) {
-        fs::create_dir_all(p.parent().unwrap()).unwrap();
-        fs::write(p, b"x").unwrap();
-    }
-
-    fn ids(d: &Discovery) -> Vec<&str> {
-        d.frames.iter().map(|f| f.id.as_str()).collect()
+    #[test]
+    fn dng_next_to_raws_is_a_frame_of_its_own() {
+        // .dng is also a raw extension, so an export saved beside the raws is scanned as a raw
+        // too (as in the Python version); exports belong in exports/
+        let t = tempfile::tempdir().unwrap();
+        for n in ["A1.ARW", "A2.ARW", "A1_DxO.dng"] {
+            touch(&t.path().join(n));
+        }
+        let raw = DiscoverOptions { source: Source::Raw, ..Default::default() };
+        assert_eq!(ids(&discover(&[t.path().into()], &raw).unwrap()), ["A1", "A1_DxO", "A2"]);
     }
 
     #[test]
-    fn raws_only() {
+    fn explicit_tiffs() {
         let t = tempfile::tempdir().unwrap();
-        for n in ["A2.ARW", "A1.ARW", "notes.txt", "A1.ARW.dop"] {
-            touch(&t.path().join(n));
-        }
-        let d = discover(&[t.path().into()], &DiscoverOptions::default()).unwrap();
-        assert_eq!(d.kind, Kind::Raw);
-        assert_eq!(ids(&d), ["A1", "A2"]);
+        let (a, b) = (t.path().join("b.tif"), t.path().join("a.tiff"));
+        touch(&a);
+        touch(&b);
+        let d = discover(&[a, b], &DiscoverOptions::default()).unwrap();
+        assert_eq!(d.kind, Kind::Export);
+        assert_eq!(ids(&d), ["a", "b"]);
     }
 
     #[test]
@@ -268,6 +272,22 @@ mod tests {
         assert_eq!(ids(&d), ["A1", "A2"]);
         assert!(d.frames[0].path.ends_with("exports/A1_DxO-2.dng"));
         assert!(d.notes.iter().any(|n| n.contains("2 exports")));
+    }
+
+    #[test]
+    fn folder_of_dngs_is_raw_source() {
+        // like testdata/*/dxo-dng: the DNGs are the frames; none is an export of another
+        let t = tempfile::tempdir().unwrap();
+        for n in ["A1_corrected.dng", "A2_corrected.dng"] {
+            touch(&t.path().join(n));
+        }
+        let d = discover(&[t.path().into()], &DiscoverOptions::default()).unwrap();
+        assert_eq!(d.kind, Kind::Raw);
+        assert_eq!(ids(&d), ["A1_corrected", "A2_corrected"]);
+    }
+
+    fn ids(d: &Discovery) -> Vec<&str> {
+        d.frames.iter().map(|f| f.id.as_str()).collect()
     }
 
     #[test]
@@ -289,38 +309,14 @@ mod tests {
     }
 
     #[test]
-    fn dng_next_to_raws_is_a_frame_of_its_own() {
-        // .dng is also a raw extension, so an export saved beside the raws is scanned as a raw
-        // too (as in the Python version); exports belong in exports/
+    fn raws_only() {
         let t = tempfile::tempdir().unwrap();
-        for n in ["A1.ARW", "A2.ARW", "A1_DxO.dng"] {
-            touch(&t.path().join(n));
-        }
-        let raw = DiscoverOptions { source: Source::Raw, ..Default::default() };
-        assert_eq!(ids(&discover(&[t.path().into()], &raw).unwrap()), ["A1", "A1_DxO", "A2"]);
-    }
-
-    #[test]
-    fn folder_of_dngs_is_raw_source() {
-        // like testdata/*/dxo-dng: the DNGs are the frames; none is an export of another
-        let t = tempfile::tempdir().unwrap();
-        for n in ["A1_corrected.dng", "A2_corrected.dng"] {
+        for n in ["A2.ARW", "A1.ARW", "notes.txt", "A1.ARW.dop"] {
             touch(&t.path().join(n));
         }
         let d = discover(&[t.path().into()], &DiscoverOptions::default()).unwrap();
         assert_eq!(d.kind, Kind::Raw);
-        assert_eq!(ids(&d), ["A1_corrected", "A2_corrected"]);
-    }
-
-    #[test]
-    fn explicit_tiffs() {
-        let t = tempfile::tempdir().unwrap();
-        let (a, b) = (t.path().join("b.tif"), t.path().join("a.tiff"));
-        touch(&a);
-        touch(&b);
-        let d = discover(&[a, b], &DiscoverOptions::default()).unwrap();
-        assert_eq!(d.kind, Kind::Export);
-        assert_eq!(ids(&d), ["a", "b"]);
+        assert_eq!(ids(&d), ["A1", "A2"]);
     }
 
     #[test]
@@ -328,5 +324,10 @@ mod tests {
         assert_eq!(short_id("A7400472_corrected"), "472");
         assert_eq!(short_id("IMG_12"), "12");
         assert_eq!(short_id("abcdef"), "def");
+    }
+
+    fn touch(p: &Path) {
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, b"x").unwrap();
     }
 }

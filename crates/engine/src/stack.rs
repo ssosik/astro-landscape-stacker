@@ -19,17 +19,6 @@ use crate::plane::{Mask, Plane};
 use crate::stars::SkyWarp;
 use crate::warp::{bilinear, remap_lanczos4, warp_linear, warp_perspective_lanczos4};
 
-/// Backing store of the stacks' `f16` samples (in memory or memory-mapped).
-pub type HalfStore = crate::store::Store<f16>;
-
-/// A planar RGB image stored as `f16`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct HalfImage {
-    pub width: usize,
-    pub height: usize,
-    pub data: HalfStore,
-}
-
 /// A mask packed 64 pixels to a word (the stack weights: 1 bit instead of 1 byte per pixel).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BitMask {
@@ -39,6 +28,19 @@ pub struct BitMask {
 }
 
 impl BitMask {
+    #[inline]
+    pub fn at(&self, i: usize) -> bool {
+        (self.words[i / 64] >> (i % 64)) & 1 == 1
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.words.len() * 8
+    }
+
+    pub fn count(&self) -> usize {
+        self.words.iter().map(|w| w.count_ones() as usize).sum()
+    }
+
     pub fn filled(width: usize, height: usize, v: bool) -> Self {
         let n = width * height;
         let mut words = vec![if v { u64::MAX } else { 0 }; n.div_ceil(64)];
@@ -48,33 +50,16 @@ impl BitMask {
         Self { width, height, words }
     }
 
-    #[inline]
-    pub fn at(&self, i: usize) -> bool {
-        (self.words[i / 64] >> (i % 64)) & 1 == 1
-    }
-
     pub fn get(&self, x: usize, y: usize) -> bool {
         self.at(y * self.width + x)
-    }
-
-    pub fn len(&self) -> usize {
-        self.width * self.height
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    pub fn count(&self) -> usize {
-        self.words.iter().map(|w| w.count_ones() as usize).sum()
-    }
-
-    pub fn bytes(&self) -> usize {
-        self.words.len() * 8
-    }
-
-    pub fn to_mask(&self) -> Mask {
-        Mask::from_vec(self.width, self.height, (0..self.len()).map(|i| self.at(i)).collect())
+    pub fn len(&self) -> usize {
+        self.width * self.height
     }
 
     pub fn to_f32(&self) -> Plane<f32> {
@@ -83,6 +68,10 @@ impl BitMask {
             self.height,
             (0..self.len()).map(|i| if self.at(i) { 1.0 } else { 0.0 }).collect(),
         )
+    }
+
+    pub fn to_mask(&self) -> Mask {
+        Mask::from_vec(self.width, self.height, (0..self.len()).map(|i| self.at(i)).collect())
     }
 }
 
@@ -98,15 +87,15 @@ impl From<&Mask> for BitMask {
     }
 }
 
-impl HalfImage {
-    pub fn from_planes(width: usize, height: usize, planes: [Plane<f32>; 3]) -> Self {
-        let mut data = Vec::with_capacity(width * height * 3);
-        for p in &planes {
-            data.extend(p.data.iter().map(|&v| f16::from_f32(v)));
-        }
-        Self { width, height, data: data.into() }
-    }
+/// A planar RGB image stored as `f16`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HalfImage {
+    pub width: usize,
+    pub height: usize,
+    pub data: HalfStore,
+}
 
+impl HalfImage {
     pub fn from_image(img: &Image) -> Self {
         Self {
             width: img.width,
@@ -115,9 +104,12 @@ impl HalfImage {
         }
     }
 
-    /// Zeroed, mapped from a temp file in `scratch` if given.
-    pub fn zeroed(width: usize, height: usize, scratch: Option<&std::path::Path>) -> std::io::Result<Self> {
-        Ok(Self { width, height, data: HalfStore::zeroed(width * height * 3, scratch)? })
+    pub fn from_planes(width: usize, height: usize, planes: [Plane<f32>; 3]) -> Self {
+        let mut data = Vec::with_capacity(width * height * 3);
+        for p in &planes {
+            data.extend(p.data.iter().map(|&v| f16::from_f32(v)));
+        }
+        Self { width, height, data: data.into() }
     }
 
     pub fn plane(&self, c: usize) -> &[f16] {
@@ -133,7 +125,15 @@ impl HalfImage {
     pub fn to_image(&self) -> Image {
         Image::from_planar(self.width, self.height, 3, self.data.iter().map(|v| v.to_f32()).collect())
     }
+
+    /// Zeroed, mapped from a temp file in `scratch` if given.
+    pub fn zeroed(width: usize, height: usize, scratch: Option<&std::path::Path>) -> std::io::Result<Self> {
+        Ok(Self { width, height, data: HalfStore::zeroed(width * height * 3, scratch)? })
+    }
 }
+
+/// Backing store of the stacks' `f16` samples (in memory or memory-mapped).
+pub type HalfStore = crate::store::Store<f16>;
 
 /// One frame's contribution to a stack.
 pub struct Layer {
@@ -141,10 +141,69 @@ pub struct Layer {
     pub weight: BitMask,
 }
 
+/// Sky and ground stacks of a batch, one layer per frame.
+pub struct Stacks {
+    pub sky: Vec<Layer>,
+    pub ground: Vec<Layer>,
+}
+
+impl Stacks {
+    /// Approximate memory held, in bytes.
+    pub fn bytes(&self) -> usize {
+        self.sky.iter().chain(&self.ground).map(|l| l.image.data.len() * 2 + l.weight.bytes()).sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sky.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.sky.len()
+    }
+}
+
 /// A frame warped into both stacks.
 pub struct Warped {
     pub sky: Layer,
     pub ground: Layer,
+}
+
+/// Warp all frames (consumed one at a time, so each frame's f32 copy is freed as soon as its
+/// f16 layers exist). `sky_fits[i]` is None for the reference.
+pub fn build_stacks(
+    frames: Vec<Image>,
+    sky_masks: &[Mask],
+    sky_fits: &[Option<SkyWarp>],
+    ground: &[Mat3],
+    edge: usize,
+    scratch: Option<&std::path::Path>,
+) -> std::io::Result<Stacks> {
+    let mut sky = Vec::with_capacity(frames.len());
+    let mut grd = Vec::with_capacity(frames.len());
+    for (i, f) in frames.into_iter().enumerate() {
+        let wf = warp_frame(&f, &sky_masks[i], sky_fits[i].as_ref(), &ground[i], edge, scratch)?;
+        drop(f);
+        sky.push(wf.sky);
+        grd.push(wf.ground);
+    }
+    Ok(Stacks { sky, ground: grd })
+}
+
+/// Each frame's own sky: the reference sky mask moved by the frame's ground homography
+/// (nearest, replicated border), the reference's mask as is.
+pub fn frame_sky_masks(sky_ref: &Mask, ground: &[Mat3], reference: usize) -> Vec<Mask> {
+    let (w, h) = (sky_ref.width, sky_ref.height);
+    ground
+        .iter()
+        .enumerate()
+        .map(|(i, g)| {
+            if i == reference {
+                sky_ref.clone()
+            } else {
+                crate::warp::warp_mask_forward_replicate(sky_ref, g, w, h)
+            }
+        })
+        .collect()
 }
 
 /// Warp one frame. `sky_mask` is the frame's own sky (the reference mask moved by its ground
@@ -209,69 +268,19 @@ pub fn warp_frame(
     })
 }
 
-/// Each frame's own sky: the reference sky mask moved by the frame's ground homography
-/// (nearest, replicated border), the reference's mask as is.
-pub fn frame_sky_masks(sky_ref: &Mask, ground: &[Mat3], reference: usize) -> Vec<Mask> {
-    let (w, h) = (sky_ref.width, sky_ref.height);
-    ground
-        .iter()
-        .enumerate()
-        .map(|(i, g)| {
-            if i == reference {
-                sky_ref.clone()
-            } else {
-                crate::warp::warp_mask_forward_replicate(sky_ref, g, w, h)
-            }
-        })
-        .collect()
-}
-
-/// Sky and ground stacks of a batch, one layer per frame.
-pub struct Stacks {
-    pub sky: Vec<Layer>,
-    pub ground: Vec<Layer>,
-}
-
-impl Stacks {
-    pub fn len(&self) -> usize {
-        self.sky.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.sky.is_empty()
-    }
-
-    /// Approximate memory held, in bytes.
-    pub fn bytes(&self) -> usize {
-        self.sky.iter().chain(&self.ground).map(|l| l.image.data.len() * 2 + l.weight.bytes()).sum()
-    }
-}
-
-/// Warp all frames (consumed one at a time, so each frame's f32 copy is freed as soon as its
-/// f16 layers exist). `sky_fits[i]` is None for the reference.
-pub fn build_stacks(
-    frames: Vec<Image>,
-    sky_masks: &[Mask],
-    sky_fits: &[Option<SkyWarp>],
-    ground: &[Mat3],
-    edge: usize,
-    scratch: Option<&std::path::Path>,
-) -> std::io::Result<Stacks> {
-    let mut sky = Vec::with_capacity(frames.len());
-    let mut grd = Vec::with_capacity(frames.len());
-    for (i, f) in frames.into_iter().enumerate() {
-        let wf = warp_frame(&f, &sky_masks[i], sky_fits[i].as_ref(), &ground[i], edge, scratch)?;
-        drop(f);
-        sky.push(wf.sky);
-        grd.push(wf.ground);
-    }
-    Ok(Stacks { sky, ground: grd })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::linalg::IDENTITY;
+
+    #[test]
+    fn bitmask_round_trip() {
+        let m = Mask::from_vec(13, 11, (0..143).map(|i| (i * 7919) % 5 < 2).collect());
+        let b = BitMask::from(&m);
+        assert_eq!(b.to_mask(), m);
+        assert_eq!(b.count(), m.count());
+        assert_eq!(BitMask::filled(13, 11, true).count(), 143);
+    }
 
     fn frame(w: usize, h: usize) -> Image {
         let mut img = Image::new(w, h, 3);
@@ -296,15 +305,6 @@ mod tests {
         assert_eq!(mem.sky.image, map.sky.image);
         assert_eq!(mem.ground.image, map.ground.image);
         assert_eq!(mem.sky.weight, map.sky.weight);
-    }
-
-    #[test]
-    fn bitmask_round_trip() {
-        let m = Mask::from_vec(13, 11, (0..143).map(|i| (i * 7919) % 5 < 2).collect());
-        let b = BitMask::from(&m);
-        assert_eq!(b.to_mask(), m);
-        assert_eq!(b.count(), m.count());
-        assert_eq!(BitMask::filled(13, 11, true).count(), 143);
     }
 
     #[test]

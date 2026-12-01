@@ -8,23 +8,6 @@ use rustfft::num_complex::Complex;
 
 use crate::plane::Plane;
 
-/// Smallest size >= n whose only prime factors are 2, 3 and 5 (`cv::getOptimalDFTSize`).
-pub fn optimal_dft_size(n: usize) -> usize {
-    let mut m = n.max(1);
-    loop {
-        let mut k = m;
-        for p in [2, 3, 5] {
-            while k.is_multiple_of(p) {
-                k /= p;
-            }
-        }
-        if k == 1 {
-            return m;
-        }
-        m += 1;
-    }
-}
-
 fn fft2(data: &mut [Complex<f64>], w: usize, h: usize, inverse: bool) {
     let mut planner = FftPlanner::new();
     let (fw, fh) = if inverse {
@@ -44,6 +27,23 @@ fn fft2(data: &mut [Complex<f64>], w: usize, h: usize, inverse: bool) {
         for y in 0..h {
             data[y * w + x] = col[y];
         }
+    }
+}
+
+/// Smallest size >= n whose only prime factors are 2, 3 and 5 (`cv::getOptimalDFTSize`).
+pub fn optimal_dft_size(n: usize) -> usize {
+    let mut m = n.max(1);
+    loop {
+        let mut k = m;
+        for p in [2, 3, 5] {
+            while k.is_multiple_of(p) {
+                k /= p;
+            }
+        }
+        if k == 1 {
+            return m;
+        }
+        m += 1;
     }
 }
 

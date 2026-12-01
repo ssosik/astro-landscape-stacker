@@ -16,15 +16,6 @@ use crate::stack::{build_stacks, frame_sky_masks};
 use crate::stars::sky_alignment;
 use crate::warp::{warp_linear, warp_perspective_lanczos4};
 
-/// Where a single ground frame was shot relative to the batch (by file name, as the Python
-/// compares them): it decides which end frame's drift seeds its alignment.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ShotWhen {
-    Before,
-    During,
-    After,
-}
-
 #[derive(Clone, Debug)]
 pub struct Options {
     /// Reference frame index; default the middle frame.
@@ -84,6 +75,15 @@ pub struct Output {
     pub ground_fits: Vec<GroundFit>,
     /// ECC score of the single ground frame, if one was given.
     pub ground_frame_ecc: Option<f64>,
+}
+
+/// Where a single ground frame was shot relative to the batch (by file name, as the Python
+/// compares them): it decides which end frame's drift seeds its alignment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShotWhen {
+    Before,
+    During,
+    After,
 }
 
 /// Run stages 3-13. `ids` are the frames' ids (for log lines); `ground_frame` is an optional

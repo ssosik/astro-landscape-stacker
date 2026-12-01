@@ -6,68 +6,8 @@ use rayon::prelude::*;
 
 use crate::plane::Plane;
 
-/// OpenCV `getGaussianKernel(n, sigma)` for sigma > 0.
-pub fn gaussian_kernel(sigma: f64) -> Vec<f32> {
-    let n = (((sigma * 4.0 * 2.0 + 1.0).round_ties_even() as i64) | 1) as usize;
-    let scale2 = -0.5 / (sigma * sigma);
-    let c: Vec<f64> = (0..n)
-        .map(|i| {
-            let x = i as f64 - (n - 1) as f64 * 0.5;
-            (scale2 * x * x).exp()
-        })
-        .collect();
-    let s = 1.0 / c.iter().sum::<f64>();
-    c.iter().map(|v| (v * s) as f32).collect()
-}
-
-/// OpenCV `borderInterpolate(p, len, BORDER_REFLECT_101)`.
-#[inline]
-pub fn reflect101(mut p: isize, len: usize) -> usize {
-    let len = len as isize;
-    if len == 1 {
-        return 0;
-    }
-    while p < 0 || p >= len {
-        if p < 0 {
-            p = -p;
-        } else {
-            p = 2 * len - p - 2;
-        }
-    }
-    p as usize
-}
-
-/// Separable Gaussian blur.
-pub fn gaussian(src: &Plane<f32>, sigma: f64) -> Plane<f32> {
-    separable(src, &gaussian_kernel(sigma), &gaussian_kernel(sigma))
-}
-
-/// `cv2.GaussianBlur(src, (5, 5), 0)`: OpenCV's fixed 5-tap kernel `[1, 4, 6, 4, 1] / 16`.
-pub fn gaussian5(src: &Plane<f32>) -> Plane<f32> {
-    const K: [f32; 5] = [0.0625, 0.25, 0.375, 0.25, 0.0625];
-    separable(src, &K, &K)
-}
-
-/// Central-difference derivatives `cv2.filter2D(src, -1, [-0.5, 0, 0.5])` along x and along
-/// y (reflect-101 borders).
-pub fn gradients(src: &Plane<f32>) -> (Plane<f32>, Plane<f32>) {
-    const D: [f32; 3] = [-0.5, 0.0, 0.5];
-    const ONE: [f32; 1] = [1.0];
-    (separable(src, &D, &ONE), separable(src, &ONE, &D))
-}
-
 /// Kernels longer than this are applied with FFTs instead of direct sums.
 const FFT_MIN_TAPS: usize = 129;
-
-/// Separable correlation with odd-length kernels `kx` (along rows) and `ky` (along columns),
-/// anchored at their centres, with reflect-101 borders. Long kernels (the very wide blurs of
-/// the matte and level matching) go through FFTs: the same result up to rounding.
-pub fn separable(src: &Plane<f32>, kx: &[f32], ky: &[f32]) -> Plane<f32> {
-    let (w, h) = (src.width, src.height);
-    let tmp = filter_lines(&src.data, w, h, kx, false);
-    let data = filter_lines(&tmp, w, h, ky, true);
-    Plane::from_vec(w, h, data)
-}
 
 /// Correlate every row (`vertical == false`) or column of a `w x h` buffer with `k`.
 fn filter_lines(src: &[f32], w: usize, h: usize, k: &[f32], vertical: bool) -> Vec<f32> {
@@ -154,49 +94,75 @@ fn filter_lines_fft(src: &[f32], w: usize, h: usize, k: &[f32], vertical: bool) 
     out
 }
 
+/// Separable Gaussian blur.
+pub fn gaussian(src: &Plane<f32>, sigma: f64) -> Plane<f32> {
+    separable(src, &gaussian_kernel(sigma), &gaussian_kernel(sigma))
+}
+
+/// OpenCV `getGaussianKernel(n, sigma)` for sigma > 0.
+pub fn gaussian_kernel(sigma: f64) -> Vec<f32> {
+    let n = (((sigma * 4.0 * 2.0 + 1.0).round_ties_even() as i64) | 1) as usize;
+    let scale2 = -0.5 / (sigma * sigma);
+    let c: Vec<f64> = (0..n)
+        .map(|i| {
+            let x = i as f64 - (n - 1) as f64 * 0.5;
+            (scale2 * x * x).exp()
+        })
+        .collect();
+    let s = 1.0 / c.iter().sum::<f64>();
+    c.iter().map(|v| (v * s) as f32).collect()
+}
+
+/// `cv2.GaussianBlur(src, (5, 5), 0)`: OpenCV's fixed 5-tap kernel `[1, 4, 6, 4, 1] / 16`.
+pub fn gaussian5(src: &Plane<f32>) -> Plane<f32> {
+    const K: [f32; 5] = [0.0625, 0.25, 0.375, 0.25, 0.0625];
+    separable(src, &K, &K)
+}
+
+/// Central-difference derivatives `cv2.filter2D(src, -1, [-0.5, 0, 0.5])` along x and along
+/// y (reflect-101 borders).
+pub fn gradients(src: &Plane<f32>) -> (Plane<f32>, Plane<f32>) {
+    const D: [f32; 3] = [-0.5, 0.0, 0.5];
+    const ONE: [f32; 1] = [1.0];
+    (separable(src, &D, &ONE), separable(src, &ONE, &D))
+}
+
+/// OpenCV `borderInterpolate(p, len, BORDER_REFLECT_101)`.
+#[inline]
+pub fn reflect101(mut p: isize, len: usize) -> usize {
+    let len = len as isize;
+    if len == 1 {
+        return 0;
+    }
+    while p < 0 || p >= len {
+        if p < 0 {
+            p = -p;
+        } else {
+            p = 2 * len - p - 2;
+        }
+    }
+    p as usize
+}
+
+/// Separable correlation with odd-length kernels `kx` (along rows) and `ky` (along columns),
+/// anchored at their centres, with reflect-101 borders. Long kernels (the very wide blurs of
+/// the matte and level matching) go through FFTs: the same result up to rounding.
+pub fn separable(src: &Plane<f32>, kx: &[f32], ky: &[f32]) -> Plane<f32> {
+    let (w, h) = (src.width, src.height);
+    let tmp = filter_lines(&src.data, w, h, kx, false);
+    let data = filter_lines(&tmp, w, h, ky, true);
+    Plane::from_vec(w, h, data)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn kernel_size_and_sum() {
-        let k = gaussian_kernel(3.0);
-        assert_eq!(k.len(), 25);
-        assert!((k.iter().sum::<f32>() - 1.0).abs() < 1e-6);
-        assert_eq!(gaussian_kernel(1.2).len(), 11); // round(10.6) = 11
-    }
-
-    #[test]
-    fn reflect101_repeats() {
-        let v: Vec<usize> = (-5..9).map(|p| reflect101(p, 4)).collect();
-        assert_eq!(v, vec![1, 2, 3, 2, 1, 0, 1, 2, 3, 2, 1, 0, 1, 2]);
-    }
 
     #[test]
     fn constant_stays_constant_even_with_huge_kernel() {
         let src = Plane::filled(13, 7, 2.5f32);
         let b = gaussian(&src, 40.0);
         assert!(b.data.iter().all(|v| (v - 2.5).abs() < 1e-4));
-    }
-
-    #[test]
-    fn gradient_of_ramp_and_reflected_edges() {
-        // value = 10 x + y
-        let src = Plane::from_vec(4, 3, (0..12).map(|i| (10 * (i % 4) + i / 4) as f32).collect());
-        let (gx, gy) = gradients(&src);
-        // interior: exact slopes; edges: reflect-101 makes the central difference 0
-        assert_eq!(gx.row(1), &[0.0, 10.0, 10.0, 0.0]);
-        assert_eq!(gy.data[4..8], [1.0, 1.0, 1.0, 1.0]);
-        assert_eq!(gy.row(0), &[0.0; 4]);
-    }
-
-    #[test]
-    fn gaussian5_impulse() {
-        let mut src = Plane::filled(9, 1, 0f32);
-        src.set(4, 0, 1.0);
-        // matches cv2.GaussianBlur(row, (5, 5), 0) on a single-row image
-        let b = gaussian5(&src);
-        assert_eq!(b.data, vec![0.0, 0.0, 0.0625, 0.25, 0.375, 0.25, 0.0625, 0.0, 0.0]);
     }
 
     #[test]
@@ -222,6 +188,26 @@ mod tests {
     }
 
     #[test]
+    fn gaussian5_impulse() {
+        let mut src = Plane::filled(9, 1, 0f32);
+        src.set(4, 0, 1.0);
+        // matches cv2.GaussianBlur(row, (5, 5), 0) on a single-row image
+        let b = gaussian5(&src);
+        assert_eq!(b.data, vec![0.0, 0.0, 0.0625, 0.25, 0.375, 0.25, 0.0625, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn gradient_of_ramp_and_reflected_edges() {
+        // value = 10 x + y
+        let src = Plane::from_vec(4, 3, (0..12).map(|i| (10 * (i % 4) + i / 4) as f32).collect());
+        let (gx, gy) = gradients(&src);
+        // interior: exact slopes; edges: reflect-101 makes the central difference 0
+        assert_eq!(gx.row(1), &[0.0, 10.0, 10.0, 0.0]);
+        assert_eq!(gy.data[4..8], [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(gy.row(0), &[0.0; 4]);
+    }
+
+    #[test]
     fn impulse_spreads_symmetrically() {
         let mut src = Plane::filled(21, 21, 0f32);
         src.set(10, 10, 1.0);
@@ -229,5 +215,19 @@ mod tests {
         assert!((b.get(8, 10) - b.get(12, 10)).abs() < 1e-7);
         assert!((b.get(10, 8) - b.get(10, 12)).abs() < 1e-7);
         assert!((b.data.iter().sum::<f32>() - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn kernel_size_and_sum() {
+        let k = gaussian_kernel(3.0);
+        assert_eq!(k.len(), 25);
+        assert!((k.iter().sum::<f32>() - 1.0).abs() < 1e-6);
+        assert_eq!(gaussian_kernel(1.2).len(), 11); // round(10.6) = 11
+    }
+
+    #[test]
+    fn reflect101_repeats() {
+        let v: Vec<usize> = (-5..9).map(|p| reflect101(p, 4)).collect();
+        assert_eq!(v, vec![1, 2, 3, 2, 1, 0, 1, 2, 3, 2, 1, 0, 1, 2]);
     }
 }

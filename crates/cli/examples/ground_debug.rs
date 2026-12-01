@@ -2,15 +2,11 @@
 //! batch at one scale and compare them with raw dumps from the Python reference
 //! (`t{s}.f32`, `m{s}.f32`, `band{s}.u8`), then run one affine ECC on the Python inputs.
 //!   ground_debug DUMP_DIR SCALE FRAME_INDEX frames...
+
 use std::path::PathBuf;
 
 use engine::ecc::{Criteria, Motion, find_transform_ecc};
 use engine::{Mask, Plane};
-
-fn read_f32(p: &PathBuf, w: usize, h: usize) -> Plane<f32> {
-    let b = std::fs::read(p).unwrap();
-    Plane::from_vec(w, h, b.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect())
-}
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
@@ -51,4 +47,9 @@ fn main() {
     for row in &e.map[..2] {
         println!("  [{:.7} {:.7} {:.7}]", row[0], row[1], row[2]);
     }
+}
+
+fn read_f32(p: &PathBuf, w: usize, h: usize) -> Plane<f32> {
+    let b = std::fs::read(p).unwrap();
+    Plane::from_vec(w, h, b.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect())
 }

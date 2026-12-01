@@ -4,6 +4,7 @@
 //! `-ground.tif`, the composite).
 //!   cargo run --release -p cli --example matte_debug -- DUMP_DIR REFERENCE_PREFIX
 //! e.g. REFERENCE_PREFIX = testdata/batch03b/reference/A7400472_stacked
+
 use std::path::{Path, PathBuf};
 
 use engine::stats::diff_stats;

@@ -52,18 +52,6 @@ pub struct SkyMask {
     pub threshold: f64,
 }
 
-/// Channel mean, `img.mean(axis=2)` in float32.
-pub fn grey(img: &Image) -> Plane<f32> {
-    assert_eq!(img.channels, 3);
-    let (r, g, b) = (img.plane(0), img.plane(1), img.plane(2));
-    let data = (0..img.pixels()).map(|i| (r[i] + g[i] + b[i]) / 3.0).collect();
-    Plane::from_vec(img.width, img.height, data)
-}
-
-fn median5p(p: &Plane<f32>) -> Plane<f32> {
-    Plane::from_vec(p.width, p.height, median5(&p.data, p.width, p.height))
-}
-
 pub fn auto_sky_mask(img: &Image) -> SkyMask {
     auto_sky_mask_with(img, &BranchParams::default())
 }
@@ -111,6 +99,43 @@ pub fn auto_sky_mask_with(img: &Image, params: &BranchParams) -> SkyMask {
 
     let (sky, dark, holes) = refine_branches(&g_full, &gf, &coarse, params);
     SkyMask { sky, coarse, dark, holes, otsu: t, threshold: thr }
+}
+
+/// Channel mean, `img.mean(axis=2)` in float32.
+pub fn grey(img: &Image) -> Plane<f32> {
+    assert_eq!(img.channels, 3);
+    let (r, g, b) = (img.plane(0), img.plane(1), img.plane(2));
+    let data = (0..img.pixels()).map(|i| (r[i] + g[i] + b[i]) / 3.0).collect();
+    Plane::from_vec(img.width, img.height, data)
+}
+
+/// Port of `_large_bright`: pixels of `bright` in a large bright area (a lake, a lit
+/// foreground), even when broken into pieces: pieces within `merge_px` of each other are
+/// grouped, and groups holding more than `max_area` bright pixels are returned.
+pub fn large_bright(bright: &Mask, max_area: f64, merge_px: usize) -> Mask {
+    let (w, h) = (bright.width, bright.height);
+    let s = 4;
+    let bs = resize::area_mask(bright, w / s, h / s);
+    let r = (merge_px / s).max(1);
+    let merged = dilate(&bs, &Kernel::ellipse(2 * r + 1, 2 * r + 1));
+    let cc = components(&merged, 8);
+    if cc.n < 2 {
+        return Mask::filled(w, h, false);
+    }
+    let mut sizes = vec![0f64; cc.n];
+    for (&l, &b) in cc.labels.data.iter().zip(&bs.data) {
+        if b {
+            sizes[l as usize] += 1.0;
+        }
+    }
+    let big: Vec<bool> =
+        sizes.iter().enumerate().map(|(i, &sz)| i != 0 && sz * (s * s) as f64 > max_area).collect();
+    let labf = resize::nearest(&cc.labels, w, h);
+    labf.zip_map(bright, |l, b| big[l as usize] && b)
+}
+
+fn median5p(p: &Plane<f32>) -> Plane<f32> {
+    Plane::from_vec(p.width, p.height, median5(&p.data, p.width, p.height))
 }
 
 /// Port of `refine_branches`. `g` is the channel mean, `gf` its 5x5 median. Returns
@@ -188,31 +213,6 @@ pub fn refine_branches(g: &Plane<f32>, gf: &Plane<f32>, sky: &Mask, p: &BranchPa
     (sky.or(&holes).and_not(&dark_grown), dark, holes)
 }
 
-/// Port of `_large_bright`: pixels of `bright` in a large bright area (a lake, a lit
-/// foreground), even when broken into pieces: pieces within `merge_px` of each other are
-/// grouped, and groups holding more than `max_area` bright pixels are returned.
-pub fn large_bright(bright: &Mask, max_area: f64, merge_px: usize) -> Mask {
-    let (w, h) = (bright.width, bright.height);
-    let s = 4;
-    let bs = resize::area_mask(bright, w / s, h / s);
-    let r = (merge_px / s).max(1);
-    let merged = dilate(&bs, &Kernel::ellipse(2 * r + 1, 2 * r + 1));
-    let cc = components(&merged, 8);
-    if cc.n < 2 {
-        return Mask::filled(w, h, false);
-    }
-    let mut sizes = vec![0f64; cc.n];
-    for (&l, &b) in cc.labels.data.iter().zip(&bs.data) {
-        if b {
-            sizes[l as usize] += 1.0;
-        }
-    }
-    let big: Vec<bool> =
-        sizes.iter().enumerate().map(|(i, &sz)| i != 0 && sz * (s * s) as f64 > max_area).collect();
-    let labf = resize::nearest(&cc.labels, w, h);
-    labf.zip_map(bright, |l, b| big[l as usize] && b)
-}
-
 /// Port of `_water`: a lake (or other large bright area) below the skyline, found at `frac`
 /// of the local sky level; groups well below the skyline (> `min_dist` px) that are large are
 /// water, and so is every moderately bright patch connected to them.
@@ -244,6 +244,20 @@ pub fn water(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_sky_tree_gap_and_not_lake() {
+        let (img, truth) = scene();
+        let m = auto_sky_mask(&img);
+        let wrong = m.sky.zip_map(&truth, |a, b| a != b).count();
+        // allow a thin disagreement along edges (rounding of the refined boundary)
+        assert!(wrong < truth.len() / 100, "wrong {wrong} of {}", truth.len());
+        let (w, _) = (img.width, img.height);
+        assert!(m.sky.get(100, 120), "canopy gap is sky");
+        assert!(!m.sky.get(100, 160), "crown is ground");
+        assert!(!m.sky.get(350, 270), "lake is ground");
+        assert!(m.sky.get(w - 5, 5), "open sky");
+    }
 
     /// A synthetic nightscape: bright sky with a gradient and stars above a dark, hilly
     /// ground, a tree with a gap in its canopy, and a lake reflecting the sky.
@@ -286,19 +300,5 @@ mod tests {
             }
         }
         (img, truth)
-    }
-
-    #[test]
-    fn finds_sky_tree_gap_and_not_lake() {
-        let (img, truth) = scene();
-        let m = auto_sky_mask(&img);
-        let wrong = m.sky.zip_map(&truth, |a, b| a != b).count();
-        // allow a thin disagreement along edges (rounding of the refined boundary)
-        assert!(wrong < truth.len() / 100, "wrong {wrong} of {}", truth.len());
-        let (w, _) = (img.width, img.height);
-        assert!(m.sky.get(100, 120), "canopy gap is sky");
-        assert!(!m.sky.get(100, 160), "crown is ground");
-        assert!(!m.sky.get(350, 270), "lake is ground");
-        assert!(m.sky.get(w - 5, 5), "open sky");
     }
 }

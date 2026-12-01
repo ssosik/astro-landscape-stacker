@@ -5,33 +5,6 @@ use rayon::prelude::*;
 
 use crate::plane::{Mask, Plane};
 
-/// OpenCV `computeResizeAreaTab`: for each destination index, the source indices and
-/// weights of the source interval it covers.
-fn area_tab(ssize: usize, dsize: usize) -> Vec<Vec<(usize, f32)>> {
-    let scale = 1.0 / (dsize as f64 / ssize as f64);
-    (0..dsize)
-        .map(|dx| {
-            let fsx1 = dx as f64 * scale;
-            let fsx2 = fsx1 + scale;
-            let cell = scale.min(ssize as f64 - fsx1);
-            let mut sx1 = fsx1.ceil() as i64;
-            let sx2 = (fsx2.floor() as i64).min(ssize as i64 - 1);
-            sx1 = sx1.min(sx2);
-            let mut v = Vec::new();
-            if sx1 as f64 - fsx1 > 1e-3 {
-                v.push(((sx1 - 1) as usize, ((sx1 as f64 - fsx1) / cell) as f32));
-            }
-            for sx in sx1..sx2 {
-                v.push((sx as usize, (1.0 / cell) as f32));
-            }
-            if fsx2 - sx2 as f64 > 1e-3 {
-                v.push((sx2 as usize, ((fsx2 - sx2 as f64).min(1.0).min(cell) / cell) as f32));
-            }
-            v
-        })
-        .collect()
-}
-
 /// `INTER_AREA` (box/area average) to `dw x dh`. Intended for downscaling.
 pub fn area(src: &Plane<f32>, dw: usize, dh: usize) -> Plane<f32> {
     area_by(src.width, src.height, dw, dh, |i| src.data[i])
@@ -70,20 +43,31 @@ pub fn area_mask(src: &Mask, dw: usize, dh: usize) -> Mask {
     if integer { avg.map(|v| v >= 0.5) } else { avg.map(|v| v.round_ties_even() >= 1.0) }
 }
 
-/// `INTER_NEAREST` (OpenCV's legacy nearest: `floor(dx * src / dst)`).
-pub fn nearest<T: Copy + Send + Sync + Default>(src: &Plane<T>, dw: usize, dh: usize) -> Plane<T> {
-    let ifx = 1.0 / (dw as f64 / src.width as f64);
-    let ify = 1.0 / (dh as f64 / src.height as f64);
-    let xs: Vec<usize> = (0..dw).map(|x| ((x as f64 * ifx).floor() as usize).min(src.width - 1)).collect();
-    let mut data = vec![T::default(); dw * dh];
-    data.par_chunks_mut(dw).enumerate().for_each(|(y, out)| {
-        let sy = ((y as f64 * ify).floor() as usize).min(src.height - 1);
-        let row = src.row(sy);
-        for (o, &sx) in out.iter_mut().zip(&xs) {
-            *o = row[sx];
-        }
-    });
-    Plane::from_vec(dw, dh, data)
+/// OpenCV `computeResizeAreaTab`: for each destination index, the source indices and
+/// weights of the source interval it covers.
+fn area_tab(ssize: usize, dsize: usize) -> Vec<Vec<(usize, f32)>> {
+    let scale = 1.0 / (dsize as f64 / ssize as f64);
+    (0..dsize)
+        .map(|dx| {
+            let fsx1 = dx as f64 * scale;
+            let fsx2 = fsx1 + scale;
+            let cell = scale.min(ssize as f64 - fsx1);
+            let mut sx1 = fsx1.ceil() as i64;
+            let sx2 = (fsx2.floor() as i64).min(ssize as i64 - 1);
+            sx1 = sx1.min(sx2);
+            let mut v = Vec::new();
+            if sx1 as f64 - fsx1 > 1e-3 {
+                v.push(((sx1 - 1) as usize, ((sx1 as f64 - fsx1) / cell) as f32));
+            }
+            for sx in sx1..sx2 {
+                v.push((sx as usize, (1.0 / cell) as f32));
+            }
+            if fsx2 - sx2 as f64 > 1e-3 {
+                v.push((sx2 as usize, ((fsx2 - sx2 as f64).min(1.0).min(cell) / cell) as f32));
+            }
+            v
+        })
+        .collect()
 }
 
 /// `INTER_LINEAR` with half-pixel centres and edge clamping.
@@ -123,16 +107,25 @@ pub fn linear(src: &Plane<f32>, dw: usize, dh: usize) -> Plane<f32> {
     Plane::from_vec(dw, dh, data)
 }
 
+/// `INTER_NEAREST` (OpenCV's legacy nearest: `floor(dx * src / dst)`).
+pub fn nearest<T: Copy + Send + Sync + Default>(src: &Plane<T>, dw: usize, dh: usize) -> Plane<T> {
+    let ifx = 1.0 / (dw as f64 / src.width as f64);
+    let ify = 1.0 / (dh as f64 / src.height as f64);
+    let xs: Vec<usize> = (0..dw).map(|x| ((x as f64 * ifx).floor() as usize).min(src.width - 1)).collect();
+    let mut data = vec![T::default(); dw * dh];
+    data.par_chunks_mut(dw).enumerate().for_each(|(y, out)| {
+        let sy = ((y as f64 * ify).floor() as usize).min(src.height - 1);
+        let row = src.row(sy);
+        for (o, &sx) in out.iter_mut().zip(&xs) {
+            *o = row[sx];
+        }
+    });
+    Plane::from_vec(dw, dh, data)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn area_integer_factor_is_block_mean() {
-        let src = Plane::from_vec(4, 2, vec![1.0, 3.0, 5.0, 7.0, 3.0, 5.0, 7.0, 9.0]);
-        let d = area(&src, 2, 1);
-        assert_eq!(d.data, vec![3.0, 7.0]);
-    }
 
     #[test]
     fn area_fractional_factor_conserves_mean() {
@@ -150,16 +143,17 @@ mod tests {
     }
 
     #[test]
+    fn area_integer_factor_is_block_mean() {
+        let src = Plane::from_vec(4, 2, vec![1.0, 3.0, 5.0, 7.0, 3.0, 5.0, 7.0, 9.0]);
+        let d = area(&src, 2, 1);
+        assert_eq!(d.data, vec![3.0, 7.0]);
+    }
+
+    #[test]
     fn area_mask_integer_factor_rounds_half_up() {
         // cv2.resize(np.array([[1,1,1,1],[0,0,1,0]], np.uint8), (2, 1), INTER_AREA) == [[1, 1]]
         let m = Mask::from_vec(4, 2, vec![true, true, true, true, false, false, true, false]);
         assert_eq!(area_mask(&m, 2, 1).data, vec![true, true]);
-    }
-
-    #[test]
-    fn nearest_upsample_repeats() {
-        let src = Plane::from_vec(2, 1, vec![1u32, 2]);
-        assert_eq!(nearest(&src, 4, 2).data, vec![1, 1, 2, 2, 1, 1, 2, 2]);
     }
 
     #[test]
@@ -168,5 +162,11 @@ mod tests {
         let d = linear(&src, 4, 1);
         // centres at -0.25, 0.25, 0.75, 1.25 in source coordinates
         assert_eq!(d.data, vec![0.0, 0.25, 0.75, 1.0]);
+    }
+
+    #[test]
+    fn nearest_upsample_repeats() {
+        let src = Plane::from_vec(2, 1, vec![1u32, 2]);
+        assert_eq!(nearest(&src, 4, 2).data, vec![1, 1, 2, 2, 1, 1, 2, 2]);
     }
 }

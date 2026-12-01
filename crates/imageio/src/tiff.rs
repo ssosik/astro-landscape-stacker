@@ -14,12 +14,32 @@ use tiff::tags::Tag;
 
 use crate::icc::{self, Trc};
 
+/// Encoding of a 16-bit output TIFF.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Encoding16 {
+    /// Linear code values (like rawpy `gamma=(1, 1)`). No profile is embedded, so readers
+    /// will assume sRGB; use for comparisons, not for viewing.
+    Linear,
+    /// The sRGB tone curve, for viewing.
+    Srgb,
+}
+
 /// A TIFF decoded to linear float, with what was used to linearise it.
 pub struct LoadedTiff {
     pub image: Image,
     pub icc: Option<Vec<u8>>,
     /// How integer samples were turned into linear light.
     pub transfer: Transfer,
+}
+
+/// How to interpret integer samples of an untagged or tagged TIFF.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum ReadAs {
+    /// Use the ICC profile's tone curve, or sRGB without one (what the Python stacker does).
+    #[default]
+    Profile,
+    /// Integer samples are linear code values (e.g. rawpy / LibRaw `gamma=(1, 1)` output).
+    Linear,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -34,14 +54,50 @@ pub enum Transfer {
     LinearAssumed,
 }
 
-/// How to interpret integer samples of an untagged or tagged TIFF.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum ReadAs {
-    /// Use the ICC profile's tone curve, or sRGB without one (what the Python stacker does).
-    #[default]
-    Profile,
-    /// Integer samples are linear code values (e.g. rawpy / LibRaw `gamma=(1, 1)` output).
-    Linear,
+fn deinterleave<T: Copy + Sync>(
+    w: usize,
+    h: usize,
+    channels: usize,
+    keep: usize,
+    src: &[T],
+    f: impl Fn(T) -> f32 + Sync,
+) -> Image {
+    if channels == keep {
+        let img = Image::from_interleaved(w, h, channels, src, f);
+        return if keep == 1 { grey_to_rgb(img) } else { img };
+    }
+    // drop trailing (alpha) samples
+    let stripped: Vec<T> = src.chunks_exact(channels).flat_map(|px| px[..keep].iter().copied()).collect();
+    let img = Image::from_interleaved(w, h, keep, &stripped, f);
+    if keep == 1 { grey_to_rgb(img) } else { img }
+}
+
+fn grey_to_rgb(img: Image) -> Image {
+    let mut data = Vec::with_capacity(img.data.len() * 3);
+    for _ in 0..3 {
+        data.extend_from_slice(&img.data);
+    }
+    Image::from_planar(img.width, img.height, 3, data)
+}
+
+fn quantize16(v: f32) -> u16 {
+    (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16
+}
+
+/// Read a greyscale (or RGB, averaged) TIFF as a mask: set where the value is above half
+/// of the maximum.
+pub fn read_mask(path: &Path) -> Result<engine::Mask> {
+    let t = read_tiff(path, ReadAs::Linear)?;
+    let img = t.image;
+    let max = img.data.iter().copied().fold(0f32, f32::max);
+    let n = img.pixels();
+    let data = (0..n)
+        .map(|i| {
+            let v = (0..img.channels).map(|c| img.data[c * n + i]).sum::<f32>() / img.channels as f32;
+            max > 0.0 && v > 0.5 * max
+        })
+        .collect();
+    Ok(engine::Mask::from_vec(img.width, img.height, data))
 }
 
 pub fn read_tiff(path: &Path, read_as: ReadAs) -> Result<LoadedTiff> {
@@ -108,40 +164,36 @@ pub fn read_tiff(path: &Path, read_as: ReadAs) -> Result<LoadedTiff> {
     Ok(LoadedTiff { image: image.oriented(orientation), icc, transfer })
 }
 
-fn deinterleave<T: Copy + Sync>(
-    w: usize,
-    h: usize,
-    channels: usize,
-    keep: usize,
-    src: &[T],
-    f: impl Fn(T) -> f32 + Sync,
-) -> Image {
-    if channels == keep {
-        let img = Image::from_interleaved(w, h, channels, src, f);
-        return if keep == 1 { grey_to_rgb(img) } else { img };
-    }
-    // drop trailing (alpha) samples
-    let stripped: Vec<T> = src.chunks_exact(channels).flat_map(|px| px[..keep].iter().copied()).collect();
-    let img = Image::from_interleaved(w, h, keep, &stripped, f);
-    if keep == 1 { grey_to_rgb(img) } else { img }
+/// Write an 8-bit greyscale TIFF.
+pub fn write_gray8(path: &Path, width: usize, height: usize, data: &[u8]) -> Result<()> {
+    let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
+    let mut enc = TiffEncoder::new(BufWriter::new(file))?;
+    enc.write_image::<colortype::Gray8>(width as u32, height as u32, data)
+        .with_context(|| format!("writing {}", path.display()))?;
+    Ok(())
 }
 
-fn grey_to_rgb(img: Image) -> Image {
-    let mut data = Vec::with_capacity(img.data.len() * 3);
-    for _ in 0..3 {
-        data.extend_from_slice(&img.data);
-    }
-    Image::from_planar(img.width, img.height, 3, data)
+/// Write a mask as an 8-bit greyscale TIFF (255 = set).
+pub fn write_mask(path: &Path, m: &engine::Mask) -> Result<()> {
+    let data: Vec<u8> = m.data.iter().map(|&b| if b { 255 } else { 0 }).collect();
+    let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
+    let mut enc = TiffEncoder::new(BufWriter::new(file))?;
+    enc.write_image::<colortype::Gray8>(m.width as u32, m.height as u32, &data)
+        .with_context(|| format!("writing {}", path.display()))?;
+    Ok(())
 }
 
-/// Encoding of a 16-bit output TIFF.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Encoding16 {
-    /// Linear code values (like rawpy `gamma=(1, 1)`). No profile is embedded, so readers
-    /// will assume sRGB; use for comparisons, not for viewing.
-    Linear,
-    /// The sRGB tone curve, for viewing.
-    Srgb,
+/// Write an RGB image as a 32-bit float TIFF (linear).
+pub fn write_tiff_f32(path: &Path, img: &Image) -> Result<()> {
+    if img.channels != 3 {
+        bail!("write_tiff_f32 expects 3 channels, got {}", img.channels);
+    }
+    let samples = img.to_interleaved(|v| v);
+    let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
+    let mut enc = TiffEncoder::new(BufWriter::new(file))?;
+    enc.write_image::<colortype::RGB32Float>(img.width as u32, img.height as u32, &samples)
+        .with_context(|| format!("writing {}", path.display()))?;
+    Ok(())
 }
 
 /// Write an RGB image as a 16-bit TIFF, optionally embedding an ICC profile.
@@ -163,64 +215,19 @@ pub fn write_tiff16(path: &Path, img: &Image, encoding: Encoding16, icc: Option<
     Ok(())
 }
 
-/// Write an RGB image as a 32-bit float TIFF (linear).
-pub fn write_tiff_f32(path: &Path, img: &Image) -> Result<()> {
-    if img.channels != 3 {
-        bail!("write_tiff_f32 expects 3 channels, got {}", img.channels);
-    }
-    let samples = img.to_interleaved(|v| v);
-    let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
-    let mut enc = TiffEncoder::new(BufWriter::new(file))?;
-    enc.write_image::<colortype::RGB32Float>(img.width as u32, img.height as u32, &samples)
-        .with_context(|| format!("writing {}", path.display()))?;
-    Ok(())
-}
-
-fn quantize16(v: f32) -> u16 {
-    (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16
-}
-
-/// Write an 8-bit greyscale TIFF.
-pub fn write_gray8(path: &Path, width: usize, height: usize, data: &[u8]) -> Result<()> {
-    let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
-    let mut enc = TiffEncoder::new(BufWriter::new(file))?;
-    enc.write_image::<colortype::Gray8>(width as u32, height as u32, data)
-        .with_context(|| format!("writing {}", path.display()))?;
-    Ok(())
-}
-
-/// Write a mask as an 8-bit greyscale TIFF (255 = set).
-pub fn write_mask(path: &Path, m: &engine::Mask) -> Result<()> {
-    let data: Vec<u8> = m.data.iter().map(|&b| if b { 255 } else { 0 }).collect();
-    let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
-    let mut enc = TiffEncoder::new(BufWriter::new(file))?;
-    enc.write_image::<colortype::Gray8>(m.width as u32, m.height as u32, &data)
-        .with_context(|| format!("writing {}", path.display()))?;
-    Ok(())
-}
-
-/// Read a greyscale (or RGB, averaged) TIFF as a mask: set where the value is above half
-/// of the maximum.
-pub fn read_mask(path: &Path) -> Result<engine::Mask> {
-    let t = read_tiff(path, ReadAs::Linear)?;
-    let img = t.image;
-    let max = img.data.iter().copied().fold(0f32, f32::max);
-    let n = img.pixels();
-    let data = (0..n)
-        .map(|i| {
-            let v = (0..img.channels).map(|c| img.data[c * n + i]).sum::<f32>() / img.channels as f32;
-            max > 0.0 && v > 0.5 * max
-        })
-        .collect();
-    Ok(engine::Mask::from_vec(img.width, img.height, data))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn tmp(name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("imageio-test-{}-{name}", std::process::id()))
+    #[test]
+    fn float_round_trip_is_exact() {
+        let p = tmp("f32.tif");
+        let img = gradient();
+        write_tiff_f32(&p, &img).unwrap();
+        let back = read_tiff(&p, ReadAs::Profile).unwrap();
+        std::fs::remove_file(&p).ok();
+        assert_eq!(back.transfer, Transfer::LinearFloat);
+        assert_eq!(back.image, img);
     }
 
     fn gradient() -> Image {
@@ -253,14 +260,7 @@ mod tests {
         assert!(d.max < 1e-4, "max {}", d.max);
     }
 
-    #[test]
-    fn float_round_trip_is_exact() {
-        let p = tmp("f32.tif");
-        let img = gradient();
-        write_tiff_f32(&p, &img).unwrap();
-        let back = read_tiff(&p, ReadAs::Profile).unwrap();
-        std::fs::remove_file(&p).ok();
-        assert_eq!(back.transfer, Transfer::LinearFloat);
-        assert_eq!(back.image, img);
+    fn tmp(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("imageio-test-{}-{name}", std::process::id()))
     }
 }

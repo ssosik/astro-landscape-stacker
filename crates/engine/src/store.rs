@@ -16,21 +16,6 @@ pub enum Store<T: Pod> {
 }
 
 impl<T: Pod> Store<T> {
-    /// `len` zeroed samples, mapped from a temp file in `scratch` if given.
-    pub fn zeroed(len: usize, scratch: Option<&Path>) -> std::io::Result<Self> {
-        match scratch {
-            None => Ok(Store::Mem(vec![T::zeroed(); len])),
-            Some(dir) => {
-                let file = tempfile::tempfile_in(dir)?;
-                file.set_len((len * size_of::<T>()) as u64)?;
-                // SAFETY: the file is private to this process (unlinked) and never resized while
-                // mapped
-                let map = unsafe { memmap2::MmapMut::map_mut(&file)? };
-                Ok(Store::Map(map, PhantomData))
-            }
-        }
-    }
-
     /// A copy of `src`, mapped from a temp file in `scratch` if given.
     pub fn from_slice(src: &[T], scratch: Option<&Path>) -> std::io::Result<Self> {
         match scratch {
@@ -46,24 +31,27 @@ impl<T: Pod> Store<T> {
     pub fn is_mapped(&self) -> bool {
         matches!(self, Store::Map(..))
     }
-}
 
-impl<T: Pod> std::ops::Deref for Store<T> {
-    type Target = [T];
-    fn deref(&self) -> &[T] {
-        match self {
-            Store::Mem(v) => v,
-            Store::Map(m, _) => bytemuck::cast_slice(&m[..]),
+    /// `len` zeroed samples, mapped from a temp file in `scratch` if given.
+    pub fn zeroed(len: usize, scratch: Option<&Path>) -> std::io::Result<Self> {
+        match scratch {
+            None => Ok(Store::Mem(vec![T::zeroed(); len])),
+            Some(dir) => {
+                let file = tempfile::tempfile_in(dir)?;
+                file.set_len((len * size_of::<T>()) as u64)?;
+                // SAFETY: the file is private to this process (unlinked) and never resized while
+                // mapped
+                let map = unsafe { memmap2::MmapMut::map_mut(&file)? };
+                Ok(Store::Map(map, PhantomData))
+            }
         }
     }
 }
 
-impl<T: Pod> std::ops::DerefMut for Store<T> {
-    fn deref_mut(&mut self) -> &mut [T] {
-        match self {
-            Store::Mem(v) => v,
-            Store::Map(m, _) => bytemuck::cast_slice_mut(&mut m[..]),
-        }
+/// Cloning gives an in-memory copy.
+impl<T: Pod> Clone for Store<T> {
+    fn clone(&self) -> Self {
+        Store::Mem(self.to_vec())
     }
 }
 
@@ -73,10 +61,23 @@ impl<T: Pod> From<Vec<T>> for Store<T> {
     }
 }
 
-/// Cloning gives an in-memory copy.
-impl<T: Pod> Clone for Store<T> {
-    fn clone(&self) -> Self {
-        Store::Mem(self.to_vec())
+impl<'a, T: Pod> IntoIterator for &'a Store<T> {
+    type IntoIter = std::slice::Iter<'a, T>;
+
+    type Item = &'a T;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a, T: Pod> IntoIterator for &'a mut Store<T> {
+    type IntoIter = std::slice::IterMut<'a, T>;
+
+    type Item = &'a mut T;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
     }
 }
 
@@ -92,26 +93,30 @@ impl<T: Pod + PartialEq> PartialEq<Vec<T>> for Store<T> {
     }
 }
 
-impl<'a, T: Pod> IntoIterator for &'a Store<T> {
-    type Item = &'a T;
-    type IntoIter = std::slice::Iter<'a, T>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter()
-    }
-}
-
-impl<'a, T: Pod> IntoIterator for &'a mut Store<T> {
-    type Item = &'a mut T;
-    type IntoIter = std::slice::IterMut<'a, T>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter_mut()
-    }
-}
-
 impl<T: Pod> std::fmt::Debug for Store<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let kind = if self.is_mapped() { "mapped" } else { "memory" };
         write!(f, "Store({kind}, {} samples)", self.len())
+    }
+}
+
+impl<T: Pod> std::ops::Deref for Store<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        match self {
+            Store::Mem(v) => v,
+            Store::Map(m, _) => bytemuck::cast_slice(&m[..]),
+        }
+    }
+}
+
+impl<T: Pod> std::ops::DerefMut for Store<T> {
+    fn deref_mut(&mut self) -> &mut [T] {
+        match self {
+            Store::Mem(v) => v,
+            Store::Map(m, _) => bytemuck::cast_slice_mut(&mut m[..]),
+        }
     }
 }
 

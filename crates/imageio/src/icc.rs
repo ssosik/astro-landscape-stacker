@@ -74,15 +74,6 @@ fn interp(t: &[f64], x: f64) -> f64 {
     t[i] + (t[i + 1] - t[i]) * frac
 }
 
-pub fn srgb_decode(x: f64) -> f64 {
-    if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
-}
-
-pub fn srgb_encode(v: f32) -> f32 {
-    let v = v.clamp(0.0, 1.0);
-    if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
-}
-
 /// Red (or grey) tone curve of an ICC RGB profile, if it has a supported one.
 pub fn red_trc(icc: &[u8]) -> Option<Trc> {
     let be32 =
@@ -139,9 +130,34 @@ pub fn red_trc(icc: &[u8]) -> Option<Trc> {
     }
 }
 
+pub fn srgb_decode(x: f64) -> f64 {
+    if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+}
+
+pub fn srgb_encode(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encode_decode_inverse() {
+        for v in [0.0f32, 0.001, 0.01, 0.18, 0.5, 1.0] {
+            assert!((srgb_decode(srgb_encode(v) as f64) as f32 - v).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn gamma_curve() {
+        let mut t = b"curv\0\0\0\0".to_vec();
+        t.extend_from_slice(&1u32.to_be_bytes());
+        t.extend_from_slice(&((2.2f64 * 256.0) as u16).to_be_bytes());
+        let trc = red_trc(&profile_with(&t)).unwrap();
+        assert!((trc.eval(0.5) - 0.5f64.powf(563.0 / 256.0)).abs() < 1e-12);
+    }
 
     /// Minimal profile with a single rTRC tag.
     fn profile_with(trc: &[u8]) -> Vec<u8> {
@@ -153,15 +169,6 @@ mod tests {
         p.extend_from_slice(&(trc.len() as u32).to_be_bytes());
         p.extend_from_slice(trc);
         p
-    }
-
-    #[test]
-    fn gamma_curve() {
-        let mut t = b"curv\0\0\0\0".to_vec();
-        t.extend_from_slice(&1u32.to_be_bytes());
-        t.extend_from_slice(&((2.2f64 * 256.0) as u16).to_be_bytes());
-        let trc = red_trc(&profile_with(&t)).unwrap();
-        assert!((trc.eval(0.5) - 0.5f64.powf(563.0 / 256.0)).abs() < 1e-12);
     }
 
     #[test]
@@ -177,13 +184,6 @@ mod tests {
         let trc = red_trc(&profile_with(&t)).unwrap();
         for x in [0.0, 0.02, 0.2, 0.5, 0.9, 1.0] {
             assert!((trc.eval(x) - srgb_decode(x)).abs() < 1e-4, "x={x}");
-        }
-    }
-
-    #[test]
-    fn encode_decode_inverse() {
-        for v in [0.0f32, 0.001, 0.01, 0.18, 0.5, 1.0] {
-            assert!((srgb_decode(srgb_encode(v) as f64) as f32 - v).abs() < 1e-6);
         }
     }
 }

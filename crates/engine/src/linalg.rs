@@ -1,11 +1,13 @@
 //! Small dense linear algebra: 3x3 homographies and the 8x8 systems of the ECC solver.
 
-pub type Mat3 = [[f64; 3]; 3];
-
 pub const IDENTITY: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
-pub fn mul3(a: &Mat3, b: &Mat3) -> Mat3 {
-    std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
+pub type Mat3 = [[f64; 3]; 3];
+
+/// Apply a homography to a point.
+pub fn apply(h: &Mat3, x: f64, y: f64) -> (f64, f64) {
+    let w = h[2][0] * x + h[2][1] * y + h[2][2];
+    ((h[0][0] * x + h[0][1] * y + h[0][2]) / w, (h[1][0] * x + h[1][1] * y + h[1][2]) / w)
 }
 
 pub fn inv3(m: &Mat3) -> Option<Mat3> {
@@ -19,21 +21,6 @@ pub fn inv3(m: &Mat3) -> Option<Mat3> {
         return None;
     }
     Some(std::array::from_fn(|i| std::array::from_fn(|j| c(j, i) / det)))
-}
-
-/// Apply a homography to a point.
-pub fn apply(h: &Mat3, x: f64, y: f64) -> (f64, f64) {
-    let w = h[2][0] * x + h[2][1] * y + h[2][2];
-    ((h[0][0] * x + h[0][1] * y + h[0][2]) / w, (h[1][0] * x + h[1][1] * y + h[1][2]) / w)
-}
-
-/// Express a homography estimated at 1/`s_from` scale at 1/`s_to` scale
-/// (`S @ H @ inv(S)` with `S = diag(k, k, 1)`, `k = s_from / s_to`).
-pub fn scale_h(h: &Mat3, s_from: f64, s_to: f64) -> Mat3 {
-    let k = s_from / s_to;
-    let s = [[k, 0.0, 0.0], [0.0, k, 0.0], [0.0, 0.0, 1.0]];
-    let si = [[1.0 / k, 0.0, 0.0], [0.0, 1.0 / k, 0.0], [0.0, 0.0, 1.0]];
-    mul3(&mul3(&s, h), &si)
 }
 
 /// Inverse of an n x n row-major matrix by Gauss-Jordan elimination with partial pivoting.
@@ -72,6 +59,19 @@ pub fn invert(a: &[f64], n: usize) -> Option<Vec<f64>> {
         }
     }
     Some(inv)
+}
+
+pub fn mul3(a: &Mat3, b: &Mat3) -> Mat3 {
+    std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
+}
+
+/// Express a homography estimated at 1/`s_from` scale at 1/`s_to` scale
+/// (`S @ H @ inv(S)` with `S = diag(k, k, 1)`, `k = s_from / s_to`).
+pub fn scale_h(h: &Mat3, s_from: f64, s_to: f64) -> Mat3 {
+    let k = s_from / s_to;
+    let s = [[k, 0.0, 0.0], [0.0, k, 0.0], [0.0, 0.0, 1.0]];
+    let si = [[1.0 / k, 0.0, 0.0], [0.0, 1.0 / k, 0.0], [0.0, 0.0, 1.0]];
+    mul3(&mul3(&s, h), &si)
 }
 
 #[cfg(test)]

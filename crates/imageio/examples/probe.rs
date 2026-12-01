@@ -1,4 +1,5 @@
 //! Print what rawler decodes from a file: dimensions, levels, WB, matrices, orientation.
+
 fn main() {
     for path in std::env::args().skip(1) {
         let t = std::time::Instant::now();

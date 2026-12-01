@@ -25,30 +25,6 @@ pub enum OutSpace {
 }
 
 impl OutSpace {
-    pub fn new(linear: bool, icc_profile: Option<Vec<u8>>) -> Self {
-        if linear {
-            return OutSpace::Linear;
-        }
-        match icc_profile.and_then(|p| icc::red_trc(&p).map(|t| (p, t))) {
-            Some((profile, trc)) => {
-                let mut lut: Vec<f64> = (0..65536).map(|i| trc.eval(i as f64 / 65535.0)).collect();
-                for i in 1..lut.len() {
-                    lut[i] = lut[i].max(lut[i - 1]);
-                }
-                OutSpace::Icc { profile, lut }
-            }
-            None => OutSpace::Srgb,
-        }
-    }
-
-    pub fn name(&self) -> &'static str {
-        match self {
-            OutSpace::Linear => "linear",
-            OutSpace::Srgb => "sRGB",
-            OutSpace::Icc { .. } => "input ICC profile",
-        }
-    }
-
     /// Linear [0, 1] → encoded [0, 1].
     pub fn encode(&self, v: f32) -> f32 {
         let v = v.clamp(0.0, 1.0);
@@ -72,42 +48,30 @@ impl OutSpace {
             }
         }
     }
-}
 
-/// 16-bit RGB TIFF, encoded in `space`, zlib-compressed, with the ICC profile when encoding
-/// with one.
-pub fn save_tiff(path: &Path, img: &Image, space: &OutSpace) -> Result<()> {
-    let data = img.to_interleaved(|v| (space.encode(v).clamp(0.0, 1.0) * 65535.0 + 0.5) as u16);
-    let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
-    let mut enc = TiffEncoder::new(BufWriter::new(file))?
-        .with_compression(Compression::Deflate(DeflateLevel::Balanced));
-    let mut im = enc.new_image::<colortype::RGB16>(img.width as u32, img.height as u32)?;
-    if let OutSpace::Icc { profile, .. } = space {
-        im.encoder().write_tag(Tag::IccProfile, &profile[..])?;
+    pub fn name(&self) -> &'static str {
+        match self {
+            OutSpace::Linear => "linear",
+            OutSpace::Srgb => "sRGB",
+            OutSpace::Icc { .. } => "input ICC profile",
+        }
     }
-    im.write_data(&data).with_context(|| format!("writing {}", path.display()))?;
-    Ok(())
-}
 
-fn write_png(path: &Path, w: usize, h: usize, depth: png::BitDepth, data: &[u8]) -> Result<()> {
-    let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
-    let mut enc = png::Encoder::new(BufWriter::new(file), w as u32, h as u32);
-    enc.set_color(png::ColorType::Grayscale);
-    enc.set_depth(depth);
-    enc.write_header()?.write_image_data(data).with_context(|| format!("writing {}", path.display()))?;
-    Ok(())
-}
-
-/// 16-bit greyscale PNG of a [0, 1] plane (the matte: white = sky).
-pub fn save_png16(path: &Path, p: &Plane<f32>) -> Result<()> {
-    let bytes: Vec<u8> =
-        p.data.iter().flat_map(|&v| ((v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16).to_be_bytes()).collect();
-    write_png(path, p.width, p.height, png::BitDepth::Sixteen, &bytes)
-}
-
-/// 8-bit greyscale PNG.
-pub fn save_png8(path: &Path, w: usize, h: usize, data: &[u8]) -> Result<()> {
-    write_png(path, w, h, png::BitDepth::Eight, data)
+    pub fn new(linear: bool, icc_profile: Option<Vec<u8>>) -> Self {
+        if linear {
+            return OutSpace::Linear;
+        }
+        match icc_profile.and_then(|p| icc::red_trc(&p).map(|t| (p, t))) {
+            Some((profile, trc)) => {
+                let mut lut: Vec<f64> = (0..65536).map(|i| trc.eval(i as f64 / 65535.0)).collect();
+                for i in 1..lut.len() {
+                    lut[i] = lut[i].max(lut[i - 1]);
+                }
+                OutSpace::Icc { profile, lut }
+            }
+            None => OutSpace::Srgb,
+        }
+    }
 }
 
 /// Read a greyscale PNG (8 or 16 bit) as values in [0, 1].
@@ -130,6 +94,18 @@ pub fn read_png_gray(path: &Path) -> Result<Plane<f32>> {
         _ => buf.iter().step_by(ch).map(|&b| b as f32 / 255.0).collect(),
     };
     Ok(Plane::from_vec(w, h, vals[..w * h].to_vec()))
+}
+
+/// 8-bit greyscale PNG.
+pub fn save_png8(path: &Path, w: usize, h: usize, data: &[u8]) -> Result<()> {
+    write_png(path, w, h, png::BitDepth::Eight, data)
+}
+
+/// 16-bit greyscale PNG of a [0, 1] plane (the matte: white = sky).
+pub fn save_png16(path: &Path, p: &Plane<f32>) -> Result<()> {
+    let bytes: Vec<u8> =
+        p.data.iter().flat_map(|&v| ((v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16).to_be_bytes()).collect();
+    write_png(path, p.width, p.height, png::BitDepth::Sixteen, &bytes)
 }
 
 /// The stretched JPEG preview (`width` px wide): background subtracted (5th percentile per
@@ -166,6 +142,30 @@ pub fn save_preview(path: &Path, img: &Image, width: usize) -> Result<()> {
         jpeg_encoder::Encoder::new_file(path, 90).with_context(|| format!("creating {}", path.display()))?;
     enc.encode(&rgb, pw as u16, ph as u16, jpeg_encoder::ColorType::Rgb)
         .with_context(|| format!("writing {}", path.display()))?;
+    Ok(())
+}
+
+/// 16-bit RGB TIFF, encoded in `space`, zlib-compressed, with the ICC profile when encoding
+/// with one.
+pub fn save_tiff(path: &Path, img: &Image, space: &OutSpace) -> Result<()> {
+    let data = img.to_interleaved(|v| (space.encode(v).clamp(0.0, 1.0) * 65535.0 + 0.5) as u16);
+    let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
+    let mut enc = TiffEncoder::new(BufWriter::new(file))?
+        .with_compression(Compression::Deflate(DeflateLevel::Balanced));
+    let mut im = enc.new_image::<colortype::RGB16>(img.width as u32, img.height as u32)?;
+    if let OutSpace::Icc { profile, .. } = space {
+        im.encoder().write_tag(Tag::IccProfile, &profile[..])?;
+    }
+    im.write_data(&data).with_context(|| format!("writing {}", path.display()))?;
+    Ok(())
+}
+
+fn write_png(path: &Path, w: usize, h: usize, depth: png::BitDepth, data: &[u8]) -> Result<()> {
+    let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
+    let mut enc = png::Encoder::new(BufWriter::new(file), w as u32, h as u32);
+    enc.set_color(png::ColorType::Grayscale);
+    enc.set_depth(depth);
+    enc.write_header()?.write_image_data(data).with_context(|| format!("writing {}", path.display()))?;
     Ok(())
 }
 

@@ -3,15 +3,6 @@
 
 use crate::plane::{Mask, Plane};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Stats {
-    pub left: usize,
-    pub top: usize,
-    pub width: usize,
-    pub height: usize,
-    pub area: usize,
-}
-
 pub struct Components {
     /// 0 = background; components are 1..n.
     pub labels: Plane<u32>,
@@ -21,19 +12,31 @@ pub struct Components {
     pub stats: Vec<Stats>,
 }
 
-fn find(parent: &mut [u32], mut a: u32) -> u32 {
-    while parent[a as usize] != a {
-        parent[a as usize] = parent[parent[a as usize] as usize];
-        a = parent[a as usize];
+impl Components {
+    /// Mask of the pixels whose label satisfies `keep[label]`.
+    pub fn select(&self, keep: &[bool]) -> Mask {
+        self.labels.map(|l| keep[l as usize])
     }
-    a
+
+    /// Mask of components touching the top row (`np.isin(lab, unique(lab[0]) - {0})`).
+    pub fn touching_top(&self) -> Mask {
+        let mut keep = vec![false; self.n];
+        for &l in self.labels.row(0) {
+            if l != 0 {
+                keep[l as usize] = true;
+            }
+        }
+        self.select(&keep)
+    }
 }
 
-fn union(parent: &mut [u32], a: u32, b: u32) -> u32 {
-    let (ra, rb) = (find(parent, a), find(parent, b));
-    let (lo, hi) = if ra < rb { (ra, rb) } else { (rb, ra) };
-    parent[hi as usize] = lo;
-    lo
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    pub left: usize,
+    pub top: usize,
+    pub width: usize,
+    pub height: usize,
+    pub area: usize,
 }
 
 /// Label the set pixels of `m`, with 4- or 8-connectivity. Labels are numbered in raster
@@ -112,24 +115,6 @@ pub fn components(m: &Mask, connectivity: u8) -> Components {
     Components { labels: Plane::from_vec(w, h, lab), n: n as usize, stats }
 }
 
-impl Components {
-    /// Mask of the pixels whose label satisfies `keep[label]`.
-    pub fn select(&self, keep: &[bool]) -> Mask {
-        self.labels.map(|l| keep[l as usize])
-    }
-
-    /// Mask of components touching the top row (`np.isin(lab, unique(lab[0]) - {0})`).
-    pub fn touching_top(&self) -> Mask {
-        let mut keep = vec![false; self.n];
-        for &l in self.labels.row(0) {
-            if l != 0 {
-                keep[l as usize] = true;
-            }
-        }
-        self.select(&keep)
-    }
-}
-
 /// `cv2.distanceTransform(src, DIST_L2, 3)`: for each set pixel of `m`, the 3x3 chamfer
 /// distance (a = 0.955, b = 1.3693, in OpenCV's 16-bit fixed point) to the nearest clear
 /// pixel; clear pixels are 0. Pixels outside the image are not clear.
@@ -176,38 +161,24 @@ pub fn distance_l2_3(m: &Mask) -> Plane<f32> {
     Plane::from_vec(w, h, out)
 }
 
+fn find(parent: &mut [u32], mut a: u32) -> u32 {
+    while parent[a as usize] != a {
+        parent[a as usize] = parent[parent[a as usize] as usize];
+        a = parent[a as usize];
+    }
+    a
+}
+
+fn union(parent: &mut [u32], a: u32, b: u32) -> u32 {
+    let (ra, rb) = (find(parent, a), find(parent, b));
+    let (lo, hi) = if ra < rb { (ra, rb) } else { (rb, ra) };
+    parent[hi as usize] = lo;
+    lo
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn from_str(rows: &[&str]) -> Mask {
-        let w = rows[0].len();
-        Mask::from_vec(w, rows.len(), rows.iter().flat_map(|r| r.chars().map(|c| c == '#')).collect())
-    }
-
-    #[test]
-    fn four_vs_eight_connectivity() {
-        let m = from_str(&["#.#", ".#.", "#.#"]);
-        let c4 = components(&m, 4);
-        assert_eq!(c4.n, 6);
-        let c8 = components(&m, 8);
-        assert_eq!(c8.n, 2);
-        assert_eq!(c8.stats[1].area, 5);
-        assert_eq!((c8.stats[1].width, c8.stats[1].height), (3, 3));
-    }
-
-    #[test]
-    fn u_shape_merges_and_labels_in_raster_order() {
-        let m = from_str(&["#.#.#", "#.#..", "###.."]);
-        let c = components(&m, 4);
-        assert_eq!(c.n, 3);
-        assert_eq!(c.labels.get(0, 0), 1);
-        assert_eq!(c.labels.get(2, 0), 1);
-        assert_eq!(c.labels.get(4, 0), 2);
-        assert_eq!(c.stats[1].area, 7);
-        assert_eq!(c.stats[0].area, 15 - 8);
-        assert_eq!(c.touching_top().count(), 8);
-    }
 
     #[test]
     fn chamfer_distances() {
@@ -221,5 +192,34 @@ mod tests {
         assert_eq!(d.get(3, 3), q(89738.0 / 65536.0));
         assert_eq!(d.get(4, 2), q(2.0 * 62587.0 / 65536.0));
         assert_eq!(d.get(4, 3), q((62587.0 + 89738.0) / 65536.0));
+    }
+
+    #[test]
+    fn four_vs_eight_connectivity() {
+        let m = from_str(&["#.#", ".#.", "#.#"]);
+        let c4 = components(&m, 4);
+        assert_eq!(c4.n, 6);
+        let c8 = components(&m, 8);
+        assert_eq!(c8.n, 2);
+        assert_eq!(c8.stats[1].area, 5);
+        assert_eq!((c8.stats[1].width, c8.stats[1].height), (3, 3));
+    }
+
+    fn from_str(rows: &[&str]) -> Mask {
+        let w = rows[0].len();
+        Mask::from_vec(w, rows.len(), rows.iter().flat_map(|r| r.chars().map(|c| c == '#')).collect())
+    }
+
+    #[test]
+    fn u_shape_merges_and_labels_in_raster_order() {
+        let m = from_str(&["#.#.#", "#.#..", "###.."]);
+        let c = components(&m, 4);
+        assert_eq!(c.n, 3);
+        assert_eq!(c.labels.get(0, 0), 1);
+        assert_eq!(c.labels.get(2, 0), 1);
+        assert_eq!(c.labels.get(4, 0), 2);
+        assert_eq!(c.stats[1].area, 7);
+        assert_eq!(c.stats[0].area, 15 - 8);
+        assert_eq!(c.touching_top().count(), 8);
     }
 }

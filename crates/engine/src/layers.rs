@@ -3,7 +3,9 @@
 //! `decompose_layers` and `_skyline_strip_fix` in `reference/python/milky_way_stack.py`.
 //!
 //! `alpha * sky + (1 - alpha) * ground` reproduces the stacked image closely.
-#![allow(clippy::needless_range_loop)] // index arithmetic over parallel planes, as in the NumPy
+#![allow(clippy::needless_range_loop)]
+
+// index arithmetic over parallel planes, as in the NumPy
 
 use crate::blur::gaussian;
 use crate::filters::{median_inplace, median5};
@@ -14,80 +16,20 @@ use crate::morph::{Kernel, erode};
 use crate::plane::{Mask, Plane};
 use crate::resize;
 
-fn mask_rows(m: &Mask, r0: usize, r1: usize) -> Mask {
-    Mask::from_vec(m.width, r1 - r0, m.data[r0 * m.width..r1 * m.width].to_vec())
-}
-
-/// Even out the strip just above the skyline that only some frames saw (Python
-/// `_skyline_strip_fix`). With a tracker the ground moves between star-aligned frames, so the
-/// sky right above the ridge comes from a shrinking subset of frames, which see the glow at a
-/// different height above their own horizon: steps copying the ridge. The ground stack saw that
-/// sky with all its frames, so where the frame count drops, the sky's smooth background is moved
-/// to match the ground stack's, carrying the (sky - ground) offset over from nearby fully
-/// covered sky; stars and fine detail stay from the sky stack.
-pub fn skyline_strip_fix(s: &mut Image, ground: &Image, count: &Plane<f32>, alpha: &Plane<f32>, sig_px: f64) {
-    let (w, h) = (s.width, s.height);
-    let full = count.data.iter().copied().fold(f32::MIN, f32::max);
-    if full < 2.0 {
-        return;
-    }
-    let open_sky = alpha.map(|a| a > 0.98);
-    let good =
-        Mask::from_vec(w, h, (0..w * h).map(|i| open_sky.data[i] && count.data[i] >= full - 0.5).collect());
-    let low = open_sky.and_not(&good);
-    if low.count() < 100 || good.count() < 1000 {
-        return;
-    }
-    // only the strip's neighbourhood matters: work on its bounding rows
-    let low_rows: Vec<usize> = (0..h).filter(|&y| low.row(y).iter().any(|&b| b)).collect();
-    let pad = 200;
-    let r0 = low_rows[0].saturating_sub(pad);
-    let r1 = (low_rows[low_rows.len() - 1] + pad + 1).min(h);
-    let (ok, gd) = (mask_rows(&open_sky, r0, r1), mask_rows(&good, r0, r1));
-    let hh = r1 - r0;
-    let reach = 40.0f32;
-    let dist_in = distance_l2_3(&ok.not()); // px from open sky
-    let near: Vec<bool> = dist_in.data.iter().map(|&d| d <= reach).collect();
-    drop(dist_in);
-    let wl0 = Plane::from_vec(
-        w,
-        hh,
-        (0..w * hh).map(|i| if !gd.data[i] && near[i] { 1f32 } else { 0.0 }).collect(),
-    );
-    let wl: Vec<f32> = gaussian(&wl0, sig_px)
-        .data
-        .iter()
-        .zip(&near)
-        .map(|(&v, &n)| (v * 2.0).clamp(0.0, 1.0) * if n { 1.0 } else { 0.0 })
-        .collect();
-    drop(wl0);
-    // Every step is per channel, so the channels go one at a time (the same arithmetic as all
-    // three together, with a third of the temporaries), reading the strip's rows in place.
-    let (n0, n1) = (r0 * w, r1 * w);
-    for c in 0..3 {
-        let g_ = &ground.plane(c)[n0..n1];
-        // (S - G) in open sky only, filled elsewhere; stars removed with a median at half size
-        let mut diff: Vec<f32> = s.plane(c)[n0..n1].iter().zip(g_).map(|(a, b)| a - b).collect();
-        let filled = local_level_by(w, hh, |i| diff[i], &ok, 2, Some(8.0));
-        for (i, d) in diff.iter_mut().enumerate() {
-            if !ok.data[i] {
-                *d = filled.data[i];
-            }
-        }
-        drop(filled);
-        let d2 = resize::area_by(w, hh, w / 2, hh / 2, |i| diff[i]);
-        let d2 = Plane::from_vec(d2.width, d2.height, median5(&d2.data, d2.width, d2.height));
-        let diff = resize::linear(&d2, w, hh);
-        drop(d2);
-        // the offset locally (from open sky, carried into the edge) and what it should be
-        // (carried from the fully covered sky, at a larger scale)
-        let lp = local_level_by(w, hh, |i| diff.data[i], &ok, 2, Some(2.0 * sig_px));
-        let target = local_level_by(w, hh, |i| diff.data[i], &gd, 2, Some(24.0));
-        drop(diff);
-        for (i, v) in s.plane_mut(c)[n0..n1].iter_mut().enumerate() {
-            *v = (*v + wl[i] * (target.data[i] - lp.data[i])).max(0.0);
-        }
-    }
+/// `alpha * sky + (1 - alpha) * ground`.
+pub fn composite(sky: &Image, ground: &Image, alpha: &Plane<f32>) -> Image {
+    let n = alpha.len();
+    Image::from_planar(
+        sky.width,
+        sky.height,
+        3,
+        (0..3 * n)
+            .map(|j| {
+                let a = alpha.data[j % n];
+                sky.data[j] * a + ground.data[j] * (1.0 - a)
+            })
+            .collect(),
+    )
 }
 
 /// The sky and ground layers (Python `decompose_layers`). The stacked sky is consumed: the sky
@@ -183,18 +125,78 @@ pub fn decompose_layers(
     (s, ground_fill)
 }
 
-/// `alpha * sky + (1 - alpha) * ground`.
-pub fn composite(sky: &Image, ground: &Image, alpha: &Plane<f32>) -> Image {
-    let n = alpha.len();
-    Image::from_planar(
-        sky.width,
-        sky.height,
-        3,
-        (0..3 * n)
-            .map(|j| {
-                let a = alpha.data[j % n];
-                sky.data[j] * a + ground.data[j] * (1.0 - a)
-            })
-            .collect(),
-    )
+fn mask_rows(m: &Mask, r0: usize, r1: usize) -> Mask {
+    Mask::from_vec(m.width, r1 - r0, m.data[r0 * m.width..r1 * m.width].to_vec())
+}
+
+/// Even out the strip just above the skyline that only some frames saw (Python
+/// `_skyline_strip_fix`). With a tracker the ground moves between star-aligned frames, so the
+/// sky right above the ridge comes from a shrinking subset of frames, which see the glow at a
+/// different height above their own horizon: steps copying the ridge. The ground stack saw that
+/// sky with all its frames, so where the frame count drops, the sky's smooth background is moved
+/// to match the ground stack's, carrying the (sky - ground) offset over from nearby fully
+/// covered sky; stars and fine detail stay from the sky stack.
+pub fn skyline_strip_fix(s: &mut Image, ground: &Image, count: &Plane<f32>, alpha: &Plane<f32>, sig_px: f64) {
+    let (w, h) = (s.width, s.height);
+    let full = count.data.iter().copied().fold(f32::MIN, f32::max);
+    if full < 2.0 {
+        return;
+    }
+    let open_sky = alpha.map(|a| a > 0.98);
+    let good =
+        Mask::from_vec(w, h, (0..w * h).map(|i| open_sky.data[i] && count.data[i] >= full - 0.5).collect());
+    let low = open_sky.and_not(&good);
+    if low.count() < 100 || good.count() < 1000 {
+        return;
+    }
+    // only the strip's neighbourhood matters: work on its bounding rows
+    let low_rows: Vec<usize> = (0..h).filter(|&y| low.row(y).iter().any(|&b| b)).collect();
+    let pad = 200;
+    let r0 = low_rows[0].saturating_sub(pad);
+    let r1 = (low_rows[low_rows.len() - 1] + pad + 1).min(h);
+    let (ok, gd) = (mask_rows(&open_sky, r0, r1), mask_rows(&good, r0, r1));
+    let hh = r1 - r0;
+    let reach = 40.0f32;
+    let dist_in = distance_l2_3(&ok.not()); // px from open sky
+    let near: Vec<bool> = dist_in.data.iter().map(|&d| d <= reach).collect();
+    drop(dist_in);
+    let wl0 = Plane::from_vec(
+        w,
+        hh,
+        (0..w * hh).map(|i| if !gd.data[i] && near[i] { 1f32 } else { 0.0 }).collect(),
+    );
+    let wl: Vec<f32> = gaussian(&wl0, sig_px)
+        .data
+        .iter()
+        .zip(&near)
+        .map(|(&v, &n)| (v * 2.0).clamp(0.0, 1.0) * if n { 1.0 } else { 0.0 })
+        .collect();
+    drop(wl0);
+    // Every step is per channel, so the channels go one at a time (the same arithmetic as all
+    // three together, with a third of the temporaries), reading the strip's rows in place.
+    let (n0, n1) = (r0 * w, r1 * w);
+    for c in 0..3 {
+        let g_ = &ground.plane(c)[n0..n1];
+        // (S - G) in open sky only, filled elsewhere; stars removed with a median at half size
+        let mut diff: Vec<f32> = s.plane(c)[n0..n1].iter().zip(g_).map(|(a, b)| a - b).collect();
+        let filled = local_level_by(w, hh, |i| diff[i], &ok, 2, Some(8.0));
+        for (i, d) in diff.iter_mut().enumerate() {
+            if !ok.data[i] {
+                *d = filled.data[i];
+            }
+        }
+        drop(filled);
+        let d2 = resize::area_by(w, hh, w / 2, hh / 2, |i| diff[i]);
+        let d2 = Plane::from_vec(d2.width, d2.height, median5(&d2.data, d2.width, d2.height));
+        let diff = resize::linear(&d2, w, hh);
+        drop(d2);
+        // the offset locally (from open sky, carried into the edge) and what it should be
+        // (carried from the fully covered sky, at a larger scale)
+        let lp = local_level_by(w, hh, |i| diff.data[i], &ok, 2, Some(2.0 * sig_px));
+        let target = local_level_by(w, hh, |i| diff.data[i], &gd, 2, Some(24.0));
+        drop(diff);
+        for (i, v) in s.plane_mut(c)[n0..n1].iter_mut().enumerate() {
+            *v = (*v + wl[i] * (target.data[i] - lp.data[i])).max(0.0);
+        }
+    }
 }

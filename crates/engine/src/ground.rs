@@ -21,55 +21,10 @@ use crate::morph::{Kernel, dilate, erode};
 use crate::plane::{Mask, Plane};
 use crate::resize;
 
-/// All scales any ECC run uses.
-pub const SCALES: [usize; 4] = [16, 8, 4, 2];
 const SCALE_SETS: [&[usize]; 2] = [&[8, 4, 2], &[16, 8, 4, 2]];
 
-/// Log brightness at 1/s scale, stars removed (5x5 median), lightly smoothed.
-pub fn ground_prep(grey_full: &Plane<f32>, s: usize) -> Plane<f32> {
-    let (w, h) = (grey_full.width, grey_full.height);
-    let g = resize::area(grey_full, w / s, h / s).map(|v| v.max(1e-5).ln());
-    let g = Plane::from_vec(g.width, g.height, median5(&g.data, g.width, g.height));
-    gaussian(&g, 1.0)
-}
-
-/// Pixels near the sky/ground boundary at 1/s scale. Sized by the short side; shallow on the
-/// ground side (a lake's reflection below a thin treeline stays still on a tracker while the
-/// ground moves, and would pull the fit away from the silhouette); image borders excluded.
-pub fn horizon_band(sky: &Mask, s: usize) -> Mask {
-    let (h, w) = (sky.height, sky.width);
-    let m = resize::nearest(sky, w / s, h / s);
-    let short = h.min(w) as f64;
-    let r = 3usize.max((0.06 * short / s as f64) as usize);
-    let rg = 3usize.max((0.02 * short / s as f64) as usize);
-    let k = Kernel::ellipse(2 * r + 1, 2 * r + 1);
-    let kg = Kernel::ellipse(2 * rg + 1, 2 * rg + 1);
-    let mut band = dilate(&m, &kg).and_not(&erode(&m, &k));
-    let edge = 2usize.max((0.01 * w as f64 / s as f64) as usize);
-    let (bw, bh) = (band.width, band.height);
-    for y in 0..bh {
-        for x in 0..bw {
-            if y < edge || y >= bh.saturating_sub(edge) || x < edge || x >= bw.saturating_sub(edge) {
-                band.set(x, y, false);
-            }
-        }
-    }
-    band
-}
-
-/// A frame's `ground_prep` at every scale in [`SCALES`].
-pub struct Pyramid(BTreeMap<usize, Plane<f32>>);
-
-impl Pyramid {
-    pub fn new(img: &Image) -> Self {
-        let g = grey(img);
-        Self(SCALES.par_iter().map(|&s| (s, ground_prep(&g, s))).collect())
-    }
-
-    fn at(&self, s: usize) -> &Plane<f32> {
-        &self.0[&s]
-    }
-}
+/// All scales any ECC run uses.
+pub const SCALES: [usize; 4] = [16, 8, 4, 2];
 
 /// The reference frame's horizon band at every scale.
 pub struct Bands(BTreeMap<usize, Mask>);
@@ -78,6 +33,68 @@ impl Bands {
     pub fn new(sky_ref: &Mask) -> Self {
         Self(SCALES.par_iter().map(|&s| (s, horizon_band(sky_ref, s))).collect())
     }
+}
+
+/// One frame's ground alignment to the reference.
+#[derive(Clone, Debug)]
+pub struct GroundFit {
+    /// Reference coordinates → this frame's coordinates.
+    pub h: Mat3,
+    /// ECC score; NaN for the reference and for frames where every fit failed.
+    pub cc: f64,
+    /// Displacement of the point (w/2, 3h/4), px.
+    pub shift: f64,
+}
+
+/// A frame's `ground_prep` at every scale in [`SCALES`].
+pub struct Pyramid(BTreeMap<usize, Plane<f32>>);
+
+impl Pyramid {
+    fn at(&self, s: usize) -> &Plane<f32> {
+        &self.0[&s]
+    }
+
+    pub fn new(img: &Image) -> Self {
+        let g = grey(img);
+        Self(SCALES.par_iter().map(|&s| (s, ground_prep(&g, s))).collect())
+    }
+}
+
+/// Stage 11: align a single ground frame (an untracked exposure with a sharp horizon) to the
+/// reference. The starting guesses come from the end of the sequence nearest the frame (a
+/// tracker drifts steadily, so a frame shot before or after the batch is offset like the end
+/// frames): no shift, that end frame's fit, and one more step of its drift. `near` is the
+/// index of that end frame (or the reference when the frame was shot mid-sequence).
+pub fn align_ground_frame(
+    pyramids: &[Pyramid],
+    reference: usize,
+    frame: &Pyramid,
+    sky_ref: &Mask,
+    fits: &[GroundFit],
+    near: usize,
+) -> (Mat3, f64) {
+    let n = pyramids.len();
+    let bands = Bands::new(sky_ref);
+    let gnear = fits[near].h;
+    let mut inits = vec![gnear, IDENTITY];
+    let mut predict = gnear;
+    let step: isize = if near == n - 1 { 1 } else { -1 };
+    let prev = near as isize - step;
+    if near != reference && (0..n as isize).contains(&prev) {
+        // extrapolate the drift one more frame
+        let gp = fits[prev as usize].h;
+        predict = mul3(&mul3(&gnear, &inv3(&gp).unwrap_or(IDENTITY)), &gnear);
+        inits.insert(1, predict);
+    }
+    robust_ecc(
+        &pyramids[reference],
+        frame,
+        &bands,
+        (sky_ref.width, sky_ref.height),
+        &inits,
+        Some(&predict),
+        0.01,
+    )
 }
 
 /// ECC homography ref → img on the horizon band, in full-resolution coordinates.
@@ -114,6 +131,87 @@ pub fn ecc_align(
         }
     }
     Ok((scale_h(&h, *scales.last().unwrap() as f64, 1.0), cc))
+}
+
+/// Align every frame's ground to frame `reference`, walking outwards from it in both
+/// directions so each frame starts from its neighbour's fit (and a linear-drift prediction).
+/// `log` receives one line per frame, as the Python prints.
+pub fn ground_homographies(
+    pyramids: &[Pyramid],
+    reference: usize,
+    sky_ref: &Mask,
+    log: &mut dyn FnMut(String),
+) -> Vec<GroundFit> {
+    let (w, h) = (sky_ref.width, sky_ref.height);
+    let bands = Bands::new(sky_ref);
+    let n = pyramids.len();
+    let mut gs: BTreeMap<usize, Mat3> = BTreeMap::from([(reference, IDENTITY)]);
+    let mut fits: BTreeMap<usize, GroundFit> =
+        BTreeMap::from([(reference, GroundFit { h: IDENTITY, cc: f64::NAN, shift: 0.0 })]);
+    let (cx, cy) = (w as f64 / 2.0, h as f64 * 0.75);
+    for direction in [1isize, -1] {
+        let mut i = reference as isize;
+        while (0..n as isize).contains(&(i + direction)) {
+            let j = (i + direction) as usize;
+            let gi = gs[&(i as usize)];
+            let mut inits = vec![gi];
+            let k = i - direction;
+            let mut predict = gi;
+            // a tracker drifts steadily: predict j from the last step (k is in `gs` only once
+            // it has been aligned, as in Python's `k in Gs`)
+            if k >= 0
+                && k != i
+                && let Some(gk) = gs.get(&(k as usize))
+            {
+                predict = mul3(&mul3(&gi, &inv3(gk).unwrap_or(IDENTITY)), &gi);
+                inits.push(predict);
+            }
+            let (mut gj, cc) =
+                robust_ecc(&pyramids[reference], &pyramids[j], &bands, (w, h), &inits, Some(&predict), 0.01);
+            if cc.is_nan() {
+                gj = gi;
+            }
+            let (px, py) = apply(&gj, cx, cy);
+            let shift = (px - cx).hypot(py - cy);
+            log(format!("  ground {j:2}: shift {shift:5.1}px  (ecc {cc:.3})"));
+            gs.insert(j, gj);
+            fits.insert(j, GroundFit { h: gj, cc, shift });
+            i = j as isize;
+        }
+    }
+    fits.into_values().collect()
+}
+
+/// Log brightness at 1/s scale, stars removed (5x5 median), lightly smoothed.
+pub fn ground_prep(grey_full: &Plane<f32>, s: usize) -> Plane<f32> {
+    let (w, h) = (grey_full.width, grey_full.height);
+    let g = resize::area(grey_full, w / s, h / s).map(|v| v.max(1e-5).ln());
+    let g = Plane::from_vec(g.width, g.height, median5(&g.data, g.width, g.height));
+    gaussian(&g, 1.0)
+}
+
+/// Pixels near the sky/ground boundary at 1/s scale. Sized by the short side; shallow on the
+/// ground side (a lake's reflection below a thin treeline stays still on a tracker while the
+/// ground moves, and would pull the fit away from the silhouette); image borders excluded.
+pub fn horizon_band(sky: &Mask, s: usize) -> Mask {
+    let (h, w) = (sky.height, sky.width);
+    let m = resize::nearest(sky, w / s, h / s);
+    let short = h.min(w) as f64;
+    let r = 3usize.max((0.06 * short / s as f64) as usize);
+    let rg = 3usize.max((0.02 * short / s as f64) as usize);
+    let k = Kernel::ellipse(2 * r + 1, 2 * r + 1);
+    let kg = Kernel::ellipse(2 * rg + 1, 2 * rg + 1);
+    let mut band = dilate(&m, &kg).and_not(&erode(&m, &k));
+    let edge = 2usize.max((0.01 * w as f64 / s as f64) as usize);
+    let (bw, bh) = (band.width, band.height);
+    for y in 0..bh {
+        for x in 0..bw {
+            if y < edge || y >= bh.saturating_sub(edge) || x < edge || x >= bw.saturating_sub(edge) {
+                band.set(x, y, false);
+            }
+        }
+    }
+    band
 }
 
 /// ECC from several starting guesses, each from 1/8 and from 1/16 scale. Among the fits that
@@ -190,103 +288,6 @@ pub fn robust_ecc(
         }
         _ => first_best(&|f| f.1, true),
     }
-}
-
-/// One frame's ground alignment to the reference.
-#[derive(Clone, Debug)]
-pub struct GroundFit {
-    /// Reference coordinates → this frame's coordinates.
-    pub h: Mat3,
-    /// ECC score; NaN for the reference and for frames where every fit failed.
-    pub cc: f64,
-    /// Displacement of the point (w/2, 3h/4), px.
-    pub shift: f64,
-}
-
-/// Align every frame's ground to frame `reference`, walking outwards from it in both
-/// directions so each frame starts from its neighbour's fit (and a linear-drift prediction).
-/// `log` receives one line per frame, as the Python prints.
-pub fn ground_homographies(
-    pyramids: &[Pyramid],
-    reference: usize,
-    sky_ref: &Mask,
-    log: &mut dyn FnMut(String),
-) -> Vec<GroundFit> {
-    let (w, h) = (sky_ref.width, sky_ref.height);
-    let bands = Bands::new(sky_ref);
-    let n = pyramids.len();
-    let mut gs: BTreeMap<usize, Mat3> = BTreeMap::from([(reference, IDENTITY)]);
-    let mut fits: BTreeMap<usize, GroundFit> =
-        BTreeMap::from([(reference, GroundFit { h: IDENTITY, cc: f64::NAN, shift: 0.0 })]);
-    let (cx, cy) = (w as f64 / 2.0, h as f64 * 0.75);
-    for direction in [1isize, -1] {
-        let mut i = reference as isize;
-        while (0..n as isize).contains(&(i + direction)) {
-            let j = (i + direction) as usize;
-            let gi = gs[&(i as usize)];
-            let mut inits = vec![gi];
-            let k = i - direction;
-            let mut predict = gi;
-            // a tracker drifts steadily: predict j from the last step (k is in `gs` only once
-            // it has been aligned, as in Python's `k in Gs`)
-            if k >= 0
-                && k != i
-                && let Some(gk) = gs.get(&(k as usize))
-            {
-                predict = mul3(&mul3(&gi, &inv3(gk).unwrap_or(IDENTITY)), &gi);
-                inits.push(predict);
-            }
-            let (mut gj, cc) =
-                robust_ecc(&pyramids[reference], &pyramids[j], &bands, (w, h), &inits, Some(&predict), 0.01);
-            if cc.is_nan() {
-                gj = gi;
-            }
-            let (px, py) = apply(&gj, cx, cy);
-            let shift = (px - cx).hypot(py - cy);
-            log(format!("  ground {j:2}: shift {shift:5.1}px  (ecc {cc:.3})"));
-            gs.insert(j, gj);
-            fits.insert(j, GroundFit { h: gj, cc, shift });
-            i = j as isize;
-        }
-    }
-    fits.into_values().collect()
-}
-
-/// Stage 11: align a single ground frame (an untracked exposure with a sharp horizon) to the
-/// reference. The starting guesses come from the end of the sequence nearest the frame (a
-/// tracker drifts steadily, so a frame shot before or after the batch is offset like the end
-/// frames): no shift, that end frame's fit, and one more step of its drift. `near` is the
-/// index of that end frame (or the reference when the frame was shot mid-sequence).
-pub fn align_ground_frame(
-    pyramids: &[Pyramid],
-    reference: usize,
-    frame: &Pyramid,
-    sky_ref: &Mask,
-    fits: &[GroundFit],
-    near: usize,
-) -> (Mat3, f64) {
-    let n = pyramids.len();
-    let bands = Bands::new(sky_ref);
-    let gnear = fits[near].h;
-    let mut inits = vec![gnear, IDENTITY];
-    let mut predict = gnear;
-    let step: isize = if near == n - 1 { 1 } else { -1 };
-    let prev = near as isize - step;
-    if near != reference && (0..n as isize).contains(&prev) {
-        // extrapolate the drift one more frame
-        let gp = fits[prev as usize].h;
-        predict = mul3(&mul3(&gnear, &inv3(&gp).unwrap_or(IDENTITY)), &gnear);
-        inits.insert(1, predict);
-    }
-    robust_ecc(
-        &pyramids[reference],
-        frame,
-        &bands,
-        (sky_ref.width, sky_ref.height),
-        &inits,
-        Some(&predict),
-        0.01,
-    )
 }
 
 #[cfg(test)]

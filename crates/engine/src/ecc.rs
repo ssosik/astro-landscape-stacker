@@ -23,19 +23,63 @@ use crate::linalg::{Mat3, invert};
 use crate::plane::{Mask, Plane};
 use crate::warp::{bilinear, map_point, nearest_index};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Motion {
-    Affine,
-    Homography,
+const MAXP: usize = 8;
+
+#[derive(Clone)]
+struct Acc {
+    n: f64,
+    si: f64,
+    sii: f64,
+    st: f64,
+    stt: f64,
+    sit: f64,
+    /// upper triangle of J'J, row-major
+    hess: [f64; MAXP * MAXP],
+    ji: [f64; MAXP],
+    jm: [f64; MAXP],
+    jt: [f64; MAXP],
 }
 
-impl Motion {
-    fn params(self) -> usize {
-        match self {
-            Motion::Affine => 6,
-            Motion::Homography => 8,
+impl Acc {
+    fn add(mut self, o: Self) -> Self {
+        self.n += o.n;
+        self.si += o.si;
+        self.sii += o.sii;
+        self.st += o.st;
+        self.stt += o.stt;
+        self.sit += o.sit;
+        for (a, b) in self.hess.iter_mut().zip(o.hess) {
+            *a += b;
+        }
+        for k in 0..MAXP {
+            self.ji[k] += o.ji[k];
+            self.jm[k] += o.jm[k];
+            self.jt[k] += o.jt[k];
+        }
+        self
+    }
+
+    fn zero() -> Self {
+        Self {
+            n: 0.0,
+            si: 0.0,
+            sii: 0.0,
+            st: 0.0,
+            stt: 0.0,
+            sit: 0.0,
+            hess: [0.0; MAXP * MAXP],
+            ji: [0.0; MAXP],
+            jm: [0.0; MAXP],
+            jt: [0.0; MAXP],
         }
     }
+}
+
+/// Termination: at most `max_iter` iterations, or when the score changes by less than `eps`.
+#[derive(Clone, Copy, Debug)]
+pub struct Criteria {
+    pub max_iter: usize,
+    pub eps: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -56,6 +100,8 @@ pub enum EccError {
     Diverged,
 }
 
+impl std::error::Error for EccError {}
+
 impl std::fmt::Display for EccError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -65,64 +111,18 @@ impl std::fmt::Display for EccError {
     }
 }
 
-impl std::error::Error for EccError {}
-
-/// Termination: at most `max_iter` iterations, or when the score changes by less than `eps`.
-#[derive(Clone, Copy, Debug)]
-pub struct Criteria {
-    pub max_iter: usize,
-    pub eps: f64,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Motion {
+    Affine,
+    Homography,
 }
 
-const MAXP: usize = 8;
-
-#[derive(Clone)]
-struct Acc {
-    n: f64,
-    si: f64,
-    sii: f64,
-    st: f64,
-    stt: f64,
-    sit: f64,
-    /// upper triangle of J'J, row-major
-    hess: [f64; MAXP * MAXP],
-    ji: [f64; MAXP],
-    jm: [f64; MAXP],
-    jt: [f64; MAXP],
-}
-
-impl Acc {
-    fn zero() -> Self {
-        Self {
-            n: 0.0,
-            si: 0.0,
-            sii: 0.0,
-            st: 0.0,
-            stt: 0.0,
-            sit: 0.0,
-            hess: [0.0; MAXP * MAXP],
-            ji: [0.0; MAXP],
-            jm: [0.0; MAXP],
-            jt: [0.0; MAXP],
+impl Motion {
+    fn params(self) -> usize {
+        match self {
+            Motion::Affine => 6,
+            Motion::Homography => 8,
         }
-    }
-
-    fn add(mut self, o: Self) -> Self {
-        self.n += o.n;
-        self.si += o.si;
-        self.sii += o.sii;
-        self.st += o.st;
-        self.stt += o.stt;
-        self.sit += o.sit;
-        for (a, b) in self.hess.iter_mut().zip(o.hess) {
-            *a += b;
-        }
-        for k in 0..MAXP {
-            self.ji[k] += o.ji[k];
-            self.jm[k] += o.jm[k];
-            self.jt[k] += o.jt[k];
-        }
-        self
     }
 }
 
@@ -310,22 +310,15 @@ mod tests {
     use crate::linalg::inv3;
     use crate::warp::warp_linear;
 
-    /// Smooth random texture (sum of sinusoids), so ECC has gradients everywhere.
-    fn texture(w: usize, h: usize) -> Plane<f32> {
-        let data = (0..w * h)
-            .map(|i| {
-                let (x, y) = ((i % w) as f32, (i / w) as f32);
-                (x * 0.21).sin()
-                    + (y * 0.17).cos()
-                    + (x * 0.05 + y * 0.09).sin() * 2.0
-                    + ((x - y) * 0.13).cos()
-            })
-            .collect();
-        Plane::from_vec(w, h, data)
-    }
-
-    fn crit() -> Criteria {
-        Criteria { max_iter: 100, eps: 1e-7 }
+    #[test]
+    fn affine_matches_opencv() {
+        check(
+            [[1.01, -0.02, 1.7], [0.015, 0.99, -1.2], [0.0, 0.0, 1.0]],
+            Motion::Affine,
+            None,
+            [[1.0097119, -0.0205795, 1.7720492], [0.0158941, 0.9875907, -1.140958], [0.0, 0.0, 1.0]],
+            0.99924538,
+        );
     }
 
     /// input = template warped so that input(M x) = template(x), then aligned from the
@@ -346,15 +339,16 @@ mod tests {
         assert!((r.rho - opencv_rho).abs() < 1e-6, "rho {} vs {opencv_rho}", r.rho);
     }
 
+    fn crit() -> Criteria {
+        Criteria { max_iter: 100, eps: 1e-7 }
+    }
+
     #[test]
-    fn affine_matches_opencv() {
-        check(
-            [[1.01, -0.02, 1.7], [0.015, 0.99, -1.2], [0.0, 0.0, 1.0]],
-            Motion::Affine,
-            None,
-            [[1.0097119, -0.0205795, 1.7720492], [0.0158941, 0.9875907, -1.140958], [0.0, 0.0, 1.0]],
-            0.99924538,
-        );
+    fn empty_mask_is_an_error() {
+        let t = texture(40, 30);
+        let none = Mask::filled(40, 30, false);
+        let r = find_transform_ecc(&t, &t, &crate::linalg::IDENTITY, Motion::Affine, crit(), Some(&none));
+        assert!(r.is_err());
     }
 
     #[test]
@@ -378,11 +372,17 @@ mod tests {
         );
     }
 
-    #[test]
-    fn empty_mask_is_an_error() {
-        let t = texture(40, 30);
-        let none = Mask::filled(40, 30, false);
-        let r = find_transform_ecc(&t, &t, &crate::linalg::IDENTITY, Motion::Affine, crit(), Some(&none));
-        assert!(r.is_err());
+    /// Smooth random texture (sum of sinusoids), so ECC has gradients everywhere.
+    fn texture(w: usize, h: usize) -> Plane<f32> {
+        let data = (0..w * h)
+            .map(|i| {
+                let (x, y) = ((i % w) as f32, (i / w) as f32);
+                (x * 0.21).sin()
+                    + (y * 0.17).cos()
+                    + (x * 0.05 + y * 0.09).sin() * 2.0
+                    + ((x - y) * 0.13).cos()
+            })
+            .collect();
+        Plane::from_vec(w, h, data)
     }
 }

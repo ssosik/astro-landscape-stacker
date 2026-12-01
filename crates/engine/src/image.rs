@@ -16,15 +16,6 @@ pub struct Image {
 }
 
 impl Image {
-    pub fn new(width: usize, height: usize, channels: usize) -> Self {
-        Self { width, height, channels, data: vec![0.0; width * height * channels].into() }
-    }
-
-    pub fn from_planar(width: usize, height: usize, channels: usize, data: Vec<f32>) -> Self {
-        assert_eq!(data.len(), width * height * channels, "planar buffer size");
-        Self { width, height, channels, data: data.into() }
-    }
-
     /// Build from interleaved samples (`[r, g, b, r, g, b, ...]`), mapping each with `f`.
     pub fn from_interleaved<T: Copy + Sync>(
         width: usize,
@@ -44,6 +35,11 @@ impl Image {
         img
     }
 
+    pub fn from_planar(width: usize, height: usize, channels: usize, data: Vec<f32>) -> Self {
+        assert_eq!(data.len(), width * height * channels, "planar buffer size");
+        Self { width, height, channels, data: data.into() }
+    }
+
     /// Move the samples into a memory-mapped temp file in `scratch` (no change without one), so
     /// the OS can page them out. The values are unchanged.
     pub fn into_scratch(self, scratch: Option<&std::path::Path>) -> std::io::Result<Self> {
@@ -54,32 +50,8 @@ impl Image {
         Ok(Self { data, ..self })
     }
 
-    pub fn pixels(&self) -> usize {
-        self.width * self.height
-    }
-
-    pub fn plane(&self, c: usize) -> &[f32] {
-        let n = self.pixels();
-        &self.data[c * n..(c + 1) * n]
-    }
-
-    pub fn plane_mut(&mut self, c: usize) -> &mut [f32] {
-        let n = self.pixels();
-        &mut self.data[c * n..(c + 1) * n]
-    }
-
-    /// Interleave into `T` samples with `f` (for encoders that want chunky pixels).
-    pub fn to_interleaved<T: Copy + Default + Send>(&self, f: impl Fn(f32) -> T + Sync) -> Vec<T> {
-        let (n, ch) = (self.pixels(), self.channels);
-        let mut out = vec![T::default(); n * ch];
-        out.par_chunks_mut(self.width * ch).enumerate().for_each(|(y, row)| {
-            for x in 0..self.width {
-                for c in 0..ch {
-                    row[x * ch + c] = f(self.data[c * n + y * self.width + x]);
-                }
-            }
-        });
-        out
+    pub fn new(width: usize, height: usize, channels: usize) -> Self {
+        Self { width, height, channels, data: vec![0.0; width * height * channels].into() }
     }
 
     /// Rotate/flip to upright from an EXIF/TIFF orientation value (1–8). Other values are a
@@ -118,15 +90,39 @@ impl Image {
         }
         out
     }
+
+    pub fn pixels(&self) -> usize {
+        self.width * self.height
+    }
+
+    pub fn plane(&self, c: usize) -> &[f32] {
+        let n = self.pixels();
+        &self.data[c * n..(c + 1) * n]
+    }
+
+    pub fn plane_mut(&mut self, c: usize) -> &mut [f32] {
+        let n = self.pixels();
+        &mut self.data[c * n..(c + 1) * n]
+    }
+
+    /// Interleave into `T` samples with `f` (for encoders that want chunky pixels).
+    pub fn to_interleaved<T: Copy + Default + Send>(&self, f: impl Fn(f32) -> T + Sync) -> Vec<T> {
+        let (n, ch) = (self.pixels(), self.channels);
+        let mut out = vec![T::default(); n * ch];
+        out.par_chunks_mut(self.width * ch).enumerate().for_each(|(y, row)| {
+            for x in 0..self.width {
+                for c in 0..ch {
+                    row[x * ch + c] = f(self.data[c * n + y * self.width + x]);
+                }
+            }
+        });
+        out
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn numbered(w: usize, h: usize) -> Image {
-        Image::from_planar(w, h, 1, (0..w * h).map(|v| v as f32).collect())
-    }
 
     #[test]
     fn interleave_round_trip() {
@@ -134,6 +130,19 @@ mod tests {
         let img = Image::from_interleaved(2, 3, 3, &src, f32::from);
         assert_eq!(img.plane(1), &[1.0, 4.0, 7.0, 10.0, 13.0, 16.0]);
         assert_eq!(img.to_interleaved(|v| v as u16), src);
+    }
+
+    fn numbered(w: usize, h: usize) -> Image {
+        Image::from_planar(w, h, 1, (0..w * h).map(|v| v as f32).collect())
+    }
+
+    #[test]
+    fn orientation_3_and_back() {
+        let img = numbered(3, 2);
+        assert_eq!(img.clone().oriented(3).data, vec![5.0, 4.0, 3.0, 2.0, 1.0, 0.0]);
+        assert_eq!(img.clone().oriented(3).oriented(3), img);
+        // 6 then 8 is the identity
+        assert_eq!(img.clone().oriented(6).oriented(8), img);
     }
 
     #[test]
@@ -150,14 +159,5 @@ mod tests {
     fn orientation_8_turns_counter_clockwise() {
         let img = numbered(3, 2).oriented(8);
         assert_eq!(img.data, vec![2.0, 5.0, 1.0, 4.0, 0.0, 3.0]);
-    }
-
-    #[test]
-    fn orientation_3_and_back() {
-        let img = numbered(3, 2);
-        assert_eq!(img.clone().oriented(3).data, vec![5.0, 4.0, 3.0, 2.0, 1.0, 0.0]);
-        assert_eq!(img.clone().oriented(3).oriented(3), img);
-        // 6 then 8 is the identity
-        assert_eq!(img.clone().oriented(6).oriented(8), img);
     }
 }

@@ -11,10 +11,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn workspace() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 fn astro_stack(args: &[&str]) -> std::process::Output {
     let out = Command::new(env!("CARGO_BIN_EXE_astro-stack")).args(args).output().expect("run astro-stack");
     eprintln!(
@@ -26,28 +22,18 @@ fn astro_stack(args: &[&str]) -> std::process::Output {
     out
 }
 
-/// Stack `inputs` into a temporary folder and run the parity check against `reference`.
-fn stack_and_compare(inputs: &[String], reference: &Path, prefix: &str, p99_sky: f32, p99_ground: f32) {
-    let tmp = tempfile::tempdir().unwrap();
-    let out = tmp.path().join(format!("{prefix}.tif"));
-    let mut args: Vec<&str> = inputs.iter().map(String::as_str).collect();
-    let out_s = out.to_string_lossy().into_owned();
-    args.extend(["-o", &out_s, "--parts"]);
-    let mut full = vec!["stack"];
-    full.extend(args);
-    assert!(astro_stack(&full).status.success(), "stack failed");
-    let result = tmp.path().join(prefix).to_string_lossy().into_owned();
-    let (sky, ground) = (p99_sky.to_string(), p99_ground.to_string());
-    let r = astro_stack(&[
-        "parity",
-        &result,
-        &reference.to_string_lossy(),
-        "--max-p99-sky",
-        &sky,
-        "--max-p99-ground",
-        &ground,
-    ]);
-    assert!(r.status.success(), "parity bars missed");
+#[test]
+#[ignore = "full size, needs testdata/batch03b"]
+fn batch03b_matches_reference() {
+    // measured: p99 4.1e-5 / 3.3e-5
+    full_size("batch03b", "reference/A7400472_stacked", 2e-4, 2e-4);
+}
+
+#[test]
+#[ignore = "full size, needs testdata/batch06a"]
+fn batch06a_matches_reference() {
+    // measured against the regenerated reference: p99 8.2e-5 / 1.1e-4
+    full_size("batch06a", "reference/A7400513-mwstack", 4e-4, 5e-4);
 }
 
 #[test]
@@ -83,16 +69,30 @@ fn full_size(batch: &str, reference: &str, p99_sky: f32, p99_ground: f32) {
     );
 }
 
-#[test]
-#[ignore = "full size, needs testdata/batch03b"]
-fn batch03b_matches_reference() {
-    // measured: p99 4.1e-5 / 3.3e-5
-    full_size("batch03b", "reference/A7400472_stacked", 2e-4, 2e-4);
+/// Stack `inputs` into a temporary folder and run the parity check against `reference`.
+fn stack_and_compare(inputs: &[String], reference: &Path, prefix: &str, p99_sky: f32, p99_ground: f32) {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join(format!("{prefix}.tif"));
+    let mut args: Vec<&str> = inputs.iter().map(String::as_str).collect();
+    let out_s = out.to_string_lossy().into_owned();
+    args.extend(["-o", &out_s, "--parts"]);
+    let mut full = vec!["stack"];
+    full.extend(args);
+    assert!(astro_stack(&full).status.success(), "stack failed");
+    let result = tmp.path().join(prefix).to_string_lossy().into_owned();
+    let (sky, ground) = (p99_sky.to_string(), p99_ground.to_string());
+    let r = astro_stack(&[
+        "parity",
+        &result,
+        &reference.to_string_lossy(),
+        "--max-p99-sky",
+        &sky,
+        "--max-p99-ground",
+        &ground,
+    ]);
+    assert!(r.status.success(), "parity bars missed");
 }
 
-#[test]
-#[ignore = "full size, needs testdata/batch06a"]
-fn batch06a_matches_reference() {
-    // measured against the regenerated reference: p99 8.2e-5 / 1.1e-4
-    full_size("batch06a", "reference/A7400513-mwstack", 4e-4, 5e-4);
+fn workspace() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }

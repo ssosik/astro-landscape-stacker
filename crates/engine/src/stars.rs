@@ -23,6 +23,92 @@ use crate::phasecorr::phase_correlate;
 use crate::plane::{Mask, Plane};
 use crate::resize;
 
+/// Stars per frame and each frame's sky fit (None for the reference).
+pub struct SkyAlignment {
+    pub stars: Vec<Vec<Star>>,
+    pub fits: Vec<Option<SkyFit>>,
+}
+
+/// One frame's sky alignment to the reference.
+#[derive(Clone, Debug)]
+pub struct SkyFit {
+    pub warp: SkyWarp,
+    /// Stars kept by the residual fit, and their rms residual (px).
+    pub n_stars: usize,
+    pub rms: f64,
+    /// Displacement of the frame centre (px).
+    pub shift: f64,
+}
+
+/// Reference → frame mapping: homography plus a cubic polynomial residual (Python `Warp`).
+#[derive(Clone, Debug)]
+pub struct SkyWarp {
+    pub h: Mat3,
+    pub width: usize,
+    pub height: usize,
+    pub cx: [f64; 10],
+    pub cy: [f64; 10],
+}
+
+impl SkyWarp {
+    /// Basis at a star position; computed in `f32` like the Python (float32 star coordinates).
+    fn basis_f32(&self, x: f32, y: f32) -> [f64; 10] {
+        let u = x / self.width as f32 * 2.0 - 1.0;
+        let v = y / self.height as f32 * 2.0 - 1.0;
+        [1.0, u, v, u * u, u * v, v * v, u * u * u, u * u * v, u * v * v, v * v * v].map(|b| b as f64)
+    }
+
+    /// Fit the residual to matched pairs with 3 rounds of outlier rejection
+    /// (`e < max(3 * 1.4826 * median(e), 0.5)`). Returns (rms of kept pairs, kept count).
+    pub fn fit_residual(&mut self, src: &[Pt], dst: &[Pt]) -> (f64, usize) {
+        let n = src.len();
+        let b: Vec<[f64; 10]> = src.iter().map(|p| self.basis_f32(p.0, p.1)).collect();
+        let r: Vec<(f64, f64)> = src
+            .iter()
+            .zip(dst)
+            .map(|(s, d)| {
+                let (px, py) = apply(&self.h, s.0 as f64, s.1 as f64);
+                (d.0 as f64 - px, d.1 as f64 - py)
+            })
+            .collect();
+        let mut keep = vec![true; n];
+        let mut e = vec![0f64; n];
+        for _ in 0..3 {
+            self.cx = lstsq(&b, &r.iter().map(|v| v.0).collect::<Vec<_>>(), &keep);
+            self.cy = lstsq(&b, &r.iter().map(|v| v.1).collect::<Vec<_>>(), &keep);
+            for i in 0..n {
+                let fx: f64 = b[i].iter().zip(&self.cx).map(|(a, c)| a * c).sum();
+                let fy: f64 = b[i].iter().zip(&self.cy).map(|(a, c)| a * c).sum();
+                e[i] = (r[i].0 - fx).hypot(r[i].1 - fy);
+            }
+            let mut kept: Vec<f32> =
+                e.iter().zip(&keep).filter(|(_, k)| **k).map(|(v, _)| *v as f32).collect();
+            let med = if kept.is_empty() { 0.0 } else { median_inplace(&mut kept) as f64 };
+            let lim = (3.0 * med * 1.4826).max(0.5);
+            for i in 0..n {
+                keep[i] = e[i] < lim;
+            }
+        }
+        let kept: Vec<f64> = e.iter().zip(&keep).filter(|(_, k)| **k).map(|(v, _)| v * v).collect();
+        let rms =
+            if kept.is_empty() { f64::NAN } else { (kept.iter().sum::<f64>() / kept.len() as f64).sqrt() };
+        (rms, kept.len())
+    }
+
+    /// Frame coordinates of reference pixel (x, y).
+    pub fn map(&self, x: f64, y: f64) -> (f64, f64) {
+        let (px, py) = apply(&self.h, x, y);
+        let b = basis(x / self.width as f64 * 2.0 - 1.0, y / self.height as f64 * 2.0 - 1.0);
+        let fx: f64 = b.iter().zip(&self.cx).map(|(a, c)| a * c).sum();
+        let fy: f64 = b.iter().zip(&self.cy).map(|(a, c)| a * c).sum();
+        (px + fx, py + fy)
+    }
+
+    pub fn new(h: Mat3, width: usize, height: usize) -> Self {
+        Self { h, width, height, cx: [0.0; 10], cy: [0.0; 10] }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Star {
     pub x: f32,
@@ -30,19 +116,8 @@ pub struct Star {
     pub flux: f32,
 }
 
-/// Where stars are looked for in a frame: its sky, eroded 30 px from the skyline (61x61), and
-/// not within 40 px of the frame edge.
-pub fn star_region(sky: &Mask) -> Mask {
-    let mut r = erode(sky, &Kernel::rect(61, 61));
-    let (w, h) = (r.width, r.height);
-    for y in 0..h {
-        for x in 0..w {
-            if y < 40 || y + 40 >= h || x < 40 || x + 40 >= w {
-                r.set(x, y, false);
-            }
-        }
-    }
-    r
+fn basis(u: f64, v: f64) -> [f64; 10] {
+    [1.0, u, v, u * u, u * v, v * v, u * u * u, u * u * v, u * v * v, v * v * v]
 }
 
 /// The brightest point sources (up to `n_max`) inside `region`: background removed (median
@@ -106,6 +181,42 @@ pub fn detect_stars(img: &Image, region: &Mask, n_max: usize) -> Vec<Star> {
     out
 }
 
+/// Match with tolerance `tols[0]`, fit (RANSAC, threshold max(1.5, tol / 4)), and repeat
+/// with each tighter tolerance.
+pub fn fit_homography(src: &[Star], dst: &[Star], h0: &Mat3, tols: &[f64]) -> Result<Mat3, String> {
+    let mut h = *h0;
+    for &tol in tols {
+        let (a, b) = match_stars(src, dst, &h, tol);
+        if a.len() < 12 {
+            return Err(format!("only {} star matches at tol {tol}px", a.len()));
+        }
+        h = find_homography_ransac(&a, &b, (tol / 4.0).max(1.5))
+            .ok_or_else(|| format!("no homography from {} matches at tol {tol}px", a.len()))?;
+    }
+    Ok(h)
+}
+
+/// Least squares `B c = y` over the rows with `keep`, via the normal equations.
+fn lstsq(b: &[[f64; 10]], y: &[f64], keep: &[bool]) -> [f64; 10] {
+    let mut ata = [0f64; 100];
+    let mut aty = [0f64; 10];
+    for ((row, &v), &k) in b.iter().zip(y).zip(keep) {
+        if !k {
+            continue;
+        }
+        for i in 0..10 {
+            aty[i] += row[i] * v;
+            for j in 0..10 {
+                ata[i * 10 + j] += row[i] * row[j];
+            }
+        }
+    }
+    match crate::linalg::invert(&ata, 10) {
+        Some(inv) => std::array::from_fn(|i| (0..10).map(|j| inv[i * 10 + j] * aty[j]).sum()),
+        None => [0.0; 10],
+    }
+}
+
 /// Pairs (src_i, dst_j) whose predicted position `h0(src_i)` lies within `tol` px of a dst
 /// star (the nearest one), in src order. Several src stars may pair with one dst star, as with
 /// `cKDTree.query(distance_upper_bound=tol)`.
@@ -140,151 +251,6 @@ pub fn match_stars(src: &[Star], dst: &[Star], h0: &Mat3, tol: f64) -> (Vec<Pt>,
         }
     }
     (a, b)
-}
-
-/// Initial shift a → b: phase correlation of star maps rendered at 1/4 scale (each star a
-/// `log1p(flux)` spike, blurred with sigma 1.5).
-pub fn translation_guess(a: &[Star], b: &[Star], size: (usize, usize)) -> Mat3 {
-    let (w, h) = size;
-    let s = 4usize;
-    let render = |st: &[Star]| {
-        let (rw, rh) = (w / s, h / s);
-        let mut im = Plane::filled(rw, rh, 0f32);
-        for p in st {
-            let x = ((p.x / s as f32) as i64).clamp(0, rw as i64 - 1) as usize;
-            let y = ((p.y / s as f32) as i64).clamp(0, rh as i64 - 1) as usize;
-            im.data[y * rw + x] += p.flux.ln_1p();
-        }
-        gaussian(&im, 1.5)
-    };
-    let (dx, dy) = phase_correlate(&render(a), &render(b));
-    [[1.0, 0.0, dx * s as f64], [0.0, 1.0, dy * s as f64], [0.0, 0.0, 1.0]]
-}
-
-/// Match with tolerance `tols[0]`, fit (RANSAC, threshold max(1.5, tol / 4)), and repeat
-/// with each tighter tolerance.
-pub fn fit_homography(src: &[Star], dst: &[Star], h0: &Mat3, tols: &[f64]) -> Result<Mat3, String> {
-    let mut h = *h0;
-    for &tol in tols {
-        let (a, b) = match_stars(src, dst, &h, tol);
-        if a.len() < 12 {
-            return Err(format!("only {} star matches at tol {tol}px", a.len()));
-        }
-        h = find_homography_ransac(&a, &b, (tol / 4.0).max(1.5))
-            .ok_or_else(|| format!("no homography from {} matches at tol {tol}px", a.len()))?;
-    }
-    Ok(h)
-}
-
-/// Reference → frame mapping: homography plus a cubic polynomial residual (Python `Warp`).
-#[derive(Clone, Debug)]
-pub struct SkyWarp {
-    pub h: Mat3,
-    pub width: usize,
-    pub height: usize,
-    pub cx: [f64; 10],
-    pub cy: [f64; 10],
-}
-
-fn basis(u: f64, v: f64) -> [f64; 10] {
-    [1.0, u, v, u * u, u * v, v * v, u * u * u, u * u * v, u * v * v, v * v * v]
-}
-
-impl SkyWarp {
-    pub fn new(h: Mat3, width: usize, height: usize) -> Self {
-        Self { h, width, height, cx: [0.0; 10], cy: [0.0; 10] }
-    }
-
-    /// Basis at a star position; computed in `f32` like the Python (float32 star coordinates).
-    fn basis_f32(&self, x: f32, y: f32) -> [f64; 10] {
-        let u = x / self.width as f32 * 2.0 - 1.0;
-        let v = y / self.height as f32 * 2.0 - 1.0;
-        [1.0, u, v, u * u, u * v, v * v, u * u * u, u * u * v, u * v * v, v * v * v].map(|b| b as f64)
-    }
-
-    /// Fit the residual to matched pairs with 3 rounds of outlier rejection
-    /// (`e < max(3 * 1.4826 * median(e), 0.5)`). Returns (rms of kept pairs, kept count).
-    pub fn fit_residual(&mut self, src: &[Pt], dst: &[Pt]) -> (f64, usize) {
-        let n = src.len();
-        let b: Vec<[f64; 10]> = src.iter().map(|p| self.basis_f32(p.0, p.1)).collect();
-        let r: Vec<(f64, f64)> = src
-            .iter()
-            .zip(dst)
-            .map(|(s, d)| {
-                let (px, py) = apply(&self.h, s.0 as f64, s.1 as f64);
-                (d.0 as f64 - px, d.1 as f64 - py)
-            })
-            .collect();
-        let mut keep = vec![true; n];
-        let mut e = vec![0f64; n];
-        for _ in 0..3 {
-            self.cx = lstsq(&b, &r.iter().map(|v| v.0).collect::<Vec<_>>(), &keep);
-            self.cy = lstsq(&b, &r.iter().map(|v| v.1).collect::<Vec<_>>(), &keep);
-            for i in 0..n {
-                let fx: f64 = b[i].iter().zip(&self.cx).map(|(a, c)| a * c).sum();
-                let fy: f64 = b[i].iter().zip(&self.cy).map(|(a, c)| a * c).sum();
-                e[i] = (r[i].0 - fx).hypot(r[i].1 - fy);
-            }
-            let mut kept: Vec<f32> =
-                e.iter().zip(&keep).filter(|(_, k)| **k).map(|(v, _)| *v as f32).collect();
-            let med = if kept.is_empty() { 0.0 } else { median_inplace(&mut kept) as f64 };
-            let lim = (3.0 * med * 1.4826).max(0.5);
-            for i in 0..n {
-                keep[i] = e[i] < lim;
-            }
-        }
-        let kept: Vec<f64> = e.iter().zip(&keep).filter(|(_, k)| **k).map(|(v, _)| v * v).collect();
-        let rms =
-            if kept.is_empty() { f64::NAN } else { (kept.iter().sum::<f64>() / kept.len() as f64).sqrt() };
-        (rms, kept.len())
-    }
-
-    /// Frame coordinates of reference pixel (x, y).
-    pub fn map(&self, x: f64, y: f64) -> (f64, f64) {
-        let (px, py) = apply(&self.h, x, y);
-        let b = basis(x / self.width as f64 * 2.0 - 1.0, y / self.height as f64 * 2.0 - 1.0);
-        let fx: f64 = b.iter().zip(&self.cx).map(|(a, c)| a * c).sum();
-        let fy: f64 = b.iter().zip(&self.cy).map(|(a, c)| a * c).sum();
-        (px + fx, py + fy)
-    }
-}
-
-/// Least squares `B c = y` over the rows with `keep`, via the normal equations.
-fn lstsq(b: &[[f64; 10]], y: &[f64], keep: &[bool]) -> [f64; 10] {
-    let mut ata = [0f64; 100];
-    let mut aty = [0f64; 10];
-    for ((row, &v), &k) in b.iter().zip(y).zip(keep) {
-        if !k {
-            continue;
-        }
-        for i in 0..10 {
-            aty[i] += row[i] * v;
-            for j in 0..10 {
-                ata[i * 10 + j] += row[i] * row[j];
-            }
-        }
-    }
-    match crate::linalg::invert(&ata, 10) {
-        Some(inv) => std::array::from_fn(|i| (0..10).map(|j| inv[i * 10 + j] * aty[j]).sum()),
-        None => [0.0; 10],
-    }
-}
-
-/// One frame's sky alignment to the reference.
-#[derive(Clone, Debug)]
-pub struct SkyFit {
-    pub warp: SkyWarp,
-    /// Stars kept by the residual fit, and their rms residual (px).
-    pub n_stars: usize,
-    pub rms: f64,
-    /// Displacement of the frame centre (px).
-    pub shift: f64,
-}
-
-/// Stars per frame and each frame's sky fit (None for the reference).
-pub struct SkyAlignment {
-    pub stars: Vec<Vec<Star>>,
-    pub fits: Vec<Option<SkyFit>>,
 }
 
 /// Detect stars in every frame (inside each frame's own sky, `sky_masks`), chain neighbour
@@ -355,9 +321,72 @@ pub fn sky_alignment(
     Ok(SkyAlignment { stars, fits })
 }
 
+/// Where stars are looked for in a frame: its sky, eroded 30 px from the skyline (61x61), and
+/// not within 40 px of the frame edge.
+pub fn star_region(sky: &Mask) -> Mask {
+    let mut r = erode(sky, &Kernel::rect(61, 61));
+    let (w, h) = (r.width, r.height);
+    for y in 0..h {
+        for x in 0..w {
+            if y < 40 || y + 40 >= h || x < 40 || x + 40 >= w {
+                r.set(x, y, false);
+            }
+        }
+    }
+    r
+}
+
+/// Initial shift a → b: phase correlation of star maps rendered at 1/4 scale (each star a
+/// `log1p(flux)` spike, blurred with sigma 1.5).
+pub fn translation_guess(a: &[Star], b: &[Star], size: (usize, usize)) -> Mat3 {
+    let (w, h) = size;
+    let s = 4usize;
+    let render = |st: &[Star]| {
+        let (rw, rh) = (w / s, h / s);
+        let mut im = Plane::filled(rw, rh, 0f32);
+        for p in st {
+            let x = ((p.x / s as f32) as i64).clamp(0, rw as i64 - 1) as usize;
+            let y = ((p.y / s as f32) as i64).clamp(0, rh as i64 - 1) as usize;
+            im.data[y * rw + x] += p.flux.ln_1p();
+        }
+        gaussian(&im, 1.5)
+    };
+    let (dx, dy) = phase_correlate(&render(a), &render(b));
+    [[1.0, 0.0, dx * s as f64], [0.0, 1.0, dy * s as f64], [0.0, 0.0, 1.0]]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aligns_shifted_frame() {
+        let (a, _) = star_frame(400, 300, (0.0, 0.0));
+        let (b, _) = star_frame(400, 300, (7.3, -4.6));
+        let sky = vec![Mask::filled(400, 300, true); 2];
+        let al = sky_alignment(&[a, b], 0, &sky, &mut |_| {}).unwrap();
+        let f = al.fits[1].as_ref().unwrap();
+        let (x, y) = f.warp.map(200.0, 150.0);
+        assert!((x - 207.3).abs() < 0.1 && (y - 145.4).abs() < 0.1, "({x}, {y})");
+        assert!(f.rms < 0.1, "rms {}", f.rms);
+    }
+
+    #[test]
+    fn detects_and_centroids_stars() {
+        let (img, pos) = star_frame(400, 300, (0.0, 0.0));
+        let region = star_region(&Mask::filled(400, 300, true));
+        let st = detect_stars(&img, &region, 2500);
+        // every detected star is a true star, centroided to well under a pixel
+        let mut close = 0;
+        for s in &st {
+            let d = pos.iter().map(|p| (p.0 - s.x as f64).hypot(p.1 - s.y as f64)).fold(f64::MAX, f64::min);
+            if d < 0.3 {
+                close += 1;
+            }
+        }
+        assert!(st.len() > 150, "{} stars", st.len());
+        assert!(close as f64 > 0.9 * st.len() as f64, "{close} of {}", st.len());
+    }
 
     /// A frame with Gaussian stars at known positions (moved by `shift`) on a sky gradient.
     fn star_frame(w: usize, h: usize, shift: (f64, f64)) -> (Image, Vec<(f64, f64)>) {
@@ -383,34 +412,5 @@ mod tests {
             }
         }
         (img, pos)
-    }
-
-    #[test]
-    fn detects_and_centroids_stars() {
-        let (img, pos) = star_frame(400, 300, (0.0, 0.0));
-        let region = star_region(&Mask::filled(400, 300, true));
-        let st = detect_stars(&img, &region, 2500);
-        // every detected star is a true star, centroided to well under a pixel
-        let mut close = 0;
-        for s in &st {
-            let d = pos.iter().map(|p| (p.0 - s.x as f64).hypot(p.1 - s.y as f64)).fold(f64::MAX, f64::min);
-            if d < 0.3 {
-                close += 1;
-            }
-        }
-        assert!(st.len() > 150, "{} stars", st.len());
-        assert!(close as f64 > 0.9 * st.len() as f64, "{close} of {}", st.len());
-    }
-
-    #[test]
-    fn aligns_shifted_frame() {
-        let (a, _) = star_frame(400, 300, (0.0, 0.0));
-        let (b, _) = star_frame(400, 300, (7.3, -4.6));
-        let sky = vec![Mask::filled(400, 300, true); 2];
-        let al = sky_alignment(&[a, b], 0, &sky, &mut |_| {}).unwrap();
-        let f = al.fits[1].as_ref().unwrap();
-        let (x, y) = f.warp.map(200.0, 150.0);
-        assert!((x - 207.3).abs() < 0.1 && (y - 145.4).abs() < 0.1, "({x}, {y})");
-        assert!(f.rms < 0.1, "rms {}", f.rms);
     }
 }
