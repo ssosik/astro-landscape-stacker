@@ -5,15 +5,19 @@
 //! stage-by-stage mapping.
 
 pub mod blur;
+pub mod ecc;
 pub mod filters;
+pub mod ground;
 pub mod hotpix;
 pub mod image;
 pub mod label;
+pub mod linalg;
 pub mod mask;
 pub mod morph;
 pub mod plane;
 pub mod resize;
 pub mod stats;
+pub mod warp;
 
 pub use image::Image;
 pub use plane::{Mask, Plane};

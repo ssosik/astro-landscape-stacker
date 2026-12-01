@@ -39,7 +39,27 @@ pub fn reflect101(mut p: isize, len: usize) -> usize {
 
 /// Separable Gaussian blur.
 pub fn gaussian(src: &Plane<f32>, sigma: f64) -> Plane<f32> {
-    let k = gaussian_kernel(sigma);
+    separable(src, &gaussian_kernel(sigma), &gaussian_kernel(sigma))
+}
+
+/// `cv2.GaussianBlur(src, (5, 5), 0)`: OpenCV's fixed 5-tap kernel `[1, 4, 6, 4, 1] / 16`.
+pub fn gaussian5(src: &Plane<f32>) -> Plane<f32> {
+    const K: [f32; 5] = [0.0625, 0.25, 0.375, 0.25, 0.0625];
+    separable(src, &K, &K)
+}
+
+/// Central-difference derivatives `cv2.filter2D(src, -1, [-0.5, 0, 0.5])` along x and along
+/// y (reflect-101 borders).
+pub fn gradients(src: &Plane<f32>) -> (Plane<f32>, Plane<f32>) {
+    const D: [f32; 3] = [-0.5, 0.0, 0.5];
+    const ONE: [f32; 1] = [1.0];
+    (separable(src, &D, &ONE), separable(src, &ONE, &D))
+}
+
+/// Separable correlation with odd-length kernels `kx` (along rows) and `ky` (along columns),
+/// anchored at their centres, with reflect-101 borders.
+pub fn separable(src: &Plane<f32>, kx: &[f32], ky: &[f32]) -> Plane<f32> {
+    let k = kx;
     let r = (k.len() / 2) as isize;
     let (w, h) = (src.width, src.height);
 
@@ -56,6 +76,8 @@ pub fn gaussian(src: &Plane<f32>, sigma: f64) -> Plane<f32> {
         }
     });
     // vertical: per output row, accumulate source rows
+    let k = ky;
+    let r = (k.len() / 2) as isize;
     let mut data = vec![0f32; w * h];
     data.par_chunks_mut(w).enumerate().for_each(|(y, out)| {
         for (i, &kv) in k.iter().enumerate() {
@@ -92,6 +114,26 @@ mod tests {
         let src = Plane::filled(13, 7, 2.5f32);
         let b = gaussian(&src, 40.0);
         assert!(b.data.iter().all(|v| (v - 2.5).abs() < 1e-4));
+    }
+
+    #[test]
+    fn gradient_of_ramp_and_reflected_edges() {
+        // value = 10 x + y
+        let src = Plane::from_vec(4, 3, (0..12).map(|i| (10 * (i % 4) + i / 4) as f32).collect());
+        let (gx, gy) = gradients(&src);
+        // interior: exact slopes; edges: reflect-101 makes the central difference 0
+        assert_eq!(gx.row(1), &[0.0, 10.0, 10.0, 0.0]);
+        assert_eq!(gy.data[4..8], [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(gy.row(0), &[0.0; 4]);
+    }
+
+    #[test]
+    fn gaussian5_impulse() {
+        let mut src = Plane::filled(9, 1, 0f32);
+        src.set(4, 0, 1.0);
+        // matches cv2.GaussianBlur(row, (5, 5), 0) on a single-row image
+        let b = gaussian5(&src);
+        assert_eq!(b.data, vec![0.0, 0.0, 0.0625, 0.25, 0.375, 0.25, 0.0625, 0.0, 0.0]);
     }
 
     #[test]

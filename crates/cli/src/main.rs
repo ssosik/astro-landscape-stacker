@@ -80,6 +80,14 @@ enum Cmd {
         #[arg(short, long)]
         out_dir: PathBuf,
     },
+    /// Ground registration (stage 5): align every frame's horizon to the reference frame's,
+    /// and print each frame's shift, ECC score and homography.
+    Ground {
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        #[command(flatten)]
+        disc: DiscoverArgs,
+    },
     /// Compare two masks (8-bit TIFFs, white = set) and print where they differ.
     MaskDiff { a: PathBuf, b: PathBuf },
 }
@@ -221,6 +229,33 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             let pct = |m: &engine::Mask| m.count() as f64 / m.len() as f64 * 100.0;
             println!("sky {:.3}%  coarse {:.3}%", pct(&m.sky), pct(&m.coarse));
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Ground { inputs, disc } => {
+            let d = disc.run(&inputs)?;
+            let t = Instant::now();
+            let mut frames = load_frames(&d)?;
+            engine::hotpix::fix_hot_pixels(&mut frames, 8.0);
+            let r = frames.len() / 2;
+            let sky = engine::mask::auto_sky_mask(&frames[r]).sky;
+            eprintln!(
+                "loaded, repaired and masked in {:.1}s; reference {}",
+                t.elapsed().as_secs_f32(),
+                d.frames[r].id
+            );
+            let t = Instant::now();
+            use rayon::prelude::*;
+            let pyramids: Vec<_> = frames.par_iter().map(engine::ground::Pyramid::new).collect();
+            drop(frames);
+            let fits = engine::ground::ground_homographies(&pyramids, r, &sky, &mut |l| eprintln!("{l}"));
+            eprintln!("ground registration {:.1}s", t.elapsed().as_secs_f32());
+            for (j, f) in fits.iter().enumerate() {
+                let hh = f.h;
+                let cc = if j == r { "ref".to_string() } else { format!("{:.3}", f.cc) };
+                let vals: Vec<String> =
+                    hh.iter().flatten().map(|v| format!("{:.7e}", v / hh[2][2])).collect();
+                println!("{j:2} shift {:7.3} ecc {cc} H {}", f.shift, vals.join(" "));
+            }
             Ok(ExitCode::SUCCESS)
         }
         Cmd::MaskDiff { a, b } => {

@@ -100,7 +100,7 @@ Stage by stage. Each row names the Python function, so the port can be checked a
 | 2 | Decode raw / DNG / TIFF to linear RGB float, apply orientation | `develop_raw` (LibRaw via rawpy), `load_tiff`, `icc_trc` | **Done for DxO DNGs (M0):** `imageio::raw` (`rawler` decode + dcraw's colour pipeline), `imageio::tiff`, `imageio::icc` (ICC TRC parser ported; no `lcms2` needed so far). ARW needs a demosaic (M5) | DxO DNGs are linear, already demosaiced and lens-corrected. Matches rawpy within 3/65535 on batch03b and batch06a |
 | 3 | Hot-pixel repair across frames | `fix_hot_pixels` | **Done:** `engine::hotpix`, `engine::filters::median3` | Exact parity on batch15a (417 pixels, same indices and threshold; `scripts/parity/hotpix.py`). batch03b has none: DxO already repairs them |
 | 4 | Automatic sky mask of the reference frame | `auto_sky_mask`, `refine_branches`, `_large_bright`, `_water` | **Done:** `engine::mask` on OpenCV-compatible primitives (`resize`, `morph`, `label`, `blur`, `filters`) | Same input frame: identical masks on batch03b and batch06a, 1 px off on batch15a (`scripts/parity/skymask.py`). Full Rust path: 0.003% / 0.0004% of pixels differ, because rawpy rounds pixels down to 16-bit and the Rust decode keeps float precision. 1.9 s vs. Python's 4.1–4.8 s on batch03b |
-| 5 | Ground registration on the horizon silhouette (multi-scale ECC, robust init) | `ecc_align`, `robust_ecc`, `ground_homographies`, `horizon_band` | `engine::ground_align`: port ECC (~300 lines) on `nalgebra` | Hardest numerical port. `opencv` crate as a feature-gated fallback |
+| 5 | Ground registration on the horizon silhouette (multi-scale ECC, robust init) | `ecc_align`, `robust_ecc`, `ground_homographies`, `horizon_band` | **Done:** `engine::ecc` (port of OpenCV 5.1 `findTransformECC`, affine + homography, input mask), `engine::ground`, `engine::warp`, `engine::linalg`; no `nalgebra` or `opencv` needed | Worst ground difference vs Python: 0.064 px (batch03b), 0.19 px (batch06a), from the decode differences. 6 s vs 98 s (batch03b). batch15a: see Status |
 | 6 | Star detection, matching, homography + smooth residual warp | `detect_stars`, `match`, `translation_guess`, `fit_homography`, residual-field class | `engine::stars` (`kiddo` k-d tree for matching) | Log the residual per frame (Python: ~0.2 px) |
 | 7 | Warp frames into sky and ground stacks, with coverage weights | main loop, `cv2.remap` / `warpPerspective` | `engine::warp`: bilinear/bicubic remap, rayon over rows | |
 | 8 | Ground frame selection (headlamp / car light rejection) | `ground light excess` block | `engine::ground_select` | `--ground-tol` |
@@ -301,7 +301,28 @@ terminal step and is a natural point to review the plan.
   `filters` (3x3 and 5x5 medians, NumPy percentile, Otsu). OpenCV quirks found:
   - `INTER_AREA` on uint8 rounds half up for integer factors but half to even otherwise.
   - Even-sized kernels anchor at `size / 2`, so a 2x2 open shifts by a pixel; ported as is.
-- Next: stage 5 (ground registration, ECC), then stage 6 (stars).
+- Stage 5 (ground registration) is done.
+  - `engine::ecc` matches `cv2.findTransformECC` to about 1e-7 on well-conditioned problems
+    (unit tests hold OpenCV's own outputs). OpenCV details kept: the mask belongs to the input
+    image and is eroded by its blur-and-round step; the warped input is made zero-mean only
+    inside the mask; the returned map includes the last update. OpenCV 5.1 warps bilinearly
+    at full float precision; nearest-neighbour rounds ties to even in `warpAffine` and half
+    up in `warpPerspective`.
+  - Per frame, the fits run in parallel and pyramids are computed once: 6 s vs 98 s for
+    batch03b, 9 s vs 135 s for batch06a.
+  - `scripts/parity/ground.py` + `compare_ground.py` compare where the two homographies send
+    a grid of points.
+- **Finding: on batch15a the coarse ECC does not converge, in OpenCV either.** Its skyline is
+  nearly straight, so vertical scale and vertical shift are almost interchangeable (an
+  ill-conditioned Hessian). Traced iteration by iteration on identical inputs, OpenCV and the
+  port agree on iteration 1, then both wander along the valley (OpenCV's x shift at 1/8 scale
+  goes 6.9 → 16.8 → 12.8 px over 100 iterations). Where each stops is arbitrary, so the two
+  final alignments differ by up to ~44 px at the frame edges, and Python's own fits from
+  different starting points scatter by ~10 px. Emulating OpenCV's float32 Hessian inverse
+  did not help (its SIMD float sums differ too), so the more accurate f64 version is kept.
+  Improvement for after M1 (behind parity tests): a damped (Levenberg–Marquardt) ECC step, or
+  fewer degrees of freedom when the skyline is straight.
+- Next: stage 6 (stars), then stages 7–10 (warp, ground selection, level matching, combine).
 
 ## Risks and open questions
 
