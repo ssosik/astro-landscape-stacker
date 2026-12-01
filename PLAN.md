@@ -312,6 +312,10 @@ terminal step and is a natural point to review the plan.
 
 **Decided**
 - UI framework: **Leptos**, all Rust (2026-12-01).
+- Python prototype: **frozen** (2026-12-01). No further changes are planned; the user
+  migrates to the Rust version once it is ready. Parity targets are the current
+  `reference/python/` and `testdata/*/reference/` outputs.
+- Repository: https://github.com/ssosik/astro-landscape-stacker (public).
 - Licence: **AGPL-3.0-or-later** (2026-12-01), so nobody can host a closed fork as a
   service. Dependencies are compatible: all permissive except `rawler` (LGPL-2.1); later
   candidates LibRaw (LGPL-2.1 or CDDL), lensfun (LGPL-3; database CC BY-SA 3.0) and Segment
@@ -321,7 +325,5 @@ terminal step and is a natural point to review the plan.
 **Open decisions**
 1. Upload size and retention limits; whether to keep the original raws after stacking.
    Needed by M2.
-2. Where the CI test batch lives (see [Testing](#testing)). Needed when a GitHub remote is
-   set up.
-3. Whether the Python skills keep evolving in parallel. If so, port every Python fix and
-   add a parity case for it.
+2. Where the CI test batch lives (see [Testing](#testing)): 8x-binned in git, Git LFS, or a
+   release asset. Until then CI runs unit tests only.
