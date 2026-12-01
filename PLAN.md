@@ -446,6 +446,20 @@ Desktop (8.3 GB VM, Linux), batch03b:
 - Next: try the UI in a browser and fix what turns up; then the M2 exit check (upload batch03b
   in the browser, stack, pan and zoom).
 
+**To do** (requested while testing the UI, 2026-12-01; milestone placement is tentative):
+- **Auto-resolve the stars.** Make stars come out crisp and small automatically (for example,
+  deconvolution or star sharpening and size reduction on the sky layer). M4. The exact meaning
+  still needs confirming with the user.
+- **Remove stars temporarily for sky processing.** Split the sky into a starless layer and a
+  star layer, process the starless layer, then add the stars back. Gradient removal and colour
+  stretching then don't bloat or tint the stars. M4; the star layer comes from the star
+  detection that M1 already does.
+- **Remove the sky gradient.** Automatic background fit on the starless sky (light pollution,
+  twilight glow), subtracted or divided out. This is the plan's "background flatten", made
+  automatic. M4.
+- **Stretch the sky colours.** A colour-preserving stretch and saturation boost for the
+  Milky Way core and airglow, applied to the starless sky. M4.
+
 ## Risks and open questions
 
 - **ECC port accuracy** (M1). Ground alignment is what makes tracked shots work. Mitigation:
