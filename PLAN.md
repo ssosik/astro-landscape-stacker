@@ -288,7 +288,7 @@ terminal step and is a natural point to review the plan.
     linear profile comes with stage 14.
   - `rawler` is LGPL-2.1; compatible with the chosen AGPL licence (see below).
 
-**M1 (engine parity): in progress.**
+**M1 (engine parity): done, 2026-12-01.**
 - Stage 1 (discovery) and stage 3 (hot pixels) are done; see the stage table.
 - Per-stage parity scripts live in `scripts/parity/`. They import the Python reference
   module and print what the matching `astro-stack` debug command prints.
@@ -383,7 +383,10 @@ terminal step and is a natural point to review the plan.
   - Full size, `cargo test --release -p cli -- --ignored`: batch03b and batch06a against
     `testdata/*/reference/` (batch06a's reference regenerated; the old one kept in
     `reference/2026-11-29/`). 111 s for both.
-- **M1 is complete** once the `ci-data-v1` release exists and CI is green with it.
+- CI runs the CI-batch parity test on Linux x86 (green with release `ci-data-v1`).
+
+**Next:** lossless memory reduction (memory-mapped stacks, bit-packed weights, earlier frees, in-place
+matte/layer arithmetic; f16 frames only if still needed), then M2.
 
 ## Risks and open questions
 
