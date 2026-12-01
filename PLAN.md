@@ -385,8 +385,25 @@ terminal step and is a natural point to review the plan.
     `reference/2026-11-29/`). 111 s for both.
 - CI runs the CI-batch parity test on Linux x86 (green with release `ci-data-v1`).
 
-**Next:** lossless memory reduction (memory-mapped stacks, bit-packed weights, earlier frees, in-place
-matte/layer arithmetic; f16 frames only if still needed), then M2.
+**Memory (lossless), 2026-12-01.** Outputs byte-identical to before; measured in Docker
+Desktop (8.3 GB VM, Linux), batch03b:
+- Peak resident memory 7.4 GB → 5.7 GB with everything in memory; under a hard container limit,
+  6 GB is needed in memory, **4 GB with `--scratch` / `ASTRO_SCRATCH`** (no slower).
+- What changed: frames decoded 3 at a time without a converted copy of the raw data; star
+  detection, ground pyramids and level-matching downsampling one frame at a time (each is
+  parallel inside); warping one channel at a time straight into f16; the clipped mean writes
+  strips in place; `fill`/`local_level` read their sources in place (`resize::area_by`); the
+  skyline-strip fix one channel at a time; the layer split works in place.
+- `engine::store::Store<T>`: in memory or a memory-mapped unlinked temp file. Decoded frames
+  (`Image`) and stacks (`HalfImage`) use it; weights are `BitMask` (1 bit per pixel). In
+  Docker, `ASTRO_SCRATCH=/data/scratch` (on the data volume).
+- What remains in RAM is a working set of a few full-resolution images, independent of the
+  number of frames; frames and stacks scale on disk. That is what makes the 20 GB upload limit
+  workable (100+ frames). Next step if ever needed: the stage 10 results and matte
+  temporaries (combine/matte is where 3 GB runs out).
+- `astro-stack stack` logs current/peak resident memory on every line.
+
+**Next:** M2.
 
 ## Risks and open questions
 
@@ -395,8 +412,10 @@ matte/layer arithmetic; f16 frames only if still needed), then M2.
 - **Matte tuning drift.** The soft matte has many tuned constants and guards from real
   failures (batch03b ghosting, far-left tree, bubble rims, the strip above the skyline).
   Port them one-to-one first; improve later, behind parity tests.
-- **Memory in Docker Desktop.** Default VM sizes (8 GB) are too small for 10 full frames in
-  `f32`. Use memory-mapped stacks and `f16` caches, and document a 16 GB minimum.
+- **Memory in Docker Desktop.** Addressed losslessly (see Status): frames and stacks are
+  memory-mapped from the data volume, and batch03b runs under a 4 GB container limit; the
+  default 8 GB VM is enough. `f16` frame caches stay unused (they would be lossy above ~0.03
+  of full scale).
 - **Raw quality without DxO** (M5). This may stay "DxO DNG recommended" for a while.
 - **Wasm UI tooling.** Leptos is decided (pure Rust). If wasm UI tooling slows M2–M3, a
   TypeScript UI remains a fallback; it wouldn't change the engine, server or `adjust` crate.
@@ -415,7 +434,9 @@ matte/layer arithmetic; f16 frames only if still needed), then M2.
   Anything (Apache-2.0) are compatible too. Once the repository is public, the UI must link
   to the source (AGPL section 13); add the link in M2.
 
+- Uploads: at most **20 GB** per batch; the original raws are **kept for 2 hours after the stack
+  job finishes** (so a re-stack with other settings needs no re-upload), then deleted
+  (2026-12-01).
+
 **Open decisions**
-1. Upload size and retention limits; whether to keep the original raws after stacking.
-   Needed by M2.
 2. ~~Where the CI test batch lives~~: a GitHub release asset (decided 2026-12-01).

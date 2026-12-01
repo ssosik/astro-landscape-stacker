@@ -1,5 +1,6 @@
 # docker compose up --build    then open http://localhost:8080
-# Give Docker Desktop at least 16 GB of memory for full-size stacks (see PLAN.md).
+# Frames and stacks are memory-mapped from the volume (ASTRO_SCRATCH), so Docker Desktop's
+# default 8 GB VM is enough (a batch needs about 4 GB of RAM; see PLAN.md).
 services:
   astro-stacker:
     build:

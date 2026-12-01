@@ -73,7 +73,14 @@ fn develop(raw: &RawImage) -> Result<(Image, RawInfo)> {
     }
 
     let mf: [[f32; 3]; 3] = m.map(|row| row.map(|v| v as f32));
-    let pixels = raw.data.as_f32();
+    // read samples in place (a converted f32 copy of the raw data would be another
+    // 4 bytes per sample)
+    let sample = |i: usize| -> f32 {
+        match &raw.data {
+            rawler::RawImageData::Integer(v) => v[i] as f32,
+            rawler::RawImageData::Float(v) => v[i],
+        }
+    };
     let (w, h) = (raw.width, raw.height);
     let mut img = Image::new(w, h, 3);
     {
@@ -83,11 +90,11 @@ fn develop(raw: &RawImage) -> Result<(Image, RawInfo)> {
         let (g, b) = rest.split_at_mut(n);
         r.par_chunks_mut(w).zip(g.par_chunks_mut(w)).zip(b.par_chunks_mut(w)).enumerate().for_each(
             |(y, ((r, g), b))| {
-                let row = &pixels[y * w * 3..(y + 1) * w * 3];
+                let base = y * w * 3;
                 for x in 0..w {
                     let mut cam = [0f32; 3];
                     for c in 0..3 {
-                        cam[c] = ((row[x * 3 + c] - offset[c]) * scale[c]).clamp(0.0, 1.0);
+                        cam[c] = ((sample(base + x * 3 + c) - offset[c]) * scale[c]).clamp(0.0, 1.0);
                     }
                     let out = mf.map(|m| (m[0] * cam[0] + m[1] * cam[1] + m[2] * cam[2]).clamp(0.0, 1.0));
                     (r[x], g[x], b[x]) = (out[0], out[1], out[2]);

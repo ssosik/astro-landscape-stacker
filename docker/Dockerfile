@@ -14,10 +14,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 FROM debian:bookworm-slim AS runtime
 RUN useradd --system --uid 10001 --home-dir /data astro \
- && mkdir -p /data && chown astro /data
+ && mkdir -p /data/scratch && chown -R astro /data
 COPY --from=build /out/astro-server /out/astro-stack /usr/local/bin/
 USER astro
-ENV ASTRO_DATA=/data ASTRO_ADDR=0.0.0.0:8080 RUST_LOG=info
+# stacks are memory-mapped from scratch files on the data volume, so the OS can page them out
+ENV ASTRO_DATA=/data ASTRO_ADDR=0.0.0.0:8080 ASTRO_SCRATCH=/data/scratch RUST_LOG=info
 VOLUME /data
 EXPOSE 8080
 CMD ["astro-server"]

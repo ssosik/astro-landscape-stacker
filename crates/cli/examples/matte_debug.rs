@@ -46,7 +46,8 @@ fn main() {
         partly as f64 / alpha.len() as f64 * 100.0
     );
     let t = std::time::Instant::now();
-    let (s, g) = engine::layers::decompose_layers(&sky_img, &ground_img, &count, &alpha);
+    let (s, g) =
+        engine::layers::decompose_layers(sky_img, &ground_img, &count, &alpha, &mut |l| println!("{l}"));
     println!("layers {:.1}s", t.elapsed().as_secs_f32());
     let comp = engine::layers::composite(&s, &g, &alpha);
 

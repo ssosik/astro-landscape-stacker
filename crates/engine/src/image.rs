@@ -2,6 +2,8 @@
 
 use rayon::prelude::*;
 
+use crate::store::Store;
+
 /// A linear-light RGB (or single-channel) image stored planar: `channels` planes of
 /// `width * height` `f32` values, row-major. 1.0 is the white level of the source.
 #[derive(Clone, Debug, PartialEq)]
@@ -9,17 +11,18 @@ pub struct Image {
     pub width: usize,
     pub height: usize,
     pub channels: usize,
-    pub data: Vec<f32>,
+    /// In memory, or memory-mapped from a scratch file (see `into_scratch`).
+    pub data: Store<f32>,
 }
 
 impl Image {
     pub fn new(width: usize, height: usize, channels: usize) -> Self {
-        Self { width, height, channels, data: vec![0.0; width * height * channels] }
+        Self { width, height, channels, data: vec![0.0; width * height * channels].into() }
     }
 
     pub fn from_planar(width: usize, height: usize, channels: usize, data: Vec<f32>) -> Self {
         assert_eq!(data.len(), width * height * channels, "planar buffer size");
-        Self { width, height, channels, data }
+        Self { width, height, channels, data: data.into() }
     }
 
     /// Build from interleaved samples (`[r, g, b, r, g, b, ...]`), mapping each with `f`.
@@ -39,6 +42,16 @@ impl Image {
             }
         });
         img
+    }
+
+    /// Move the samples into a memory-mapped temp file in `scratch` (no change without one), so
+    /// the OS can page them out. The values are unchanged.
+    pub fn into_scratch(self, scratch: Option<&std::path::Path>) -> std::io::Result<Self> {
+        if scratch.is_none() || self.data.is_mapped() {
+            return Ok(self);
+        }
+        let data = Store::from_slice(&self.data, scratch)?;
+        Ok(Self { data, ..self })
     }
 
     pub fn pixels(&self) -> usize {

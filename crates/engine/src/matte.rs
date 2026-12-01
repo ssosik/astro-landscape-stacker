@@ -42,10 +42,22 @@ pub fn extend(gs: &Plane<f32>, ms: &Plane<f32>, sig: f64) -> Plane<f32> {
 /// computed at 1/s scale. `sig_px`: smoothing scale in full-resolution px (default about
 /// 1/40 of the width).
 pub fn local_level(g: &Plane<f32>, mask: &Mask, s: usize, sig_px: Option<f64>) -> Plane<f32> {
-    let (w, h) = (g.width, g.height);
+    local_level_by(g.width, g.height, |i| g.data[i], mask, s, sig_px)
+}
+
+/// `local_level` of a `w x h` plane read through `get(index)` (no full-size copy).
+pub fn local_level_by(
+    w: usize,
+    h: usize,
+    get: impl Fn(usize) -> f32 + Sync,
+    mask: &Mask,
+    s: usize,
+    sig_px: Option<f64>,
+) -> Plane<f32> {
     let (ws, hs) = (w / s, h / s);
-    let gs = resize::area(g, ws, hs);
-    let ms = resize::area(&mask.to_f32(), ws, hs).map(|v| if v > 0.99 { 1.0f32 } else { 0.0 });
+    let gs = resize::area_by(w, h, ws, hs, get);
+    let ms = resize::area_by(w, h, ws, hs, |i| if mask.data[i] { 1.0 } else { 0.0 })
+        .map(|v| if v > 0.99 { 1.0f32 } else { 0.0 });
     let gs = Plane::from_vec(ws, hs, median5(&gs.data, ws, hs));
     let sig = match sig_px {
         None => ((w / s / 40).max(3)) as f64,
@@ -56,13 +68,29 @@ pub fn local_level(g: &Plane<f32>, mask: &Mask, s: usize, sig_px: Option<f64>) -
 
 /// Per-channel `local_level` (Python `_fill`).
 pub fn fill(img: &Image, valid: &Mask, s: usize, sig_px: Option<f64>) -> Image {
+    fill_by(img, valid, s, sig_px, |_, v| v)
+}
+
+/// `fill` of `min(img, cap)` per channel, without a capped copy of the image.
+pub fn fill_capped(img: &Image, cap: [f32; 3], valid: &Mask, s: usize, sig_px: Option<f64>) -> Image {
+    fill_by(img, valid, s, sig_px, |c, v| v.min(cap[c]))
+}
+
+fn fill_by(
+    img: &Image,
+    valid: &Mask,
+    s: usize,
+    sig_px: Option<f64>,
+    f: impl Fn(usize, f32) -> f32 + Sync,
+) -> Image {
     use rayon::prelude::*;
     let (w, h) = (img.width, img.height);
-    let planes: Vec<Vec<f32>> = (0..3)
-        .into_par_iter()
-        .map(|c| local_level(&Plane::from_vec(w, h, img.plane(c).to_vec()), valid, s, sig_px).data)
-        .collect();
-    Image::from_planar(w, h, 3, planes.concat())
+    let mut out = Image::new(w, h, 3);
+    out.data.par_chunks_mut(w * h).enumerate().for_each(|(c, dst)| {
+        let p = img.plane(c);
+        dst.copy_from_slice(&local_level_by(w, h, |i| f(c, p[i]), valid, s, sig_px).data);
+    });
+    out
 }
 
 fn percentile_of(values: impl Iterator<Item = f32>, q: f64) -> f64 {

@@ -15,10 +15,13 @@ imageio = { path = "crates/imageio" }
 adjust = { path = "crates/adjust" }
 anyhow = "1"
 thiserror = "2"
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 rayon = "1"
 regex = "1"
-half = "2"
+half = { version = "2", features = ["bytemuck"] }
+bytemuck = "1"
+memory-stats = "1"
+memmap2 = "0.9"
 rustfft = "6"
 tempfile = "3"
 rawler = "0.8"

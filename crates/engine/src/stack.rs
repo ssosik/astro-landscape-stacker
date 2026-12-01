@@ -19,12 +19,83 @@ use crate::plane::{Mask, Plane};
 use crate::stars::SkyWarp;
 use crate::warp::{bilinear, remap_lanczos4, warp_linear, warp_perspective_lanczos4};
 
+/// Backing store of the stacks' `f16` samples (in memory or memory-mapped).
+pub type HalfStore = crate::store::Store<f16>;
+
 /// A planar RGB image stored as `f16`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HalfImage {
     pub width: usize,
     pub height: usize,
-    pub data: Vec<f16>,
+    pub data: HalfStore,
+}
+
+/// A mask packed 64 pixels to a word (the stack weights: 1 bit instead of 1 byte per pixel).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BitMask {
+    pub width: usize,
+    pub height: usize,
+    words: Vec<u64>,
+}
+
+impl BitMask {
+    pub fn filled(width: usize, height: usize, v: bool) -> Self {
+        let n = width * height;
+        let mut words = vec![if v { u64::MAX } else { 0 }; n.div_ceil(64)];
+        if v && !n.is_multiple_of(64) {
+            *words.last_mut().unwrap() = (1u64 << (n % 64)) - 1;
+        }
+        Self { width, height, words }
+    }
+
+    #[inline]
+    pub fn at(&self, i: usize) -> bool {
+        (self.words[i / 64] >> (i % 64)) & 1 == 1
+    }
+
+    pub fn get(&self, x: usize, y: usize) -> bool {
+        self.at(y * self.width + x)
+    }
+
+    pub fn len(&self) -> usize {
+        self.width * self.height
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn count(&self) -> usize {
+        self.words.iter().map(|w| w.count_ones() as usize).sum()
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.words.len() * 8
+    }
+
+    pub fn to_mask(&self) -> Mask {
+        Mask::from_vec(self.width, self.height, (0..self.len()).map(|i| self.at(i)).collect())
+    }
+
+    pub fn to_f32(&self) -> Plane<f32> {
+        Plane::from_vec(
+            self.width,
+            self.height,
+            (0..self.len()).map(|i| if self.at(i) { 1.0 } else { 0.0 }).collect(),
+        )
+    }
+}
+
+impl From<&Mask> for BitMask {
+    fn from(m: &Mask) -> Self {
+        let mut words = vec![0u64; m.len().div_ceil(64)];
+        for (i, &b) in m.data.iter().enumerate() {
+            if b {
+                words[i / 64] |= 1 << (i % 64);
+            }
+        }
+        Self { width: m.width, height: m.height, words }
+    }
 }
 
 impl HalfImage {
@@ -33,15 +104,20 @@ impl HalfImage {
         for p in &planes {
             data.extend(p.data.iter().map(|&v| f16::from_f32(v)));
         }
-        Self { width, height, data }
+        Self { width, height, data: data.into() }
     }
 
     pub fn from_image(img: &Image) -> Self {
         Self {
             width: img.width,
             height: img.height,
-            data: img.data.iter().map(|&v| f16::from_f32(v)).collect(),
+            data: img.data.iter().map(|&v| f16::from_f32(v)).collect::<Vec<f16>>().into(),
         }
+    }
+
+    /// Zeroed, mapped from a temp file in `scratch` if given.
+    pub fn zeroed(width: usize, height: usize, scratch: Option<&std::path::Path>) -> std::io::Result<Self> {
+        Ok(Self { width, height, data: HalfStore::zeroed(width * height * 3, scratch)? })
     }
 
     pub fn plane(&self, c: usize) -> &[f16] {
@@ -62,7 +138,7 @@ impl HalfImage {
 /// One frame's contribution to a stack.
 pub struct Layer {
     pub image: HalfImage,
-    pub weight: Mask,
+    pub weight: BitMask,
 }
 
 /// A frame warped into both stacks.
@@ -73,30 +149,35 @@ pub struct Warped {
 
 /// Warp one frame. `sky_mask` is the frame's own sky (the reference mask moved by its ground
 /// homography); `sky_warp` is None for the reference frame.
+/// The layers are stored in memory, or memory-mapped from temp files in `scratch`.
 pub fn warp_frame(
     frame: &Image,
     sky_mask: &Mask,
     sky_warp: Option<&SkyWarp>,
     ground_h: &Mat3,
     edge: usize,
-) -> Warped {
+    scratch: Option<&std::path::Path>,
+) -> std::io::Result<Warped> {
     let (w, h) = (frame.width, frame.height);
     let own_sky = erode(sky_mask, &Kernel::rect(2 * edge + 1, 2 * edge + 1));
+    let n = w * h;
     let Some(wp) = sky_warp else {
-        let image = HalfImage::from_image(frame);
-        return Warped {
-            sky: Layer { image: image.clone(), weight: own_sky },
-            ground: Layer { image, weight: Mask::filled(w, h, true) },
-        };
+        let mut sky = HalfImage::zeroed(w, h, scratch)?;
+        let mut ground = HalfImage::zeroed(w, h, scratch)?;
+        for ((s, g), &v) in sky.data.iter_mut().zip(ground.data.iter_mut()).zip(&frame.data) {
+            *s = f16::from_f32(v);
+            *g = *s;
+        }
+        return Ok(Warped {
+            sky: Layer { image: sky, weight: BitMask::from(&own_sky) },
+            ground: Layer { image: ground, weight: BitMask::filled(w, h, true) },
+        });
     };
-    let planes = |c: usize| Plane::from_vec(w, h, frame.plane(c).to_vec());
-
     // sky: maps as the Python builds them (f64, stored as f32)
     let map = |x: usize, y: usize| {
         let (mx, my) = wp.map(x as f64, y as f64);
         (mx as f32, my as f32)
     };
-    let sky_planes: [Plane<f32>; 3] = std::array::from_fn(|c| remap_lanczos4(&planes(c), w, h, &map));
     let own = own_sky.to_f32();
     let mut sky_w = vec![false; w * h];
     sky_w.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
@@ -105,15 +186,27 @@ pub fn warp_frame(
             *o = bilinear(&own, mx as f64, my as f64) > 0.999;
         }
     });
-
-    // ground
-    let ground_planes: [Plane<f32>; 3] =
-        std::array::from_fn(|c| warp_perspective_lanczos4(&planes(c), ground_h, w, h));
+    drop(own);
     let cov = warp_linear(&Plane::filled(w, h, 1f32), ground_h, w, h);
-    Warped {
-        sky: Layer { image: HalfImage::from_planes(w, h, sky_planes), weight: Mask::from_vec(w, h, sky_w) },
-        ground: Layer { image: HalfImage::from_planes(w, h, ground_planes), weight: cov.map(|v| v > 0.999) },
+    let ground_w = BitMask::from(&cov.map(|v| v > 0.999));
+    drop(cov);
+
+    // one channel at a time, each warped result stored as f16 at once: the transient is one
+    // channel's copy and its f32 result, not all six
+    let mut sky_img = HalfImage::zeroed(w, h, scratch)?;
+    let mut ground_img = HalfImage::zeroed(w, h, scratch)?;
+    for c in 0..3 {
+        let src = Plane::from_vec(w, h, frame.plane(c).to_vec());
+        let store = |dst: &mut [f16], p: Plane<f32>| {
+            dst.iter_mut().zip(p.data).for_each(|(d, v)| *d = f16::from_f32(v))
+        };
+        store(&mut sky_img.data[c * n..(c + 1) * n], remap_lanczos4(&src, w, h, &map));
+        store(&mut ground_img.data[c * n..(c + 1) * n], warp_perspective_lanczos4(&src, ground_h, w, h));
     }
+    Ok(Warped {
+        sky: Layer { image: sky_img, weight: BitMask::from(&Mask::from_vec(w, h, sky_w)) },
+        ground: Layer { image: ground_img, weight: ground_w },
+    })
 }
 
 /// Each frame's own sky: the reference sky mask moved by the frame's ground homography
@@ -150,7 +243,7 @@ impl Stacks {
 
     /// Approximate memory held, in bytes.
     pub fn bytes(&self) -> usize {
-        self.sky.iter().chain(&self.ground).map(|l| l.image.data.len() * 2 + l.weight.len()).sum()
+        self.sky.iter().chain(&self.ground).map(|l| l.image.data.len() * 2 + l.weight.bytes()).sum()
     }
 }
 
@@ -162,16 +255,17 @@ pub fn build_stacks(
     sky_fits: &[Option<SkyWarp>],
     ground: &[Mat3],
     edge: usize,
-) -> Stacks {
+    scratch: Option<&std::path::Path>,
+) -> std::io::Result<Stacks> {
     let mut sky = Vec::with_capacity(frames.len());
     let mut grd = Vec::with_capacity(frames.len());
     for (i, f) in frames.into_iter().enumerate() {
-        let wf = warp_frame(&f, &sky_masks[i], sky_fits[i].as_ref(), &ground[i], edge);
+        let wf = warp_frame(&f, &sky_masks[i], sky_fits[i].as_ref(), &ground[i], edge, scratch)?;
         drop(f);
         sky.push(wf.sky);
         grd.push(wf.ground);
     }
-    Stacks { sky, ground: grd }
+    Ok(Stacks { sky, ground: grd })
 }
 
 #[cfg(test)]
@@ -190,10 +284,34 @@ mod tests {
     }
 
     #[test]
+    fn mapped_store_matches_memory() {
+        let f = frame(40, 30);
+        let sky = Mask::from_vec(40, 30, (0..1200).map(|i| i / 40 < 15).collect());
+        let shift = [[1.0, 0.0, 1.3], [0.0, 1.0, -0.4], [0.0, 0.0, 1.0]];
+        let wp = SkyWarp::new(shift, 40, 30);
+        let dir = tempfile::tempdir().unwrap();
+        let mem = warp_frame(&f, &sky, Some(&wp), &shift, 1, None).unwrap();
+        let map = warp_frame(&f, &sky, Some(&wp), &shift, 1, Some(dir.path())).unwrap();
+        assert!(map.sky.image.data.is_mapped());
+        assert_eq!(mem.sky.image, map.sky.image);
+        assert_eq!(mem.ground.image, map.ground.image);
+        assert_eq!(mem.sky.weight, map.sky.weight);
+    }
+
+    #[test]
+    fn bitmask_round_trip() {
+        let m = Mask::from_vec(13, 11, (0..143).map(|i| (i * 7919) % 5 < 2).collect());
+        let b = BitMask::from(&m);
+        assert_eq!(b.to_mask(), m);
+        assert_eq!(b.count(), m.count());
+        assert_eq!(BitMask::filled(13, 11, true).count(), 143);
+    }
+
+    #[test]
     fn reference_frame_passes_through() {
         let f = frame(40, 30);
         let sky = Mask::from_vec(40, 30, (0..1200).map(|i| i / 40 < 15).collect());
-        let wr = warp_frame(&f, &sky, None, &IDENTITY, 2);
+        let wr = warp_frame(&f, &sky, None, &IDENTITY, 2, None).unwrap();
         assert_eq!(wr.sky.image, HalfImage::from_image(&f));
         // eroded by 2: sky rows 0..13 (the top border doesn't erode)
         assert!(wr.sky.weight.get(5, 12) && !wr.sky.weight.get(5, 13));
@@ -207,7 +325,7 @@ mod tests {
         // reference pixel (x, y) is at (x + 3, y) in this frame
         let shift = [[1.0, 0.0, 3.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         let wp = SkyWarp::new(shift, 40, 30);
-        let wr = warp_frame(&f, &sky, Some(&wp), &shift, 0);
+        let wr = warp_frame(&f, &sky, Some(&wp), &shift, 0, None).unwrap();
         // whole-pixel shifts copy pixels exactly (Lanczos weight 1 at fraction 0)
         let si = wr.sky.image.to_image();
         assert_eq!(si.plane(1)[10 * 40 + 5], half::f16::from_f32(f.plane(1)[10 * 40 + 8]).to_f32());

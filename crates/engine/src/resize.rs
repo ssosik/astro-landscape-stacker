@@ -34,15 +34,20 @@ fn area_tab(ssize: usize, dsize: usize) -> Vec<Vec<(usize, f32)>> {
 
 /// `INTER_AREA` (box/area average) to `dw x dh`. Intended for downscaling.
 pub fn area(src: &Plane<f32>, dw: usize, dh: usize) -> Plane<f32> {
-    let (sw, sh) = (src.width, src.height);
+    area_by(src.width, src.height, dw, dh, |i| src.data[i])
+}
+
+/// `INTER_AREA` of a `sw x sh` source read through `get(index)`, so a slice, a mask or a
+/// transformed view can be downsampled without first being copied into a full-size plane.
+pub fn area_by(sw: usize, sh: usize, dw: usize, dh: usize, get: impl Fn(usize) -> f32 + Sync) -> Plane<f32> {
     let xt = area_tab(sw, dw);
     let yt = area_tab(sh, dh);
     // horizontal pass on every source row
     let mut tmp = vec![0f32; sh * dw];
     tmp.par_chunks_mut(dw).enumerate().for_each(|(y, out)| {
-        let row = src.row(y);
+        let base = y * sw;
         for (o, taps) in out.iter_mut().zip(&xt) {
-            *o = taps.iter().map(|&(sx, w)| row[sx] * w).sum();
+            *o = taps.iter().map(|&(sx, w)| get(base + sx) * w).sum();
         }
     });
     let mut data = vec![0f32; dw * dh];
@@ -61,7 +66,7 @@ pub fn area(src: &Plane<f32>, dw: usize, dh: usize) -> Plane<f32> {
 /// half up on its integer-factor fast path, and half to even (`saturate_cast`) otherwise.
 pub fn area_mask(src: &Mask, dw: usize, dh: usize) -> Mask {
     let integer = src.width.is_multiple_of(dw) && src.height.is_multiple_of(dh);
-    let avg = area(&src.to_f32(), dw, dh);
+    let avg = area_by(src.width, src.height, dw, dh, |i| if src.data[i] { 1.0 } else { 0.0 });
     if integer { avg.map(|v| v >= 0.5) } else { avg.map(|v| v.round_ties_even() >= 1.0) }
 }
 

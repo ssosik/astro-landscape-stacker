@@ -41,7 +41,7 @@ fn main() {
     };
 
     let t = std::time::Instant::now();
-    let out = warp_frame(&frame, &mask("skymask.u8"), Some(&wp), &gh, 6);
+    let out = warp_frame(&frame, &mask("skymask.u8"), Some(&wp), &gh, 6, None).unwrap();
     println!("warp_frame {:.2}s", t.elapsed().as_secs_f32());
 
     for (name, layer, img_file, w_file) in
@@ -65,7 +65,7 @@ fn main() {
             }
         }
         let pw = mask(w_file);
-        let wdiff = layer.weight.zip_map(&pw, |a, b| a != b).count();
+        let wdiff = layer.weight.to_mask().zip_map(&pw, |a, b| a != b).count();
         println!(
             "{name}: {:.4}% of samples bit-identical, max |diff| {max_d:e}, {over} samples > 1e-3; weights differ at {wdiff} px (of {} set)",
             exact as f64 / (3 * n) as f64 * 100.0,

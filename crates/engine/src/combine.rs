@@ -13,7 +13,7 @@ use crate::label::components;
 use crate::morph::{Kernel, dilate, erode};
 use crate::plane::{Mask, Plane};
 use crate::resize;
-use crate::stack::{Layer, Stacks};
+use crate::stack::{BitMask, Layer, Stacks};
 
 // ---------------------------------------------------------------- medians over frames
 
@@ -55,10 +55,9 @@ pub fn select_ground_frames(stacks: &mut Stacks, sky_ref: &Mask, tol: f64) -> Gr
     let gm: Vec<usize> = sub
         .iter()
         .copied()
-        .filter(|&i| gmask.data[i] && stacks.ground.iter().all(|l| l.weight.data[i]))
+        .filter(|&i| gmask.data[i] && stacks.ground.iter().all(|l| l.weight.at(i)))
         .collect();
-    let sm: Vec<usize> =
-        sub.iter().copied().filter(|&i| stacks.sky.iter().all(|l| l.weight.data[i])).collect();
+    let sm: Vec<usize> = sub.iter().copied().filter(|&i| stacks.sky.iter().all(|l| l.weight.at(i))).collect();
 
     let mut levels: Vec<[f64; 3]> = stacks
         .ground
@@ -104,7 +103,7 @@ pub fn select_ground_frames(stacks: &mut Stacks, sky_ref: &Mask, tol: f64) -> Gr
     }
     for (l, &u) in stacks.ground.iter_mut().zip(&used) {
         if !u {
-            l.weight = Mask::filled(w, h, false);
+            l.weight = BitMask::filled(w, h, false);
         }
     }
     GroundSelection { excess, used }
@@ -135,8 +134,10 @@ pub fn level_match(sky: &mut [Layer], reference: usize, scale_px: f64, log: &mut
     let np_ = ws * hs;
 
     // per frame: weighted 1/4-scale average and where it is fully supported
+    // one frame at a time (each resize is parallel inside): every frame in flight holds four
+    // full-size f32 planes
     let down: Vec<([Plane<f32>; 3], Vec<bool>)> = sky
-        .par_iter()
+        .iter()
         .map(|l| {
             let wt = l.weight.to_f32();
             let den = resize::area(&wt, ws, hs);
@@ -252,9 +253,9 @@ pub fn level_match(sky: &mut [Layer], reference: usize, scale_px: f64, log: &mut
         let l = &mut sky[k];
         for (c, dc) in d.iter().enumerate() {
             let full = resize::linear(dc, w, h);
-            let wt = &l.weight.data;
-            l.image.plane_mut(c).par_iter_mut().zip(&full.data).zip(wt).for_each(|((v, dv), &on)| {
-                if on {
+            let wt = &l.weight;
+            l.image.plane_mut(c).par_iter_mut().zip(&full.data).enumerate().for_each(|(i, (v, dv))| {
+                if wt.at(i) {
                     *v = f16::from_f32(v.to_f32() + dv);
                 }
             });
@@ -291,11 +292,18 @@ pub fn clipped_mean(layers: &[Layer], kappa: f32, want_rejected: bool) -> Clippe
     let mut count = vec![0f32; w * h];
     let mut rejected: Vec<Vec<bool>> = if want_rejected { vec![vec![false; w * h]; n] } else { Vec::new() };
 
-    let strips: Vec<(usize, usize)> = (0..h).step_by(STRIP).map(|y0| (y0, (y0 + STRIP).min(h))).collect();
-    let results: Vec<_> = strips
-        .par_iter()
-        .map(|&(y0, y1)| {
-            let np_ = (y1 - y0) * w;
+    // each strip writes straight into its rows of the outputs; only the (few) rejected
+    // indices are gathered
+    let [o_r, o_g, o_b] = &mut out;
+    let rej_lists: Vec<Vec<Vec<usize>>> = o_r
+        .par_chunks_mut(STRIP * w)
+        .zip(o_g.par_chunks_mut(STRIP * w))
+        .zip(o_b.par_chunks_mut(STRIP * w))
+        .zip(count.par_chunks_mut(STRIP * w))
+        .enumerate()
+        .map(|(si, (((or, og), ob), oc))| {
+            let y0 = si * STRIP;
+            let np_ = or.len();
             let base = y0 * w;
             // pass 1: median and MAD per pixel and channel
             let mut med = vec![[f32::NAN; 3]; np_];
@@ -306,7 +314,7 @@ pub fn clipped_mean(layers: &[Layer], kappa: f32, want_rejected: bool) -> Clippe
                 for c in 0..3 {
                     let mut k = 0;
                     for l in layers {
-                        if l.weight.data[i] {
+                        if l.weight.at(i) {
                             vals[k] = l.image.plane(c)[i].to_f32();
                             k += 1;
                         }
@@ -327,17 +335,14 @@ pub fn clipped_mean(layers: &[Layer], kappa: f32, want_rejected: bool) -> Clippe
                 if f.is_nan() { 1e-5 } else { f }
             });
             // pass 2: reject and average
-            let mut o = vec![[0f32; 3]; np_];
-            let mut cnt = vec![0f32; np_];
             let mut rej: Vec<Vec<usize>> = if want_rejected { vec![Vec::new(); n] } else { Vec::new() };
             for p in 0..np_ {
                 let i = base + p;
-                let valid: Vec<bool> = layers.iter().map(|l| l.weight.data[i]).collect();
-                let nvalid = valid.iter().filter(|&&v| v).count();
+                let nvalid = layers.iter().filter(|l| l.weight.at(i)).count();
                 let mut sum = [0f32; 3];
                 let mut sw = 0f32;
                 for (k, l) in layers.iter().enumerate() {
-                    if !valid[k] {
+                    if !l.weight.at(i) {
                         continue;
                     }
                     let x: [f32; 3] = std::array::from_fn(|c| l.image.plane(c)[i].to_f32());
@@ -359,19 +364,14 @@ pub fn clipped_mean(layers: &[Layer], kappa: f32, want_rejected: bool) -> Clippe
                         }
                     }
                 }
-                cnt[p] = sw;
-                o[p] = sum.map(|s| s / sw.max(1e-6));
+                oc[p] = sw;
+                let d = sw.max(1e-6);
+                (or[p], og[p], ob[p]) = (sum[0] / d, sum[1] / d, sum[2] / d);
             }
-            (base, o, cnt, rej)
+            rej
         })
         .collect();
-    for (base, o, cnt, rej) in results {
-        for (p, (v, c)) in o.into_iter().zip(cnt).enumerate() {
-            for ch in 0..3 {
-                out[ch][base + p] = v[ch];
-            }
-            count[base + p] = c;
-        }
+    for rej in rej_lists {
         for (k, list) in rej.into_iter().enumerate() {
             for i in list {
                 rejected[k][i] = true;
@@ -429,12 +429,12 @@ pub fn combine(
     let s = clipped_mean(&stacks.sky, kappa, keep_streaks.is_some());
     let g = clipped_mean(&stacks.ground, kappa, false);
     let mut sky = s.image;
-    let reference_sky = stacks.sky[reference].image.to_image();
+    let reference_sky = &stacks.sky[reference].image;
     for c in 0..3 {
         let refp = reference_sky.plane(c);
         for (i, v) in sky.plane_mut(c).iter_mut().enumerate() {
             if s.count.data[i] <= 0.0 {
-                *v = refp[i];
+                *v = refp[i].to_f32();
             }
         }
     }
@@ -442,7 +442,7 @@ pub fn combine(
         log("Restoring satellite / plane / meteor trails (--keep-streaks)...".into());
         let mut total = 0;
         for (k, rej) in rejected.iter().enumerate() {
-            let tr = find_streaks(rej, min_len, 10.0).and(&stacks.sky[k].weight);
+            let tr = find_streaks(rej, min_len, 10.0).and(&stacks.sky[k].weight.to_mask());
             let npx = tr.count();
             if npx > 0 {
                 let layer = &stacks.sky[k].image;
@@ -502,7 +502,7 @@ mod tests {
 
     fn layer(w: usize, h: usize, v: [f32; 3], weight: bool) -> Layer {
         let planes = v.map(|c| Plane::filled(w, h, c));
-        Layer { image: HalfImage::from_planes(w, h, planes), weight: Mask::filled(w, h, weight) }
+        Layer { image: HalfImage::from_planes(w, h, planes), weight: BitMask::filled(w, h, weight) }
     }
 
     #[test]
@@ -573,10 +573,10 @@ mod tests {
         };
         let grounds = [0.010, 0.011, 0.020, 0.0105];
         let mut stacks = Stacks {
-            sky: grounds.iter().map(|&g| Layer { image: mk(g), weight: sky_ref.clone() }).collect(),
+            sky: grounds.iter().map(|&g| Layer { image: mk(g), weight: BitMask::from(&sky_ref) }).collect(),
             ground: grounds
                 .iter()
-                .map(|&g| Layer { image: mk(g), weight: Mask::filled(w, h, true) })
+                .map(|&g| Layer { image: mk(g), weight: BitMask::filled(w, h, true) })
                 .collect(),
         };
         let sel = select_ground_frames(&mut stacks, &sky_ref, 0.2);

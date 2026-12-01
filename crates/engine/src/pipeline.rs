@@ -15,7 +15,6 @@ use crate::plane::{Mask, Plane};
 use crate::stack::{build_stacks, frame_sky_masks};
 use crate::stars::sky_alignment;
 use crate::warp::{warp_linear, warp_perspective_lanczos4};
-use rayon::prelude::*;
 
 /// Where a single ground frame was shot relative to the batch (by file name, as the Python
 /// compares them): it decides which end frame's drift seeds its alignment.
@@ -44,6 +43,11 @@ pub struct Options {
     pub keep_streaks: Option<f64>,
     /// Composite with the binary sky mask blurred by this many px instead of the soft matte.
     pub hard_mask: Option<f64>,
+    /// Keep the sky and ground stacks in memory-mapped temp files in this folder instead of in
+    /// memory (same results; the OS can page them out, and stacks can exceed RAM).
+    pub scratch: Option<std::path::PathBuf>,
+    /// Return the stage 10 stacks too (`Output::stacked_*`), for parity checks.
+    pub keep_stacked: bool,
 }
 
 impl Default for Options {
@@ -57,6 +61,8 @@ impl Default for Options {
             level_scale: 32.0,
             keep_streaks: None,
             hard_mask: None,
+            scratch: None,
+            keep_stacked: false,
         }
     }
 }
@@ -70,9 +76,9 @@ pub struct Output {
     pub alpha: Plane<f32>,
     /// Frames per sky pixel.
     pub count: Plane<f32>,
-    /// The stage 10 stacks, before the layer split (for parity checks).
-    pub stacked_sky: Image,
-    pub stacked_ground: Image,
+    /// The stage 10 stacks, before the layer split, with `Options::keep_stacked`.
+    pub stacked_sky: Option<Image>,
+    pub stacked_ground: Option<Image>,
     pub reference: usize,
     pub sky_ref: Mask,
     pub ground_fits: Vec<GroundFit>,
@@ -143,7 +149,8 @@ pub fn run(
 
     // stage 5
     log("Registering ground (horizon silhouettes)...".into());
-    let pyramids: Vec<Pyramid> = frames.par_iter().map(Pyramid::new).collect();
+    // one frame at a time (each is parallel inside), to bound the full-size temporaries
+    let pyramids: Vec<Pyramid> = frames.iter().map(Pyramid::new).collect();
     let ground_fits = ground_homographies(&pyramids, reference, &sky_ref, log);
 
     // stage 11, alignment part
@@ -188,7 +195,11 @@ pub fn run(
 
     // stage 7
     log("Warping sky and ground...".into());
-    let mut stacks = build_stacks(frames, &sky_masks, &warps, &gh, opts.edge);
+    let mut stacks = build_stacks(frames, &sky_masks, &warps, &gh, opts.edge, opts.scratch.as_deref())
+        .map_err(|e| {
+            let dir = opts.scratch.as_deref().map_or("memory".into(), |d| d.display().to_string());
+            format!("cannot create the stacks' scratch files in {dir}: {e}")
+        })?;
 
     // stage 8
     let sel = select_ground_frames(&mut stacks, &sky_ref, opts.ground_tol);
@@ -229,12 +240,14 @@ pub fn run(
         *v = v.max(0.0);
     }
 
-    // stages 12-13
+    // stages 12-13 (the stage 10 stacks are kept only when asked for: each is 4 bytes per sample)
+    let stacked_sky = opts.keep_stacked.then(|| sky_img.clone());
     let (alpha, sky_layer, ground_layer) = match opts.hard_mask {
         Some(feather) => {
             let a = sky_ref.to_f32();
             let a = if feather > 0.0 { gaussian(&a, feather) } else { a };
-            (a, sky_img.clone(), ground_img.clone())
+            let g = ground_img.clone();
+            (a, sky_img, g)
         }
         None => {
             let a = soft_matte(&ground_img, &sky_ref, &MatteParams::default());
@@ -243,10 +256,13 @@ pub fn run(
                 "Soft matte: {:.2}% of pixels partly sky (skyline edges, gaps in the canopy)",
                 partly as f64 / a.len() as f64 * 100.0
             ));
-            let (s, g) = decompose_layers(&sky_img, &ground_img, &count, &a);
+            log("Splitting sky and ground layers...".into());
+            let (s, g) = decompose_layers(sky_img, &ground_img, &count, &a, log);
             (a, s, g)
         }
     };
+    let stacked_ground = opts.keep_stacked.then_some(ground_img);
+    log("Compositing...".into());
     let result = composite(&sky_layer, &ground_layer, &alpha);
 
     let mut in_sky: Vec<f32> =
@@ -262,8 +278,8 @@ pub fn run(
         ground: ground_layer,
         alpha,
         count,
-        stacked_sky: sky_img,
-        stacked_ground: ground_img,
+        stacked_sky,
+        stacked_ground,
         reference,
         sky_ref,
         ground_fits,

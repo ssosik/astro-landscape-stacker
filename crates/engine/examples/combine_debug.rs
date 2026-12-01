@@ -32,8 +32,13 @@ fn main() {
                     data.extend((0..px).map(|i| fr[i * 3 + c]));
                 }
                 Layer {
-                    image: HalfImage { width: w, height: h, data },
-                    weight: Mask::from_vec(w, h, wts[k * px..(k + 1) * px].iter().map(|&v| v != 0).collect()),
+                    image: HalfImage { width: w, height: h, data: data.into() },
+                    weight: (&Mask::from_vec(
+                        w,
+                        h,
+                        wts[k * px..(k + 1) * px].iter().map(|&v| v != 0).collect(),
+                    ))
+                        .into(),
                 }
             })
             .collect()

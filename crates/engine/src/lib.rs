@@ -25,6 +25,7 @@ pub mod resize;
 pub mod stack;
 pub mod stars;
 pub mod stats;
+pub mod store;
 pub mod warp;
 
 pub use image::Image;

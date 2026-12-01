@@ -171,6 +171,12 @@ enum Cmd {
         /// for parity checks (scripts/parity/compare_stack.py).
         #[arg(long)]
         stage10: Option<PathBuf>,
+        /// Keep the decoded frames and the stacks in memory-mapped temp files in this folder
+        /// instead of in memory: the same results, but the OS can page them out, so batches
+        /// larger than RAM work. Default: $ASTRO_SCRATCH if set and not empty, else in memory.
+        /// Needs room for about 16 bytes per pixel per frame on a local disk.
+        #[arg(long)]
+        scratch: Option<PathBuf>,
     },
     /// M1 parity check (PLAN.md "Testing"): compare a `stack --parts` result with a reference
     /// set. Matte: mean |diff| and share of pixels off by > 0.1; composite and layers: median and
@@ -384,7 +390,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     .map_err(anyhow::Error::msg)?;
             let warps: Vec<_> = al.fits.into_iter().map(|f| f.map(|f| f.warp)).collect();
             let t = Instant::now();
-            let stacks = engine::stack::build_stacks(p.frames, &sky_masks, &warps, &gh, edge);
+            let stacks = engine::stack::build_stacks(p.frames, &sky_masks, &warps, &gh, edge, None)?;
             eprintln!(
                 "warped {} frames in {:.1}s; stacks hold {:.2} GB",
                 stacks.len(),
@@ -392,7 +398,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 stacks.bytes() as f64 / 1e9
             );
             for (i, (s, g)) in stacks.sky.iter().zip(&stacks.ground).enumerate() {
-                let pct = |m: &engine::Mask| m.count() as f64 / m.len() as f64 * 100.0;
+                let pct = |m: &engine::stack::BitMask| m.count() as f64 / m.len() as f64 * 100.0;
                 println!("{i:2} sky weight {:6.2}%  ground weight {:6.2}%", pct(&s.weight), pct(&g.weight));
             }
             if let Some(dir) = dump {
@@ -410,8 +416,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         Encoding16::Srgb,
                         None,
                     )?;
-                    imageio::write_mask(&dir.join(format!("{i:02}-sky-weight.tif")), &s.weight)?;
-                    imageio::write_mask(&dir.join(format!("{i:02}-ground-weight.tif")), &g.weight)?;
+                    imageio::write_mask(&dir.join(format!("{i:02}-sky-weight.tif")), &s.weight.to_mask())?;
+                    imageio::write_mask(&dir.join(format!("{i:02}-ground-weight.tif")), &g.weight.to_mask())?;
                 }
                 eprintln!("layers written to {}", dir.display());
             }
@@ -436,6 +442,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             linear,
             parts,
             stage10,
+            scratch,
         } => {
             use imageio::discover::Kind;
             use imageio::out;
@@ -472,7 +479,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 std::fs::create_dir_all(dir)?; // before the long run, not at the end
             }
 
-            let log = |m: String| eprintln!("[{:6.1}s] {m}", t0.elapsed().as_secs_f32());
+            let mem = MemWatch::start();
+            let log = |m: String| {
+                let (now, peak) = mem.take();
+                eprintln!("[{:6.1}s {:5.1}/{:5.1} GB] {m}", t0.elapsed().as_secs_f32(), now, peak)
+            };
             log(format!(
                 "Loading {} frames from {}s: {} .. {}",
                 d.frames.len(),
@@ -480,7 +491,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 d.frames[0].path.file_name().unwrap_or_default().to_string_lossy(),
                 d.frames[d.frames.len() - 1].path.file_name().unwrap_or_default().to_string_lossy()
             ));
-            let frames = load_frames(&d)?;
+            let scratch = scratch
+                .or_else(|| std::env::var_os("ASTRO_SCRATCH").filter(|v| !v.is_empty()).map(PathBuf::from));
+            if let Some(dir) = &scratch {
+                std::fs::create_dir_all(dir)?;
+                log(format!("  frames and stacks in memory-mapped scratch files in {}", dir.display()));
+            }
+            let frames = load_frames_to(&d, scratch.as_deref())?;
             // output encoding: the first export's ICC profile, if any
             let icc = d.frames[0]
                 .path
@@ -495,7 +512,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     if !p.is_file() {
                         bail!("--ground-frame {} not found", p.display());
                     }
-                    let img = imageio::load_image(p, ReadAs::Profile)?;
+                    let img = imageio::load_image(p, ReadAs::Profile)?.into_scratch(scratch.as_deref())?;
                     let stem = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
                     use engine::pipeline::ShotWhen;
                     let when = if stem < ids[0] {
@@ -533,6 +550,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 level_scale,
                 keep_streaks: keep_streaks.then_some(streak_min_len),
                 hard_mask: hard_mask.then_some(feather),
+                keep_stacked: stage10.is_some(),
+                scratch,
             };
             log(format!("  output encoding: {}", space.name()));
             let o = engine::pipeline::run(frames, &ids, gf, &opts, &mut |m| log(m))
@@ -551,10 +570,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             if let Some(dir) = stage10 {
                 std::fs::create_dir_all(&dir)?;
-                imageio::write_tiff_f32(&dir.join("sky.tif"), &o.stacked_sky)?;
-                imageio::write_tiff_f32(&dir.join("ground.tif"), &o.stacked_ground)?;
+                if let (Some(s), Some(g)) = (&o.stacked_sky, &o.stacked_ground) {
+                    imageio::write_tiff_f32(&dir.join("sky.tif"), s)?;
+                    imageio::write_tiff_f32(&dir.join("ground.tif"), g)?;
+                }
             }
             log(format!("Wrote {}", out_path.display()));
+            eprintln!("peak resident memory {:.2} GB", mem.overall_peak());
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Parity { result, reference, max_matte_mean, max_matte_share, max_p99_sky, max_p99_ground } => {
@@ -684,6 +706,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
 
 /// Decode every discovered frame in parallel, checking they share one size.
 fn load_frames(d: &imageio::discover::Discovery) -> Result<Vec<engine::Image>> {
+    load_frames_to(d, None)
+}
+
+/// `load_frames`, each frame moved into a memory-mapped temp file in `scratch` (if given) as
+/// soon as it is decoded.
+fn load_frames_to(d: &imageio::discover::Discovery, scratch: Option<&Path>) -> Result<Vec<engine::Image>> {
     use rayon::prelude::*;
     if d.frames.len() < 2 {
         bail!(
@@ -692,8 +720,15 @@ fn load_frames(d: &imageio::discover::Discovery) -> Result<Vec<engine::Image>> {
             d.frames.len()
         );
     }
-    let frames: Vec<engine::Image> =
-        d.frames.par_iter().map(|f| imageio::load_image(&f.path, ReadAs::Profile)).collect::<Result<_>>()?;
+    // a few frames at a time: each decode holds the raw data and its developed copy until done
+    let mut frames: Vec<engine::Image> = Vec::with_capacity(d.frames.len());
+    for group in d.frames.chunks(3) {
+        let loaded: Vec<engine::Image> = group
+            .par_iter()
+            .map(|f| Ok(imageio::load_image(&f.path, ReadAs::Profile)?.into_scratch(scratch)?))
+            .collect::<Result<_>>()?;
+        frames.extend(loaded);
+    }
     if let Some(first) = frames.first() {
         for (f, img) in d.frames.iter().zip(&frames) {
             if (img.width, img.height) != (first.width, first.height) {
@@ -764,4 +799,44 @@ fn load_mask(path: &Path, w: usize, h: usize) -> Result<engine::Mask> {
     let grey = grey.map(|v| v / max);
     let grey = if (grey.width, grey.height) != (w, h) { engine::resize::linear(&grey, w, h) } else { grey };
     Ok(grey.map(|v| v > 0.5))
+}
+
+/// Samples resident memory every 20 ms: the current value and the peaks since the last `take`
+/// and overall, in GB. For the log lines of `stack`.
+struct MemWatch {
+    since: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    overall: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl MemWatch {
+    fn rss() -> u64 {
+        memory_stats::memory_stats().map_or(0, |m| m.physical_mem as u64)
+    }
+
+    fn start() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let since = std::sync::Arc::new(AtomicU64::new(Self::rss()));
+        let overall = std::sync::Arc::new(AtomicU64::new(Self::rss()));
+        let (s, o) = (since.clone(), overall.clone());
+        std::thread::spawn(move || {
+            loop {
+                let r = Self::rss();
+                s.fetch_max(r, Ordering::Relaxed);
+                o.fetch_max(r, Ordering::Relaxed);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        });
+        Self { since, overall }
+    }
+
+    /// (current, peak since the last call) in GB.
+    fn take(&self) -> (f64, f64) {
+        let now = Self::rss();
+        let peak = self.since.swap(now, std::sync::atomic::Ordering::Relaxed).max(now);
+        (now as f64 / 1e9, peak as f64 / 1e9)
+    }
+
+    fn overall_peak(&self) -> f64 {
+        self.overall.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e9
+    }
 }

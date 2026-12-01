@@ -10,4 +10,7 @@ license.workspace = true
 [dependencies]
 rayon.workspace = true
 half.workspace = true
+bytemuck.workspace = true
+memmap2.workspace = true
+tempfile.workspace = true
 rustfft.workspace = true

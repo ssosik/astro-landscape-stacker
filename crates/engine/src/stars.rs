@@ -297,8 +297,10 @@ pub fn sky_alignment(
 ) -> Result<SkyAlignment, String> {
     let (w, h) = (frames[0].width, frames[0].height);
     let t = std::time::Instant::now();
+    // one frame at a time (each detection is parallel inside): every frame in flight holds
+    // several full-size temporaries
     let stars: Vec<Vec<Star>> =
-        frames.par_iter().zip(sky_masks).map(|(f, m)| detect_stars(f, &star_region(m), 2500)).collect();
+        frames.iter().zip(sky_masks).map(|(f, m)| detect_stars(f, &star_region(m), 2500)).collect();
     let t_detect = t.elapsed().as_secs_f32();
     log(format!(
         "  stars per frame: {}",
