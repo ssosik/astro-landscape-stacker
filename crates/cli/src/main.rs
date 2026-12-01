@@ -110,6 +110,37 @@ enum Cmd {
         #[arg(long)]
         dump: Option<PathBuf>,
     },
+    /// Stack a batch through stage 10: sky (clipped mean of the star-aligned frames, levels
+    /// matched) and ground (clipped mean of the horizon-aligned frames that are not lit by
+    /// headlamps). Writes sky.tif and ground.tif (32-bit float, linear) and skycount.tif
+    /// (frames per sky pixel, 255 = all) into OUT_DIR.
+    Stack {
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        #[command(flatten)]
+        disc: DiscoverArgs,
+        #[arg(short, long)]
+        out_dir: PathBuf,
+        /// Rejection threshold in robust sigmas.
+        #[arg(long, default_value_t = 3.0)]
+        kappa: f32,
+        /// Use frames whose ground is at most this much brighter than the darkest (0.20); raise
+        /// to e.g. 10 to use every frame.
+        #[arg(long, default_value_t = 0.20)]
+        ground_tol: f64,
+        /// Pixels a frame's own ground is grown before its sky is used.
+        #[arg(long, default_value_t = 6)]
+        edge: usize,
+        /// Match each frame's sky background to the per-pixel median at this scale, px (0 = off).
+        #[arg(long, default_value_t = 32.0)]
+        level_scale: f64,
+        /// Keep satellite, plane and meteor trails (lighten them back in) instead of removing them.
+        #[arg(long)]
+        keep_streaks: bool,
+        /// Shortest trail kept by --keep-streaks, px.
+        #[arg(long, default_value_t = 150.0)]
+        streak_min_len: f64,
+    },
     /// Compare two masks (8-bit TIFFs, white = set) and print where they differ.
     MaskDiff { a: PathBuf, b: PathBuf },
 }
@@ -334,6 +365,75 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 }
                 eprintln!("layers written to {}", dir.display());
             }
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Stack {
+            inputs,
+            disc,
+            out_dir,
+            kappa,
+            ground_tol,
+            edge,
+            level_scale,
+            keep_streaks,
+            streak_min_len,
+        } => {
+            let t0 = Instant::now();
+            let d = disc.run(&inputs)?;
+            std::fs::create_dir_all(&out_dir)?;
+            let p = prepare(&d)?;
+            let gh: Vec<_> = p.ground.iter().map(|g| g.h).collect();
+            let sky_masks = engine::stack::frame_sky_masks(&p.sky, &gh, p.reference);
+            let t = Instant::now();
+            let al =
+                engine::stars::sky_alignment(&p.frames, p.reference, &sky_masks, &mut |l| eprintln!("{l}"))
+                    .map_err(anyhow::Error::msg)?;
+            eprintln!("sky alignment {:.1}s", t.elapsed().as_secs_f32());
+            let warps: Vec<_> = al.fits.into_iter().map(|f| f.map(|f| f.warp)).collect();
+            let t = Instant::now();
+            let mut stacks = engine::stack::build_stacks(p.frames, &sky_masks, &warps, &gh, edge);
+            eprintln!("warped sky and ground {:.1}s", t.elapsed().as_secs_f32());
+            let sel = engine::combine::select_ground_frames(&mut stacks, &p.sky, ground_tol);
+            let line: Vec<String> = sel
+                .excess
+                .iter()
+                .zip(&sel.used)
+                .zip(&d.frames)
+                .map(|((e, u), f)| {
+                    format!(
+                        "{}{} {:.0}%",
+                        imageio::discover::short_id(&f.id),
+                        if *u { "*" } else { "" },
+                        e * 100.0
+                    )
+                })
+                .collect();
+            eprintln!("Ground light excess: {}   (* = used for ground)", line.join("  "));
+            if level_scale > 0.0 {
+                let t = Instant::now();
+                eprintln!("Matching sky backgrounds to the per-pixel median (scale {level_scale}px)...");
+                engine::combine::level_match(&mut stacks.sky, p.reference, level_scale, &mut |l| {
+                    eprintln!("{l}")
+                });
+                eprintln!("level matching {:.1}s", t.elapsed().as_secs_f32());
+            }
+            let t = Instant::now();
+            let c = engine::combine::combine(
+                &stacks,
+                p.reference,
+                kappa,
+                keep_streaks.then_some(streak_min_len),
+                &mut |l| eprintln!("{l}"),
+            );
+            eprintln!("combined {:.1}s", t.elapsed().as_secs_f32());
+            let n = stacks.len() as f32;
+            drop(stacks);
+            imageio::write_tiff_f32(&out_dir.join("sky.tif"), &c.sky)?;
+            imageio::write_tiff_f32(&out_dir.join("ground.tif"), &c.ground)?;
+            let cnt: Vec<u8> =
+                c.count.data.iter().map(|&v| ((v / n).clamp(0.0, 1.0) * 255.0) as u8).collect();
+            imageio::write_gray8(&out_dir.join("skycount.tif"), c.count.width, c.count.height, &cnt)?;
+            eprintln!("wrote {} in {:.1}s total", out_dir.display(), t0.elapsed().as_secs_f32());
             Ok(ExitCode::SUCCESS)
         }
         Cmd::MaskDiff { a, b } => {

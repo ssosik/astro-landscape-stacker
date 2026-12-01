@@ -103,9 +103,9 @@ Stage by stage. Each row names the Python function, so the port can be checked a
 | 5 | Ground registration on the horizon silhouette (multi-scale ECC, robust init) | `ecc_align`, `robust_ecc`, `ground_homographies`, `horizon_band` | **Done:** `engine::ecc` (port of OpenCV 5.1 `findTransformECC`, affine + homography, input mask), `engine::ground`, `engine::warp`, `engine::linalg`; no `nalgebra` or `opencv` needed | Worst ground difference vs Python: 0.064 px (batch03b), 0.19 px (batch06a), from the decode differences. 6 s vs 98 s (batch03b). batch15a: see Status |
 | 6 | Star detection, matching, homography + smooth residual warp | `detect_stars`, `match`, `translation_guess`, `fit_homography`, `Warp` | **Done:** `engine::stars`, `engine::homography` (RANSAC + DLT + LM, as `cv2.findHomography`), `engine::phasecorr` (`cv2.phaseCorrelate` on `rustfft`); grid matching, no k-d tree needed | Complete sky warps agree with Python within 0.005 px (batch03b), 0.0003 px (06a), 0.009 px (15a); same kept-star counts (±2) and residuals (0.17–0.26 px). 2.0 s vs 4.3 s |
 | 7 | Warp frames into sky and ground stacks, with coverage weights | main loop, `cv2.remap` / `warpPerspective` | **Done:** `engine::stack` (`warp_frame`, `build_stacks`, f16 layers + mask weights), Lanczos-4 `remap` / `warpPerspective` in `engine::warp` | Same inputs as Python: 99.995% of f16 samples bit-identical, the rest 1 ulp; weights identical (sky) / 3 px of 32.7M (ground). batch03b: 7.2 s for 8 frames |
-| 8 | Ground frame selection (headlamp / car light rejection) | `ground light excess` block | `engine::ground_select` | `--ground-tol` |
-| 9 | Sky background matching to the per-pixel median | `level_match`, `_norm_conv`, `nan_median0` | `engine::level_match` | The slowest Python stage (~2.5 min); parallelise per frame |
-| 10 | Kappa-sigma clipped mean, satellite and plane trail detection | `clipped_mean`, `find_streaks` | `engine::combine`, strips of 128 rows | `--keep-streaks` |
+| 8 | Ground frame selection (headlamp / car light rejection) | `ground light excess` block | **Done:** `engine::combine::select_ground_frames` | `--ground-tol`. Same excess and choice as Python (batch03b drops 474 at 36%) |
+| 9 | Sky background matching to the per-pixel median | `level_match`, `_norm_conv`, `nan_median0` | **Done:** `engine::combine::level_match`; wide Gaussians through FFTs (`blur::separable`) | 5.3 s vs 115 s (batch03b); per-frame corrections match the Python log |
+| 10 | Kappa-sigma clipped mean, satellite and plane trail detection | `clipped_mean`, `find_streaks` | **Done:** `engine::combine::{clipped_mean, find_streaks, combine}`, strips of 128 rows | `--keep-streaks`. Same stacks as Python: ≥99% of samples bit-identical. End to end (batch03b): p99 difference 3e-5 (sky and ground) |
 | 11 | Optional single ground frame (untracked exposure) | `--ground-frame` path | `engine::ground_frame` | Test: batch14a |
 | 12 | Soft matte (luminance key, colour check, holes, crown key, water) | `soft_matte`, `_local_level`, `_extend` | `engine::matte` | Many tuned guards; see SKILL.md "Guards added for batch03b" |
 | 13 | Layer split + strip-above-skyline fix | `decompose_layers`, `_fill`, `_skyline_strip_fix` | `engine::layers` | Output: sky layer, ground layer, alpha |
@@ -339,7 +339,21 @@ terminal step and is a natural point to review the plan.
   - Memory: peak 9.5 GB for batch03b through stage 7 (f32 frames 3.1 GB + f16 stacks
     3.7 GB). Within the 16 GB Docker minimum; to reduce later with f16 frame caches and
     memory-mapped stacks (see "Implementation choices").
-- Next: stages 8–10 (ground frame selection, sky level matching, clipped-mean combine).
+- Stages 8–10 (ground selection, level matching, clipped mean) are done.
+  - `blur::separable` applies kernels of 129+ taps through FFTs (same result up to rounding;
+    stage 4 masks unchanged). Level matching's sigma-512 blur has 4097 taps.
+  - Same-input parity: `scripts/parity/combine_dump.py` hooks the real Python `main()` (no
+    changes to it) to dump the stage 7 stacks and the stage 10 results;
+    `cargo run -p engine --example combine_debug` reruns stages 8–10 on them. batch03b: at
+    least 99% of samples bit-identical, 0.0002% of sky samples off by > 1e-3 (rejection
+    decisions on the 3-sigma boundary flipped by one f16 rounding step).
+  - End to end (`astro-stack stack` vs Python, `scripts/parity/compare_stack.py`), batch03b:
+    |diff| median 1.5e-5, p99 3.1e-5 over the sky (0.12% of its level), 3.3e-5 over the
+    ground; the residue is rawpy's 16-bit rounding of the input.
+  - `astro-stack stack` runs stages 1–10 for batch03b in 28 s (Python: about 4.5 min for the
+    same stages). Peak memory 11 GB.
+- Next: stage 11 (single ground frame, batch14a), 12 (soft matte), 13 (layer split), 14
+  (encode and save), then the M1 exit checks against `testdata/*/reference/`.
 
 ## Risks and open questions
 

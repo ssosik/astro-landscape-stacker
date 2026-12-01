@@ -56,39 +56,102 @@ pub fn gradients(src: &Plane<f32>) -> (Plane<f32>, Plane<f32>) {
     (separable(src, &D, &ONE), separable(src, &ONE, &D))
 }
 
-/// Separable correlation with odd-length kernels `kx` (along rows) and `ky` (along columns),
-/// anchored at their centres, with reflect-101 borders.
-pub fn separable(src: &Plane<f32>, kx: &[f32], ky: &[f32]) -> Plane<f32> {
-    let k = kx;
-    let r = (k.len() / 2) as isize;
-    let (w, h) = (src.width, src.height);
+/// Kernels longer than this are applied with FFTs instead of direct sums.
+const FFT_MIN_TAPS: usize = 129;
 
-    // horizontal: per row, padded copy, then accumulate tap by tap (vectorises over x)
-    let mut tmp = vec![0f32; w * h];
-    tmp.par_chunks_mut(w).enumerate().for_each(|(y, out)| {
-        let row = src.row(y);
-        let pad: Vec<f32> = (-r..w as isize + r).map(|p| row[reflect101(p, w)]).collect();
-        for (i, &kv) in k.iter().enumerate() {
-            let seg = &pad[i..i + w];
-            for (o, v) in out.iter_mut().zip(seg) {
-                *o += kv * v;
-            }
-        }
-    });
-    // vertical: per output row, accumulate source rows
-    let k = ky;
-    let r = (k.len() / 2) as isize;
-    let mut data = vec![0f32; w * h];
-    data.par_chunks_mut(w).enumerate().for_each(|(y, out)| {
-        for (i, &kv) in k.iter().enumerate() {
-            let sy = reflect101(y as isize + i as isize - r, h);
-            let srow = &tmp[sy * w..(sy + 1) * w];
-            for (o, v) in out.iter_mut().zip(srow) {
-                *o += kv * v;
-            }
-        }
-    });
+/// Separable correlation with odd-length kernels `kx` (along rows) and `ky` (along columns),
+/// anchored at their centres, with reflect-101 borders. Long kernels (the very wide blurs of
+/// the matte and level matching) go through FFTs: the same result up to rounding.
+pub fn separable(src: &Plane<f32>, kx: &[f32], ky: &[f32]) -> Plane<f32> {
+    let (w, h) = (src.width, src.height);
+    let tmp = filter_lines(&src.data, w, h, kx, false);
+    let data = filter_lines(&tmp, w, h, ky, true);
     Plane::from_vec(w, h, data)
+}
+
+/// Correlate every row (`vertical == false`) or column of a `w x h` buffer with `k`.
+fn filter_lines(src: &[f32], w: usize, h: usize, k: &[f32], vertical: bool) -> Vec<f32> {
+    if k.len() >= FFT_MIN_TAPS {
+        return filter_lines_fft(src, w, h, k, vertical);
+    }
+    let r = (k.len() / 2) as isize;
+    let mut out = vec![0f32; w * h];
+    if !vertical {
+        // per row: padded copy, then accumulate tap by tap (vectorises over x)
+        out.par_chunks_mut(w).enumerate().for_each(|(y, o)| {
+            let row = &src[y * w..(y + 1) * w];
+            let pad: Vec<f32> = (-r..w as isize + r).map(|p| row[reflect101(p, w)]).collect();
+            for (i, &kv) in k.iter().enumerate() {
+                for (o, v) in o.iter_mut().zip(&pad[i..i + w]) {
+                    *o += kv * v;
+                }
+            }
+        });
+    } else {
+        // per output row: accumulate source rows
+        out.par_chunks_mut(w).enumerate().for_each(|(y, o)| {
+            for (i, &kv) in k.iter().enumerate() {
+                let sy = reflect101(y as isize + i as isize - r, h);
+                for (o, v) in o.iter_mut().zip(&src[sy * w..(sy + 1) * w]) {
+                    *o += kv * v;
+                }
+            }
+        });
+    }
+    out
+}
+
+fn filter_lines_fft(src: &[f32], w: usize, h: usize, k: &[f32], vertical: bool) -> Vec<f32> {
+    use rustfft::FftPlanner;
+    use rustfft::num_complex::Complex;
+    let (len, count) = if vertical { (h, w) } else { (w, h) };
+    let r = k.len() / 2;
+    let padded = len + 2 * r;
+    let n = crate::phasecorr::optimal_dft_size(padded + k.len() - 1);
+    let mut planner = FftPlanner::<f64>::new();
+    let fwd = planner.plan_fft_forward(n);
+    let inv = planner.plan_fft_inverse(n);
+    // spectrum of the reversed kernel (correlation = convolution with the reversed kernel)
+    let mut kf = vec![Complex::new(0.0, 0.0); n];
+    for (i, &v) in k.iter().rev().enumerate() {
+        kf[i] = Complex::new(v as f64, 0.0);
+    }
+    fwd.process(&mut kf);
+    let scale = 1.0 / n as f64;
+    let lines: Vec<Vec<f32>> = (0..count)
+        .into_par_iter()
+        .map_init(
+            || vec![Complex::new(0.0, 0.0); n],
+            |buf, line| {
+                let at = |p: usize| if vertical { src[p * w + line] } else { src[line * w + p] };
+                for (i, b) in buf.iter_mut().enumerate() {
+                    *b = if i < padded {
+                        Complex::new(at(reflect101(i as isize - r as isize, len)) as f64, 0.0)
+                    } else {
+                        Complex::new(0.0, 0.0)
+                    };
+                }
+                fwd.process(buf);
+                for (b, kv) in buf.iter_mut().zip(&kf) {
+                    *b *= kv;
+                }
+                inv.process(buf);
+                // full convolution index i + 2r is the correlation centred at padded i + r
+                (0..len).map(|i| (buf[i + 2 * r].re * scale) as f32).collect()
+            },
+        )
+        .collect();
+    let mut out = vec![0f32; w * h];
+    for (line, vals) in lines.into_iter().enumerate() {
+        for (p, v) in vals.into_iter().enumerate() {
+            if vertical {
+                out[p * w + line] = v;
+            } else {
+                out[line * w + p] = v;
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -134,6 +197,28 @@ mod tests {
         // matches cv2.GaussianBlur(row, (5, 5), 0) on a single-row image
         let b = gaussian5(&src);
         assert_eq!(b.data, vec![0.0, 0.0, 0.0625, 0.25, 0.375, 0.25, 0.0625, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn fft_path_matches_direct_sums() {
+        // a 161-tap kernel takes the FFT path; compare with a direct reflect-101 correlation
+        let (w, h) = (53, 37);
+        let src = Plane::from_vec(w, h, (0..w * h).map(|i| ((i * 7919) % 101) as f32 / 100.0).collect());
+        let k = gaussian_kernel(20.0);
+        assert!(k.len() >= FFT_MIN_TAPS);
+        let fast = gaussian(&src, 20.0);
+        let r = (k.len() / 2) as isize;
+        for &(x, y) in &[(0usize, 0usize), (26, 18), (52, 36), (3, 30)] {
+            let mut v = 0f64;
+            for (i, &ki) in k.iter().enumerate() {
+                for (j, &kj) in k.iter().enumerate() {
+                    let sx = reflect101(x as isize + j as isize - r, w);
+                    let sy = reflect101(y as isize + i as isize - r, h);
+                    v += ki as f64 * kj as f64 * src.get(sx, sy) as f64;
+                }
+            }
+            assert!((fast.get(x, y) as f64 - v).abs() < 1e-5, "({x},{y}): {} vs {v}", fast.get(x, y));
+        }
     }
 
     #[test]

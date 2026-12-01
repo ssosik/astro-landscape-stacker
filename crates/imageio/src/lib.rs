@@ -12,7 +12,9 @@ use anyhow::Result;
 use engine::Image;
 
 pub use raw::{RawInfo, decode_raw};
-pub use tiff::{Encoding16, ReadAs, read_mask, read_tiff, write_mask, write_tiff_f32, write_tiff16};
+pub use tiff::{
+    Encoding16, ReadAs, read_mask, read_tiff, write_gray8, write_mask, write_tiff_f32, write_tiff16,
+};
 
 /// Load any supported frame as linear float RGB: TIFFs through their profile, everything else
 /// through the raw decoder.

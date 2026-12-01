@@ -173,6 +173,15 @@ fn quantize16(v: f32) -> u16 {
     (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16
 }
 
+/// Write an 8-bit greyscale TIFF.
+pub fn write_gray8(path: &Path, width: usize, height: usize, data: &[u8]) -> Result<()> {
+    let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
+    let mut enc = TiffEncoder::new(BufWriter::new(file))?;
+    enc.write_image::<colortype::Gray8>(width as u32, height as u32, data)
+        .with_context(|| format!("writing {}", path.display()))?;
+    Ok(())
+}
+
 /// Write a mask as an 8-bit greyscale TIFF (255 = set).
 pub fn write_mask(path: &Path, m: &engine::Mask) -> Result<()> {
     let data: Vec<u8> = m.data.iter().map(|&b| if b { 255 } else { 0 }).collect();
