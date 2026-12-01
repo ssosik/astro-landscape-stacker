@@ -173,6 +173,32 @@ fn quantize16(v: f32) -> u16 {
     (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16
 }
 
+/// Write a mask as an 8-bit greyscale TIFF (255 = set).
+pub fn write_mask(path: &Path, m: &engine::Mask) -> Result<()> {
+    let data: Vec<u8> = m.data.iter().map(|&b| if b { 255 } else { 0 }).collect();
+    let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
+    let mut enc = TiffEncoder::new(BufWriter::new(file))?;
+    enc.write_image::<colortype::Gray8>(m.width as u32, m.height as u32, &data)
+        .with_context(|| format!("writing {}", path.display()))?;
+    Ok(())
+}
+
+/// Read a greyscale (or RGB, averaged) TIFF as a mask: set where the value is above half
+/// of the maximum.
+pub fn read_mask(path: &Path) -> Result<engine::Mask> {
+    let t = read_tiff(path, ReadAs::Linear)?;
+    let img = t.image;
+    let max = img.data.iter().copied().fold(0f32, f32::max);
+    let n = img.pixels();
+    let data = (0..n)
+        .map(|i| {
+            let v = (0..img.channels).map(|c| img.data[c * n + i]).sum::<f32>() / img.channels as f32;
+            max > 0.0 && v > 0.5 * max
+        })
+        .collect();
+    Ok(engine::Mask::from_vec(img.width, img.height, data))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

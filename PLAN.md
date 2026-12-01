@@ -99,7 +99,7 @@ Stage by stage. Each row names the Python function, so the port can be checked a
 | 1 | Discover inputs, pair exports with raws | `discover`, `load_frame` | **Done:** `imageio::discover`, `astro-stack discover` | The stacker never reads EXIF. Reading it (Sony bulb: the real exposure is in EXIF ExposureTime; the maker note says 30 s) moves to M2, for the upload screen |
 | 2 | Decode raw / DNG / TIFF to linear RGB float, apply orientation | `develop_raw` (LibRaw via rawpy), `load_tiff`, `icc_trc` | **Done for DxO DNGs (M0):** `imageio::raw` (`rawler` decode + dcraw's colour pipeline), `imageio::tiff`, `imageio::icc` (ICC TRC parser ported; no `lcms2` needed so far). ARW needs a demosaic (M5) | DxO DNGs are linear, already demosaiced and lens-corrected. Matches rawpy within 3/65535 on batch03b and batch06a |
 | 3 | Hot-pixel repair across frames | `fix_hot_pixels` | **Done:** `engine::hotpix`, `engine::filters::median3` | Exact parity on batch15a (417 pixels, same indices and threshold; `scripts/parity/hotpix.py`). batch03b has none: DxO already repairs them |
-| 4 | Automatic sky mask on the median frame | `auto_sky_mask`, `refine_branches`, `_water` | `engine::mask` | Otsu, morphology, connected components, distance transforms |
+| 4 | Automatic sky mask of the reference frame | `auto_sky_mask`, `refine_branches`, `_large_bright`, `_water` | **Done:** `engine::mask` on OpenCV-compatible primitives (`resize`, `morph`, `label`, `blur`, `filters`) | Same input frame: identical masks on batch03b and batch06a, 1 px off on batch15a (`scripts/parity/skymask.py`). Full Rust path: 0.003% / 0.0004% of pixels differ, because rawpy rounds pixels down to 16-bit and the Rust decode keeps float precision. 1.9 s vs. Python's 4.1–4.8 s on batch03b |
 | 5 | Ground registration on the horizon silhouette (multi-scale ECC, robust init) | `ecc_align`, `robust_ecc`, `ground_homographies`, `horizon_band` | `engine::ground_align`: port ECC (~300 lines) on `nalgebra` | Hardest numerical port. `opencv` crate as a feature-gated fallback |
 | 6 | Star detection, matching, homography + smooth residual warp | `detect_stars`, `match`, `translation_guess`, `fit_homography`, residual-field class | `engine::stars` (`kiddo` k-d tree for matching) | Log the residual per frame (Python: ~0.2 px) |
 | 7 | Warp frames into sky and ground stacks, with coverage weights | main loop, `cv2.remap` / `warpPerspective` | `engine::warp`: bilinear/bicubic remap, rayon over rows | |
@@ -293,7 +293,15 @@ terminal step and is a natural point to review the plan.
 - Stage 1 (discovery) and stage 3 (hot pixels) are done; see the stage table.
 - Per-stage parity scripts live in `scripts/parity/`. They import the Python reference
   module and print what the matching `astro-stack` debug command prints.
-- Next: stage 4 (automatic sky mask), then stage 5 (ground registration, ECC).
+- Stage 4 (automatic sky mask) is done.
+- OpenCV-compatible building blocks in `engine`, each unit-tested against values from
+  OpenCV: `resize` (INTER_AREA / LINEAR / NEAREST), `morph` (rect and ellipse elements,
+  OpenCV anchors and borders), `label` (connected components; the 3x3 chamfer distance
+  transform that `DIST_L2` with mask 3 really is), `blur` (Gaussian, reflect-101),
+  `filters` (3x3 and 5x5 medians, NumPy percentile, Otsu). OpenCV quirks found:
+  - `INTER_AREA` on uint8 rounds half up for integer factors but half to even otherwise.
+  - Even-sized kernels anchor at `size / 2`, so a 2x2 open shifts by a pixel; ported as is.
+- Next: stage 5 (ground registration, ECC), then stage 6 (stars).
 
 ## Risks and open questions
 

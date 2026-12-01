@@ -67,6 +67,21 @@ enum Cmd {
         #[arg(long, default_value_t = 8.0)]
         k: f32,
     },
+    /// Automatic sky mask of the reference frame (stage 4). Loads and hot-pixel-repairs the
+    /// batch and uses the middle frame, or uses `--frame` as is.
+    Skymask {
+        inputs: Vec<PathBuf>,
+        #[command(flatten)]
+        disc: DiscoverArgs,
+        /// Use this single (already repaired) frame instead of a batch.
+        #[arg(long, conflicts_with = "inputs")]
+        frame: Option<PathBuf>,
+        /// Folder for sky.tif and the intermediate masks (coarse, dark, holes).
+        #[arg(short, long)]
+        out_dir: PathBuf,
+    },
+    /// Compare two masks (8-bit TIFFs, white = set) and print where they differ.
+    MaskDiff { a: PathBuf, b: PathBuf },
 }
 
 #[derive(clap::Args)]
@@ -173,6 +188,71 @@ fn run(cli: Cli) -> Result<ExitCode> {
             println!("hot {}", r.pixels.len());
             for i in r.pixels {
                 println!("{i}");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Skymask { inputs, disc, frame, out_dir } => {
+            let t = Instant::now();
+            let img = match frame {
+                Some(f) => imageio::load_image(&f, ReadAs::Profile)?,
+                None => {
+                    let d = disc.run(&inputs)?;
+                    let mut frames = load_frames(&d)?;
+                    engine::hotpix::fix_hot_pixels(&mut frames, 8.0);
+                    let r = frames.len() / 2;
+                    eprintln!("reference frame {}", d.frames[r].id);
+                    frames.swap_remove(r)
+                }
+            };
+            eprintln!("loaded in {:.1}s", t.elapsed().as_secs_f32());
+            let t = Instant::now();
+            let m = engine::mask::auto_sky_mask(&img);
+            eprintln!(
+                "sky mask in {:.2}s (otsu {}, threshold {:.6})",
+                t.elapsed().as_secs_f32(),
+                m.otsu,
+                m.threshold
+            );
+            std::fs::create_dir_all(&out_dir)?;
+            for (name, mask) in
+                [("sky", &m.sky), ("coarse", &m.coarse), ("dark", &m.dark), ("holes", &m.holes)]
+            {
+                imageio::write_mask(&out_dir.join(format!("{name}.tif")), mask)?;
+            }
+            let pct = |m: &engine::Mask| m.count() as f64 / m.len() as f64 * 100.0;
+            println!("sky {:.3}%  coarse {:.3}%", pct(&m.sky), pct(&m.coarse));
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::MaskDiff { a, b } => {
+            let (ma, mb) = (imageio::read_mask(&a)?, imageio::read_mask(&b)?);
+            if !ma.same_shape(&mb) {
+                bail!("sizes differ: {}x{} vs {}x{}", ma.width, ma.height, mb.width, mb.height);
+            }
+            let (mut only_a, mut only_b) = (0usize, 0usize);
+            let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
+            for (i, (&va, &vb)) in ma.data.iter().zip(&mb.data).enumerate() {
+                if va != vb {
+                    if va {
+                        only_a += 1
+                    } else {
+                        only_b += 1
+                    }
+                    let (x, y) = (i % ma.width, i / ma.width);
+                    (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+                }
+            }
+            let n = ma.len() as f64;
+            println!(
+                "set: a {:.4}%  b {:.4}%;  differ {} px ({:.4}%): only a {}, only b {}",
+                ma.count() as f64 / n * 100.0,
+                mb.count() as f64 / n * 100.0,
+                only_a + only_b,
+                (only_a + only_b) as f64 / n * 100.0,
+                only_a,
+                only_b
+            );
+            if only_a + only_b > 0 {
+                println!("differences within x {x0}..={x1}, y {y0}..={y1}");
             }
             Ok(ExitCode::SUCCESS)
         }
