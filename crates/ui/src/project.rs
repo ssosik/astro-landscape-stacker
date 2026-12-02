@@ -108,7 +108,8 @@ fn FrameTable(
 #[component]
 pub fn ProjectPage() -> impl IntoView {
     let params = use_params_map();
-    let id = move || params.with(|p| p.get("id").unwrap_or_default());
+    // try_: async work that finishes after the page is left must not touch its disposed state
+    let id = move || params.try_with_untracked(|p| p.get("id").unwrap_or_default()).unwrap_or_default();
     let project = RwSignal::new(None::<Project>);
     let frames = RwSignal::new(Vec::<FrameFile>::new());
     let outputs = RwSignal::new(Vec::<Output>::new());
@@ -119,16 +120,23 @@ pub fn ProjectPage() -> impl IntoView {
 
     let refresh = move || {
         let pid = id();
+        if pid.is_empty() {
+            return;
+        }
         spawn_local(async move {
             match http::get::<Project>(&format!("/api/projects/{pid}")).await {
-                Ok(p) => project.set(Some(p)),
-                Err(e) => error.set(Some(e)),
+                Ok(p) => {
+                    project.try_set(Some(p));
+                }
+                Err(e) => {
+                    error.try_set(Some(e));
+                }
             }
             if let Ok(f) = http::get::<Vec<FrameFile>>(&format!("/api/projects/{pid}/frames")).await {
-                frames.set(f);
+                frames.try_set(f);
             }
             if let Ok(o) = http::get::<Vec<Output>>(&format!("/api/projects/{pid}/outputs")).await {
-                outputs.set(o);
+                outputs.try_set(o);
             }
         });
     };
@@ -142,7 +150,7 @@ pub fn ProjectPage() -> impl IntoView {
         spawn_local(async move {
             while alive.load(Ordering::Relaxed) {
                 if let Ok(ws) = WebSocket::open(&http::ws_url(&format!("/api/projects/{pid}/events"))) {
-                    log.set(Vec::new()); // the server replays the history
+                    log.try_set(Vec::new()); // the server replays the history
                     let (_tx, mut rx) = ws.split();
                     while let Some(Ok(msg)) = rx.next().await {
                         if !alive.load(Ordering::Relaxed) {
@@ -151,13 +159,15 @@ pub fn ProjectPage() -> impl IntoView {
                         let Message::Text(t) = msg else { continue };
                         match serde_json::from_str::<Event>(&t) {
                             Ok(Event::Log { t, message }) => {
-                                log.update(|l| l.push(format!("{t:7.1}s  {message}")))
+                                log.try_update(|l| l.push(format!("{t:7.1}s  {message}")));
                             }
-                            Ok(Event::Progress { stage, fraction }) => progress.set((stage, fraction)),
+                            Ok(Event::Progress { stage, fraction }) => {
+                                progress.try_set((stage, fraction));
+                            }
                             Ok(Event::Status { state, .. }) => {
                                 if state == JobState::Queued {
-                                    log.set(Vec::new());
-                                    progress.set(("Queued".into(), 0.0));
+                                    log.try_set(Vec::new());
+                                    progress.try_set(("Queued".into(), 0.0));
                                 }
                                 refresh();
                             }
@@ -171,6 +181,15 @@ pub fn ProjectPage() -> impl IntoView {
     }
     on_cleanup(move || alive.store(false, Ordering::Relaxed));
 
+    // the finished stack shown in the viewer: (project id, finish time)
+    let done = Memo::new(move |_| {
+        project.with(|p| {
+            let p = p.as_ref()?;
+            let j = p.job.as_ref().filter(|j| j.state == JobState::Done)?;
+            Some((p.id.clone(), j.finished_at.unwrap_or(0.0)))
+        })
+    });
+
     let busy =
         move || project.with(|p| p.as_ref().is_some_and(|p| p.busy())) || uploading.with(Option::is_some);
 
@@ -181,8 +200,12 @@ pub fn ProjectPage() -> impl IntoView {
         let pid = id();
         spawn_local(async move {
             match http::put_json::<_, Project>(&format!("/api/projects/{pid}/settings"), &s).await {
-                Ok(p) => project.set(Some(p)),
-                Err(e) => error.set(Some(e)),
+                Ok(p) => {
+                    project.try_set(Some(p));
+                }
+                Err(e) => {
+                    error.try_set(Some(e));
+                }
             }
         });
     };
@@ -191,7 +214,7 @@ pub fn ProjectPage() -> impl IntoView {
     let upload = move |files: Vec<web_sys::File>| {
         let files: Vec<web_sys::File> = files.into_iter().filter(|f| is_frame(&f.name())).collect();
         if files.is_empty() {
-            error.set(Some(
+            error.try_set(Some(
                 "no frame files (ARW, CR2/CR3, NEF, RAF, DNG, TIFF, …) among the files chosen".into(),
             ));
             return;
@@ -219,28 +242,28 @@ pub fn ProjectPage() -> impl IntoView {
                 .filter(|(f, s)| *s < f.size() || f.size() == 0.0)
                 .collect();
             let total: f64 = todo.iter().map(|(f, s)| f.size() - s).sum();
-            uploading.set(Some(Uploading { files: todo.len(), total, ..Default::default() }));
+            uploading.try_set(Some(Uploading { files: todo.len(), total, ..Default::default() }));
             for (k, (f, start)) in todo.iter().enumerate() {
-                uploading.update(|u| {
+                uploading.try_update(|u| {
                     if let Some(u) = u {
                         u.file = f.name();
                         u.done_files = k;
                     }
                 });
                 let r = upload_file(&pid, f, *start, |n| {
-                    uploading.update(|u| {
+                    uploading.try_update(|u| {
                         if let Some(u) = u {
                             u.sent += n;
                         }
-                    })
+                    });
                 })
                 .await;
                 if let Err(e) = r {
-                    error.set(Some(format!("{}: {e}", f.name())));
+                    error.try_set(Some(format!("{}: {e}", f.name())));
                     break;
                 }
             }
-            uploading.set(None);
+            uploading.try_set(None);
             refresh();
         });
     };
@@ -271,10 +294,12 @@ pub fn ProjectPage() -> impl IntoView {
         spawn_local(async move {
             match http::post_empty::<Project>(&format!("/api/projects/{pid}/stack")).await {
                 Ok(p) => {
-                    log.set(Vec::new());
-                    project.set(Some(p));
+                    log.try_set(Vec::new());
+                    project.try_set(Some(p));
                 }
-                Err(e) => error.set(Some(e)),
+                Err(e) => {
+                    error.try_set(Some(e));
+                }
             }
         });
     };
@@ -291,7 +316,9 @@ pub fn ProjectPage() -> impl IntoView {
         spawn_local(async move {
             match http::delete(&format!("/api/projects/{pid}")).await {
                 Ok(()) => navigate("/", Default::default()),
-                Err(e) => error.set(Some(e)),
+                Err(e) => {
+                    error.try_set(Some(e));
+                }
             }
         });
     };
@@ -299,7 +326,7 @@ pub fn ProjectPage() -> impl IntoView {
         let pid = id();
         spawn_local(async move {
             if let Err(e) = http::delete(&format!("/api/projects/{pid}/frames/{name}")).await {
-                error.set(Some(e));
+                error.try_set(Some(e));
             }
             refresh();
         });
@@ -372,27 +399,22 @@ pub fn ProjectPage() -> impl IntoView {
         </section>
 
         // ---- result
-        {move || {
-            let p = project.get()?;
-            let j = p.job.clone()?;
-            (j.state == JobState::Done).then(|| {
-                let version = j.finished_at.unwrap_or(0.0);
-                view! {
-                    <section class="card">
-                        <h2>"Result"</h2>
-                        <Viewer pid=p.id.clone() version/>
-                        <div class="row small">
-                            "Download: "
-                            {outputs.get().into_iter().map(|o| view! {
-                                <a href=format!("/api/projects/{}/outputs/{}", p.id, o.name) download="">
-                                    {format!("{} ({})", o.name, fmt::bytes(o.size))}
-                                </a>
-                            }).collect_view()}
-                        </div>
-                    </section>
-                }
-            })
-        }}
+        // rebuilt only when a new stack finishes, not on every project refresh (which would reset
+        // the view and drop the viewer's pending requests)
+        {move || done.get().map(|(pid, version)| view! {
+            <section class="card">
+                <h2>"Result"</h2>
+                <Viewer pid=pid.clone() version/>
+                <div class="row small">
+                    "Download: "
+                    {move || outputs.get().into_iter().map(|o| view! {
+                        <a href=format!("/api/projects/{}/outputs/{}", pid, o.name) download="">
+                            {format!("{} ({})", o.name, fmt::bytes(o.size))}
+                        </a>
+                    }).collect_view()}
+                </div>
+            </section>
+        })}
     }
 }
 

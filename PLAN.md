@@ -433,7 +433,8 @@ Desktop (8.3 GB VM, Linux), batch03b:
     Written by each job (new stage "Building the viewer tiles"); served at
     `…/tiles/{layer}/info.json` and `…/tiles/{layer}/{level}/{col}_{row}.{jpg,png}`, cached
     immutably when the URL carries `?v=`.
-- Step 3, the Leptos UI (`crates/ui`), first version built, **not yet tried in a browser**:
+- Step 3, the Leptos UI (`crates/ui`), done and tried in a browser (batch03 uploaded and stacked
+  by the user; viewer checked with Claude in Chrome):
   - Its own workspace (wasm32 only; `trunk build --release`); JSON types shared with the server
     through the `api` crate. 0.56 MB of wasm.
   - Projects list; project page with chunked resumable upload (files, folder, drag and drop),
@@ -443,8 +444,11 @@ Desktop (8.3 GB VM, Linux), batch03b:
   - The server serves it from `ASTRO_UI_DIR` (falls back to index.html for app routes);
     Docker builds it in a `ui` stage (Debian trixie: trunk's wasm-bindgen needs glibc 2.38).
     CI checks it (fmt, clippy for wasm32, tests).
-- Next: try the UI in a browser and fix what turns up; then the M2 exit check (upload batch03b
-  in the browser, stack, pan and zoom).
+  - Fixed after the first browser test: the page rebuilt the viewer on every project refresh
+    (resetting the view, and a late tile-info answer then panicked on disposed state); async
+    updates after leaving a page, and the window resize listener, also touched disposed state.
+- Next: rebuild the Docker image and repeat the M2 exit check on it (upload batch03b, stack,
+  pan and zoom), then M3.
 
 **To do** (requested while testing the UI, 2026-12-01; milestone placement is tentative):
 - **Auto-resolve the stars.** Make stars come out crisp and small automatically (for example,

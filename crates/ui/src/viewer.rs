@@ -47,9 +47,11 @@ pub fn Viewer(pid: String, version: f64) -> impl IntoView {
             measure();
         }
     });
-    let _resize = leptos::prelude::window_event_listener(leptos::ev::resize, move |_| measure());
+    let resize = window_event_listener(leptos::ev::resize, move |_| measure());
+    on_cleanup(move || resize.remove());
 
     let fit = move || {
+        measure(); // the element may have been laid out since it was last measured
         let (Some(i), (vw, vh)) = (info.get_untracked(), size.get_untracked()) else { return };
         let scale = (vw / i.width as f64).min(vh / i.height as f64);
         view.set(Some(View {
@@ -65,12 +67,12 @@ pub fn Viewer(pid: String, version: f64) -> impl IntoView {
             let l = layer.get();
             let url = format!("/api/projects/{pid}/tiles/{l}/info.json");
             spawn_local(async move {
-                if let Ok(i) = http::get::<PyramidInfo>(&url).await {
-                    let first = info.get_untracked().is_none();
-                    info.set(Some(i));
-                    if first {
-                        fit();
-                    }
+                // the viewer may be gone by the time the answer arrives
+                let Ok(i) = http::get::<PyramidInfo>(&url).await else { return };
+                let Some(first) = info.try_with_untracked(Option::is_none) else { return };
+                info.set(Some(i));
+                if first {
+                    fit();
                 }
             });
         });
