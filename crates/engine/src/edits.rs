@@ -457,7 +457,7 @@ mod tests {
         // bright gaps in a dark canopy; a stroke starting in a gap and crossing the canopy
         // adds the gaps, not the canopy
         let (w, h) = (120, 40);
-        let gap = |x: usize, y: usize| (x / 10) % 2 == 0 && (12..28).contains(&y);
+        let gap = |x: usize, y: usize| (x / 10).is_multiple_of(2) && (12..28).contains(&y);
         let rgb: Vec<u8> = (0..w * h)
             .flat_map(|i| if gap(i % w, i / w) { [150u8, 160, 200] } else { [15, 18, 15] })
             .collect();
