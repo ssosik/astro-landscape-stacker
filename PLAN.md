@@ -572,6 +572,10 @@ Desktop (8.3 GB VM, Linux), batch03b:
   region's full-resolution `mask.png`, named after the regions.
 - **Reset button for the brush/fill Tolerance slider** (user, 2026-12-02): back to the default
   0.10.
+- **Flow-style region growing** (user, 2026-12-02): click to grow a region outward with
+  selection sliders for feathering, sensitivity, hue, colour, brightness and texture. Use
+  case: the water has light and dark parts; clicking a bright part of the water should add the
+  bright water.
 - **Better water and tree detection** (user, 2026-12-02, after the M3 exit check): water
   takes in dark foreground (batch03b's bottom-left bushes) and misses rippled or darker
   reflections at some tolerances; trees aren't detected at all; the matte keys the far-left
