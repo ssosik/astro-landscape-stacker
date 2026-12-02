@@ -648,7 +648,7 @@ Desktop (8.3 GB VM, Linux), batch03b:
 - **Per-slider reset buttons** (user, 2026-12-02): deferred; double-click (in the tooltip)
   resets a slider for now. The default tick is done: a `<datalist>` tick at 0 on every
   adjustment slider.
-- ~~**Star reduction slider**~~ Done (M4 stars, 2026-12-02): (user, 2026-12-02), in the spirit of StarXTerminator's star
+- ~~**Star reduction slider**~~ Done (M4 stars, 2026-12-02). Asked by the user (2026-12-02), in the spirit of StarXTerminator's star
   reduction: shrink and dim stars by an amount. Builds on the starless/star split above
   (the M1 star detection gives positions and sizes; a morphological or PSF-based shrink, then
   recombine).
