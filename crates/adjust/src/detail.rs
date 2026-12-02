@@ -155,8 +155,13 @@ pub fn fields(norm: &[f32], w: usize, h: usize, scale: f32) -> Fields {
     let l: Vec<f32> = y.iter().map(|v| (v.max(0.0) + EPS).ln()).collect();
     let l_fine = blur(&l, w, h, FINE / scale);
     let l_large = guided(&l, w, h, LARGE / scale, GUIDE_EPS);
-    let chroma: Vec<f32> =
-        norm.as_chunks::<3>().0.iter().zip(&y).flat_map(|(c, yy)| [c[0] - yy, c[1] - yy, c[2] - yy]).collect();
+    let chroma: Vec<f32> = norm
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(&y)
+        .flat_map(|(c, yy)| [c[0] - yy, c[1] - yy, c[2] - yy])
+        .collect();
     let mut chroma_blur = vec![0f32; chroma.len()];
     for ch in 0..3 {
         let plane: Vec<f32> = chroma.iter().skip(ch).step_by(3).copied().collect();
@@ -235,7 +240,9 @@ mod tests {
             px[2] -= n;
         }
         let out = run(Detail { color_denoise: 1.0, ..Default::default() }, &v, w, h, 1.0);
-        let spread = |o: &[f32]| o.as_chunks::<3>().0.iter().map(|c| (c[0] - c[2]).abs()).sum::<f32>() / (w * h) as f32;
+        let spread = |o: &[f32]| {
+            o.as_chunks::<3>().0.iter().map(|c| (c[0] - c[2]).abs()).sum::<f32>() / (w * h) as f32
+        };
         assert!(spread(&out) < 0.5 * spread(&v));
         let mean = |o: &[f32]| o.as_chunks::<3>().0.iter().map(|c| bright(c)).sum::<f32>() / (w * h) as f32;
         assert!((mean(&out) - mean(&v)).abs() < 0.005);
