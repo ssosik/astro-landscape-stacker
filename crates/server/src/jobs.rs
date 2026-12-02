@@ -274,6 +274,10 @@ fn write_tiles(dir: &Path, o: &engine::pipeline::Output, n_frames: usize) -> Res
     write_rgb(&dir.join("ground"), &o.ground, &stretch)?;
     write_grey(&dir.join("matte"), &o.alpha, 1.0)?;
     write_grey(&dir.join("skycount"), &o.count, 1.0 / n_frames as f32)?;
+    // the brush's guide (stack/guide.rgb, next to the tiles directory)
+    if let Some(stack) = dir.parent() {
+        imageio::tiles::write_guide(&stack.join("guide.rgb"), &o.result, &stretch)?;
+    }
     Ok(())
 }
 

@@ -477,7 +477,25 @@ Desktop (8.3 GB VM, Linux), batch03b:
   - Trees: not detected yet.
   - Detected regions are marked `auto` and detected again after every new stack; drawn regions
     are dropped when a new stack changes the image size.
-- Next: step 3, the edge-snapping brush; then click-select, horizon line and gradients.
+- Step 3 done (the brush, `engine::brush`):
+  - A stroke is a polyline with a radius (soft rim: the outer 30%), adding to or subtracting
+    from a region. With "snap to edges" it takes only pixels whose colour (3x3 median of the
+    displayed image) is within a tolerance of the colour under the centre line, then a guided
+    filter (He et al.) on the luminance lays the edge along the image's own edges.
+  - The server keeps each region as `base.png` + `strokes.json` → `mask.png`: undo replays the
+    remaining strokes on the base, and strokes are applied again (snapping on the new image)
+    when a region is rebuilt after a new stack. Snapping reads `stack/guide.rgb`, the displayed
+    image as raw 8-bit rows written with the tiles (or from `stack.tif` for older stacks).
+  - Timing on batch03b (33 MP): plain stroke 0.14 s, snapping stroke 0.25 s (r = 80 px) to 1 s
+    (r = 200 px across the image), undo 0.25 s, water detection 1 s; the stack takes 71 s.
+  - UI: Pan / Paint + / Paint −, size (also `[` and `]`), snap to edges, tolerance, Undo (also
+    Cmd/Ctrl+Z) on the selected region; Shift+drag pans while painting; a brush outline and a
+    preview of the stroke until the region's tiles update.
+  - Limits seen on batch03b: snapping can't separate dark bushes from water reflecting dark
+    trees (same colour); the brush still fixes them by hand.
+- Next: step 4, click-select (connected areas or superpixels), then the horizon line and
+  gradient tools; then the M3 exit check (rebuild the batch03b regions and fix the far-left
+  tree in the UI alone).
 
 **To do** (requested while testing the UI, 2026-12-01; milestone placement is tentative):
 - **Auto-resolve the stars.** Make stars come out crisp and small automatically (for example,

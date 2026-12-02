@@ -25,6 +25,12 @@ pub enum Render<'a> {
     Grey(f32),
 }
 
+fn guide_info(path: &Path) -> std::path::PathBuf {
+    let mut p = path.as_os_str().to_owned();
+    p.push(".json");
+    p.into()
+}
+
 fn levels(w: usize, h: usize) -> Vec<Level> {
     let mut v = Vec::new();
     let (mut lw, mut lh) = (w, h);
@@ -81,9 +87,49 @@ pub fn overlay_tile(mask_png: &[u8], view: MaskView) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// The guide's size, and its rows `y0..y1` (clipped): `(width, height, rows)`.
+pub fn read_guide_rows(path: &Path, y0: usize, y1: usize) -> Result<(usize, usize, Vec<u8>)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let info: serde_json::Value = serde_json::from_slice(&std::fs::read(guide_info(path))?)?;
+    let (w, h) = (
+        info["width"].as_u64().context("guide width")? as usize,
+        info["height"].as_u64().context("guide height")? as usize,
+    );
+    let (y0, y1) = (y0.min(h), y1.min(h));
+    let mut f = std::fs::File::open(path)?;
+    f.seek(SeekFrom::Start((y0 * w * 3) as u64))?;
+    let mut rows = vec![0u8; (y1 - y0) * w * 3];
+    f.read_exact(&mut rows)?;
+    Ok((w, h, rows))
+}
+
 /// Pyramid of one plane, `v * scale` as grey.
 pub fn write_grey(dir: &Path, p: &Plane<f32>, scale: f32) -> Result<PyramidInfo> {
     write_pyramid(dir, &[&p.data], p.width, p.height, Render::Grey(scale))
+}
+
+/// The brush's guide: the image through the display stretch as raw 8-bit RGB rows
+/// (`<path>`, interleaved, `width * height * 3` bytes), so a stroke can read just the rows it
+/// touches. The size is in `<path>.json`.
+pub fn write_guide(path: &Path, img: &Image, stretch: &Stretch) -> Result<()> {
+    use std::io::Write;
+    let (w, h) = (img.width, img.height);
+    let tmp = path.with_extension("tmp");
+    let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
+    let planes = [img.plane(0), img.plane(1), img.plane(2)];
+    let mut row = vec![0u8; w * 3];
+    for y in 0..h {
+        for x in 0..w {
+            for c in 0..3 {
+                row[x * 3 + c] = (stretch.apply(planes[c][y * w + x], c) * 255.0 + 0.5) as u8;
+            }
+        }
+        f.write_all(&row)?;
+    }
+    f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+    std::fs::write(guide_info(path), serde_json::to_vec(&serde_json::json!({"width": w, "height": h}))?)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
 }
 
 /// Write the pyramid of `planes` (1 or 3 linear planes of one size) into `dir`.

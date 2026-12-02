@@ -120,6 +120,46 @@ async fn check_regions(app: &Router, id: &str) {
     assert_eq!(s, StatusCode::CREATED);
     assert_eq!(p["regions"][4]["auto"], false);
 
+    // brush strokes on the empty region: a plain one, a snapping one, undo
+    let cid = p["regions"][4]["id"].as_str().unwrap().to_string();
+    let stroke = |body: Value| {
+        let (app, uri) = (app.clone(), format!("{base}/{cid}/strokes"));
+        async move { call_json(&app, "POST", &uri, Some(body)).await }
+    };
+    let custom_mask = || {
+        let (app, uri) = (app.clone(), format!("{base}/{cid}/mask.png"));
+        async move { read(call(&app, "GET", &uri, Body::empty(), false).await.1) }
+    };
+    let (s, p) = stroke(json!({"add": true, "radius": 40, "points": [[100, 100], [300, 100]]})).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    assert_eq!(p["regions"][4]["strokes"], 1);
+    let m = custom_mask().await;
+    assert_eq!((m[100 * 1600 + 200], m[300 * 1600 + 200]), (255, 0), "painted along y = 100 only");
+    let (s, p) =
+        stroke(json!({"add": true, "radius": 60, "snap": true, "points": [[800, 900], [900, 900]]})).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    assert_eq!(p["regions"][4]["strokes"], 2);
+    assert!(custom_mask().await[900 * 1600 + 850] > 200, "a snapping stroke keeps what's under its centre");
+    assert_eq!(
+        stroke(json!({"add": true, "radius": 0, "points": [[1, 1]]})).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(stroke(json!({"add": true, "radius": 5, "points": []})).await.0, StatusCode::BAD_REQUEST);
+    let undo = || {
+        let (app, uri) = (app.clone(), format!("{base}/{cid}/undo"));
+        async move { call_json(&app, "POST", &uri, None).await }
+    };
+    assert_eq!(undo().await.1["regions"][4]["strokes"], 1);
+    assert_eq!(custom_mask().await[900 * 1600 + 850], 0, "the snapping stroke is gone");
+    assert_eq!(custom_mask().await[100 * 1600 + 200], 255, "the first is kept");
+    assert_eq!(undo().await.1["regions"][4]["strokes"], 0);
+    assert!(custom_mask().await.iter().all(|&v| v == 0));
+    assert_eq!(undo().await.0, StatusCode::CONFLICT, "nothing to undo");
+    assert_eq!(
+        stroke(json!({"add": true, "radius": 40, "points": [[100, 100], [300, 100]]})).await.0,
+        StatusCode::OK
+    );
+
     // delete removes the entry and the files
     let (s, p) = call_json(app, "DELETE", &format!("{base}/{gid}"), None).await;
     assert_eq!(s, StatusCode::OK);
@@ -300,9 +340,16 @@ async fn stacks_the_ci_batch_through_the_api() {
     assert_eq!(after.len(), before.as_array().unwrap().len(), "{after:?}");
     for (a, b) in after.iter().zip(before.as_array().unwrap()) {
         assert_eq!(a["id"], b["id"]);
-        let newer = a["version"].as_f64() > b["version"].as_f64();
-        assert_eq!(newer, a["auto"] == true, "{} rebuilt only if detected", a["name"]);
+        assert!(a["version"].as_f64() > b["version"].as_f64(), "{} rebuilt", a["name"]);
+        assert_eq!(a["strokes"], b["strokes"], "strokes kept");
     }
+    let custom = after.iter().find(|r| r["kind"] == "custom").unwrap();
+    let uri = format!("/api/projects/{id}/regions/{}/mask.png", custom["id"].as_str().unwrap());
+    let png = call(&app, "GET", &uri, Body::empty(), false).await.1;
+    let mut r = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
+    let mut buf = vec![0u8; r.output_buffer_size().unwrap()];
+    r.next_frame(&mut buf).unwrap();
+    assert_eq!(buf[100 * 1600 + 200], 255, "the stroke is applied again on the new stack");
     let log = std::fs::read_to_string(state.store.stack_dir(&id).unwrap().join("log.jsonl")).unwrap();
     assert!(log.lines().count() > 20);
     assert!(

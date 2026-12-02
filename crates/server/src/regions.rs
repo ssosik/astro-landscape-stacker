@@ -1,6 +1,9 @@
 //! Regions of a project's stacked image (milestone M3). Each region is a full-resolution 8-bit
-//! mask, `regions/<rid>/mask.png` (255 = inside), with a tile pyramid on the result's grid in
-//! `regions/<rid>/tiles/`. The region list itself is part of `project.json`.
+//! mask (255 = inside) in `regions/<rid>/`: `base.png`, where it starts (detected, empty or
+//! full), `strokes.json`, the brush strokes on top, and `mask.png`, the result, with a tile
+//! pyramid on the result's grid in `tiles/`. The region list itself is part of `project.json`.
+//! Strokes can be undone one by one, and are applied again when a detected region is rebuilt
+//! after a new stack; snapping strokes read the guide image `stack/guide.rgb`.
 //!
 //! The viewer draws a region by tinting a colour through an overlay tile: the mask tile turned
 //! into grey+alpha on request (`?as=inside|outside|edge`, `imageio::tiles::overlay_tile`).
@@ -8,7 +11,7 @@
 use std::path::{Path as FsPath, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use api::{JobState, MaskView, NewRegion, Project, Region, RegionKind, RegionPatch, RegionSource};
+use api::{JobState, MaskView, NewRegion, Project, Region, RegionKind, RegionPatch, RegionSource, Stroke};
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -21,6 +24,9 @@ use crate::AppState;
 use crate::api::{ApiError, ApiResult, conflict, internal, not_found};
 use crate::store::{Store, now};
 
+/// Serialises edits of region files (strokes, undo, rebuilds after a stack).
+static EDITS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Height of the horizon band, as a fraction of the image height.
 const HORIZON_BAND: f32 = 0.15;
 
@@ -31,8 +37,9 @@ struct TileQuery {
     v: Option<String>,
 }
 
-/// After a new stack: rebuild the detected regions from its image and matte, and drop drawn
-/// regions whose size no longer matches (and detected ones no longer found). Logs through `log`.
+/// After a new stack: detect the detected regions again from its image and matte, and apply
+/// every region's strokes again (snapping follows the new image); drop drawn regions whose
+/// size no longer matches, and detected ones no longer found. Logs through `log`.
 pub fn after_stack(
     store: &Store,
     id: &str,
@@ -40,33 +47,42 @@ pub fn after_stack(
     matte: &Plane<f32>,
     log: &mut dyn FnMut(String),
 ) -> Result<()> {
+    let _g = EDITS.lock().unwrap();
     let p = store.get(id)?;
     if p.regions.is_empty() {
         return Ok(());
     }
     let (dir, stack) = (regions_dir(store, id)?, store.stack_dir(id)?);
+    let (w, h) = (matte.width, matte.height);
     let mut rebuilt = Vec::new();
     let mut dropped = Vec::new();
     for r in &p.regions {
-        if r.auto {
+        let rd = dir.join(&r.id);
+        let base = if r.auto {
             match mask_for(r.kind, RegionSource::Detect, matte, Some(image), &stack)? {
-                Some(mask) => {
-                    replace_mask(&dir, &r.id, matte.width, matte.height, &mask)?;
-                    log(format!("  region \"{}\" detected again", r.name));
-                    rebuilt.push(r.id.clone());
-                }
+                Some(m) => m,
                 None => {
                     log(format!("  region \"{}\" dropped: not found in the new stack", r.name));
                     dropped.push(r.id.clone());
+                    continue;
                 }
             }
         } else {
-            let size = imageio::out::png_size(&dir.join(&r.id).join("mask.png")).ok();
-            if size != Some((matte.width, matte.height)) {
-                log(format!("  region \"{}\" dropped: the image size changed", r.name));
-                dropped.push(r.id.clone());
+            match read_base(&rd) {
+                Ok((bw, bh, m)) if (bw, bh) == (w, h) => m,
+                _ => {
+                    log(format!("  region \"{}\" dropped: the image size changed", r.name));
+                    dropped.push(r.id.clone());
+                    continue;
+                }
             }
+        };
+        let strokes = read_strokes(&rd)?;
+        write_region(&dir, &r.id, w, h, &base, &strokes, &stack)?;
+        if r.auto {
+            log(format!("  region \"{}\" detected again", r.name));
         }
+        rebuilt.push(r.id.clone());
     }
     let t = now();
     store.update(id, |p| {
@@ -82,18 +98,42 @@ pub fn after_stack(
     Ok(())
 }
 
+/// Apply `strokes` to `mask` (`w x h`), reading the guide rows each snapping stroke needs.
+fn apply_strokes(mask: &mut [u8], w: usize, h: usize, strokes: &[Stroke], stack: &FsPath) -> Result<()> {
+    for s in strokes {
+        let es = engine::brush::Stroke {
+            add: s.add,
+            radius: s.radius,
+            snap: s.snap,
+            tolerance: s.tolerance,
+            points: s.points.clone(),
+        };
+        let Some((_, y0, _, y1)) = es.bounds(w, h) else { continue };
+        if s.snap {
+            let guide = ensure_guide(stack)?;
+            let (gw, gh, rows) = imageio::tiles::read_guide_rows(&guide, y0, y1)?;
+            if (gw, gh) != (w, h) {
+                bail!("the guide image is {gw}x{gh}, the mask {w}x{h}");
+            }
+            let g = engine::brush::Guide { width: gw, y0, rgb: &rows };
+            engine::brush::apply(mask, w, h, &es, Some(&g));
+        } else {
+            engine::brush::apply(mask, w, h, &es, None);
+        }
+    }
+    Ok(())
+}
+
 fn bad_request(e: impl std::fmt::Display) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, e.to_string())
 }
 
-/// Write a new region's mask and pyramid into `<dir>/<rid>` (built aside, then renamed).
-/// Write a new region's mask and pyramid into `<dir>/<rid>` (built aside, then renamed).
-/// `Ok(false)`: nothing was found to detect.
+/// Write a new region into `<dir>/<rid>`. `Ok(false)`: nothing was found to detect.
 fn build(dir: &FsPath, rid: &str, stack: &FsPath, kind: RegionKind, from: RegionSource) -> Result<bool> {
     let matte =
         imageio::out::read_png_gray(&stack.join("stack-mask.png")).context("reading the sky matte")?;
     let Some(mask) = mask_for(kind, from, &matte, None, stack)? else { return Ok(false) };
-    replace_mask(dir, rid, matte.width, matte.height, &mask)?;
+    write_region(dir, rid, matte.width, matte.height, &mask, &[], stack)?;
     Ok(true)
 }
 
@@ -128,7 +168,7 @@ async fn create(
         ));
     }
     let auto = from == RegionSource::Detect;
-    let region = Region { id: rid, name, kind, color, version: now(), auto };
+    let region = Region { id: rid, name, kind, color, version: now(), auto, strokes: 0 };
     let (p, ()) = s
         .store
         .update(&id, |p| {
@@ -158,6 +198,18 @@ async fn delete(
     let dir = regions_dir(&s.store, &id).map_err(internal)?.join(&rid);
     let _ = tokio::fs::remove_dir_all(dir).await;
     Ok(Json(p))
+}
+
+/// The brush's guide image of a stack, written from `stack.tif` if the stack predates it.
+fn ensure_guide(stack: &FsPath) -> Result<PathBuf> {
+    let path = stack.join("guide.rgb");
+    if !path.is_file() {
+        let img = imageio::load_image(&stack.join("stack.tif"), imageio::ReadAs::Profile)
+            .context("reading the stacked image")?;
+        let (stretch, _) = imageio::out::Stretch::measure(&img, 2400);
+        imageio::tiles::write_guide(&path, &img, &stretch)?;
+    }
+    Ok(path)
 }
 
 async fn list(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<impl IntoResponse> {
@@ -231,6 +283,25 @@ async fn patch(
     Ok(Json(p))
 }
 
+/// A region's starting mask: `base.png`, or for regions from before strokes, `mask.png`.
+fn read_base(rd: &FsPath) -> Result<(usize, usize, Vec<u8>)> {
+    let path = if rd.join("base.png").is_file() { rd.join("base.png") } else { rd.join("mask.png") };
+    read_mask8(&path)
+}
+
+fn read_mask8(path: &FsPath) -> Result<(usize, usize, Vec<u8>)> {
+    let p = imageio::out::read_png_gray(path)?;
+    Ok((p.width, p.height, p.data.iter().map(|&v| to_u8(v)).collect()))
+}
+
+fn read_strokes(rd: &FsPath) -> Result<Vec<Stroke>> {
+    match std::fs::read(rd.join("strokes.json")) {
+        Ok(b) => Ok(serde_json::from_slice(&b)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// The directory of a region that exists in the project.
 fn region_dir(s: &AppState, id: &str, rid: &str) -> ApiResult<PathBuf> {
     let p = s.store.get(id).map_err(not_found)?;
@@ -244,23 +315,28 @@ pub fn regions_dir(store: &Store, id: &str) -> Result<PathBuf> {
     Ok(store.dir(id)?.join("regions"))
 }
 
-/// Replace `<dir>/<rid>` with a new mask and pyramid (built aside, then renamed).
-fn replace_mask(dir: &FsPath, rid: &str, width: usize, height: usize, mask: &[u8]) -> Result<()> {
-    let tmp = dir.join(format!(".{rid}.tmp"));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp)?;
-    write_mask(&tmp, width, height, mask)?;
-    let _ = std::fs::remove_dir_all(dir.join(rid));
-    std::fs::rename(&tmp, dir.join(rid))?;
-    Ok(())
-}
-
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/projects/{id}/regions", get(list).post(create))
         .route("/api/projects/{id}/regions/{rid}", axum::routing::patch(patch).delete(delete))
         .route("/api/projects/{id}/regions/{rid}/mask.png", get(mask))
+        .route("/api/projects/{id}/regions/{rid}/strokes", axum::routing::post(stroke))
+        .route("/api/projects/{id}/regions/{rid}/undo", axum::routing::post(undo))
         .route("/api/projects/{id}/regions/{rid}/tiles/{level}/{tile}", get(tile))
+}
+
+/// Record a region's stroke count and a new mask version.
+fn set_strokes(s: &AppState, id: &str, rid: &str, n: usize) -> ApiResult<Project> {
+    let (p, ()) = s
+        .store
+        .update(id, |p| {
+            let Some(r) = p.regions.iter_mut().find(|r| r.id == rid) else { bail!("no region {rid}") };
+            r.strokes = n;
+            r.version = now();
+            Ok(())
+        })
+        .map_err(not_found)?;
+    Ok(p)
 }
 
 /// Regions are drawn on the finished stack, and not while a new one may rewrite it.
@@ -270,6 +346,43 @@ fn stacked(p: &Project) -> ApiResult<()> {
         Some(j) if j.state.active() => Err(conflict("a stack of this project is queued or running")),
         _ => Err(conflict("no finished stack: stack the frames first")),
     }
+}
+
+/// Apply a brush stroke to a region.
+async fn stroke(
+    State(s): State<AppState>,
+    Path((id, rid)): Path<(String, String)>,
+    Json(st): Json<Stroke>,
+) -> ApiResult<impl IntoResponse> {
+    stacked(&s.store.get(&id).map_err(not_found)?)?;
+    let rd = region_dir(&s, &id, &rid)?;
+    let ok = !st.points.is_empty()
+        && st.points.len() <= 20_000
+        && st.points.iter().all(|p| p[0].is_finite() && p[1].is_finite())
+        && (0.5..=4000.0).contains(&st.radius)
+        && (0.005..=1.0).contains(&st.tolerance);
+    if !ok {
+        return Err(bad_request(
+            "a stroke needs 1 to 20000 points, a radius of 0.5 to 4000 px and a tolerance of 0.005 to 1",
+        ));
+    }
+    let stack = s.store.stack_dir(&id).map_err(internal)?;
+    let n = tokio::task::spawn_blocking(move || -> Result<usize> {
+        let _g = EDITS.lock().unwrap();
+        let (w, h, mut mask) = read_mask8(&rd.join("mask.png"))?;
+        if !rd.join("base.png").is_file() {
+            imageio::out::save_png8_fast(&rd.join("base.png"), w, h, &mask)?;
+        }
+        apply_strokes(&mut mask, w, h, std::slice::from_ref(&st), &stack)?;
+        let mut strokes = read_strokes(&rd)?;
+        strokes.push(st);
+        update_mask(&rd, w, h, &mask, &strokes)?;
+        Ok(strokes.len())
+    })
+    .await
+    .map_err(internal)?
+    .map_err(internal)?;
+    Ok(Json(set_strokes(&s, &id, &rid, n)?))
 }
 
 async fn tile(
@@ -299,6 +412,50 @@ fn to_u8(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
 
+/// Take back a region's last stroke: its starting mask with the other strokes applied again.
+async fn undo(
+    State(s): State<AppState>,
+    Path((id, rid)): Path<(String, String)>,
+) -> ApiResult<impl IntoResponse> {
+    stacked(&s.store.get(&id).map_err(not_found)?)?;
+    let rd = region_dir(&s, &id, &rid)?;
+    let stack = s.store.stack_dir(&id).map_err(internal)?;
+    let n = tokio::task::spawn_blocking(move || -> Result<Option<usize>> {
+        let _g = EDITS.lock().unwrap();
+        let mut strokes = read_strokes(&rd)?;
+        if strokes.pop().is_none() {
+            return Ok(None);
+        }
+        let (w, h, mut mask) = read_base(&rd)?;
+        apply_strokes(&mut mask, w, h, &strokes, &stack)?;
+        update_mask(&rd, w, h, &mask, &strokes)?;
+        Ok(Some(strokes.len()))
+    })
+    .await
+    .map_err(internal)?
+    .map_err(internal)?
+    .ok_or_else(|| conflict("nothing to undo"))?;
+    Ok(Json(set_strokes(&s, &id, &rid, n)?))
+}
+
+/// Replace a region's mask, pyramid and strokes in place (each file written aside, then renamed).
+fn update_mask(rd: &FsPath, w: usize, h: usize, mask: &[u8], strokes: &[Stroke]) -> Result<()> {
+    let tmp = rd.join(".mask.tmp");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp)?;
+    write_mask(&tmp, w, h, mask)?;
+    std::fs::write(tmp.join("strokes.json"), serde_json::to_vec(strokes)?)?;
+    let old = rd.join(".tiles.old");
+    let _ = std::fs::remove_dir_all(&old);
+    std::fs::rename(rd.join("tiles"), &old)?;
+    std::fs::rename(tmp.join("tiles"), rd.join("tiles"))?;
+    std::fs::rename(tmp.join("mask.png"), rd.join("mask.png"))?;
+    std::fs::rename(tmp.join("strokes.json"), rd.join("strokes.json"))?;
+    let _ = std::fs::remove_dir_all(&old);
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
 fn valid_color(c: &str) -> ApiResult<String> {
     let ok = c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|ch| ch.is_ascii_hexdigit());
     if ok { Ok(c.to_ascii_lowercase()) } else { Err(bad_request(format!("not a #rrggbb colour: {c}"))) }
@@ -314,8 +471,31 @@ fn valid_name(n: &str) -> ApiResult<String> {
 
 /// Write `mask.png` and the tile pyramid `tiles/` of a mask into `dir`.
 pub fn write_mask(dir: &FsPath, width: usize, height: usize, mask: &[u8]) -> Result<()> {
-    imageio::out::save_png8(&dir.join("mask.png"), width, height, mask)?;
+    imageio::out::save_png8_fast(&dir.join("mask.png"), width, height, mask)?;
     let plane = Plane::from_vec(width, height, mask.iter().map(|&v| v as f32 / 255.0).collect());
     imageio::tiles::write_grey(&dir.join("tiles"), &plane, 1.0)?;
+    Ok(())
+}
+
+/// `<dir>/<rid>` from a starting mask and strokes (built aside, then renamed).
+fn write_region(
+    dir: &FsPath,
+    rid: &str,
+    w: usize,
+    h: usize,
+    base: &[u8],
+    strokes: &[Stroke],
+    stack: &FsPath,
+) -> Result<()> {
+    let tmp = dir.join(format!(".{rid}.tmp"));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp)?;
+    imageio::out::save_png8_fast(&tmp.join("base.png"), w, h, base)?;
+    std::fs::write(tmp.join("strokes.json"), serde_json::to_vec(strokes)?)?;
+    let mut mask = base.to_vec();
+    apply_strokes(&mut mask, w, h, strokes, stack)?;
+    write_mask(&tmp, w, h, &mask)?;
+    let _ = std::fs::remove_dir_all(dir.join(rid));
+    std::fs::rename(&tmp, dir.join(rid))?;
     Ok(())
 }

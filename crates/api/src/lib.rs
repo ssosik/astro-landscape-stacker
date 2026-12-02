@@ -172,6 +172,10 @@ pub struct Region {
     /// Detected automatically (`RegionSource::Detect`): rebuilt after every new stack.
     #[serde(default)]
     pub auto: bool,
+    /// Brush strokes applied on top of the starting mask (they can be undone one by one, and
+    /// are applied again when a detected region is rebuilt).
+    #[serde(default)]
+    pub strokes: usize,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -274,4 +278,24 @@ impl Default for Settings {
             excluded: Vec::new(),
         }
     }
+}
+
+/// `POST …/regions/{rid}/strokes`: a brush stroke, in full-resolution image pixels.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Stroke {
+    /// Add to the region (true) or subtract from it.
+    pub add: bool,
+    pub radius: f32,
+    /// Follow the image's edges.
+    #[serde(default)]
+    pub snap: bool,
+    /// With `snap`: how different a colour may be from the one under the centre line (0..1 on
+    /// the 8-bit display scale).
+    #[serde(default = "default_tolerance")]
+    pub tolerance: f32,
+    pub points: Vec<[f32; 2]>,
+}
+
+fn default_tolerance() -> f32 {
+    0.1
 }

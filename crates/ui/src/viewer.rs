@@ -20,6 +20,15 @@ pub struct Overlay {
     pub version: f64,
 }
 
+/// Painting with the brush: add or subtract, and the brush radius in screen pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Paint {
+    pub add: bool,
+    pub radius: f64,
+    /// Colour of the stroke preview.
+    pub color: &'static str,
+}
+
 /// One tile to draw: its URL and rectangle in image pixels.
 #[derive(Clone, Debug, PartialEq)]
 struct Placed {
@@ -28,6 +37,14 @@ struct Placed {
     top: f64,
     width: f64,
     height: f64,
+}
+
+/// A finished stroke: points and radius in full-resolution image pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StrokeDone {
+    pub add: bool,
+    pub radius: f32,
+    pub points: Vec<[f32; 2]>,
 }
 
 /// The view: image coordinates of the viewport's top-left corner, and screen px per image px.
@@ -45,6 +62,10 @@ pub fn Viewer(
     /// Regions to draw over the image, in order.
     #[prop(into)]
     overlays: Signal<Vec<Overlay>>,
+    /// When set, dragging paints (Shift+drag still pans) and finished strokes go to `on_stroke`.
+    #[prop(into)]
+    paint: Signal<Option<Paint>>,
+    on_stroke: Callback<StrokeDone>,
 ) -> impl IntoView {
     let layer = RwSignal::new("result".to_string());
     let info = RwSignal::new(None::<PyramidInfo>);
@@ -52,6 +73,22 @@ pub fn Viewer(
     let size = RwSignal::new((800.0f64, 500.0f64));
     let drag = RwSignal::new(None::<(f64, f64)>);
     let frame = NodeRef::<html::Div>::new();
+    // the stroke being drawn, and finished ones shown until the region's tiles update
+    let stroke = RwSignal::new(None::<StrokeDone>);
+    let pending = RwSignal::new(Vec::<StrokeDone>::new());
+    let pointer = RwSignal::new(None::<(f64, f64)>);
+    Effect::new(move |prev: Option<()>| {
+        overlays.track();
+        if prev.is_some() {
+            // the new tiles take a moment to arrive
+            set_timeout(
+                move || {
+                    pending.try_set(Vec::new());
+                },
+                std::time::Duration::from_millis(800),
+            );
+        }
+    });
 
     // the viewport size, measured when the element exists and when the window resizes
     let measure = move || {
@@ -115,13 +152,41 @@ pub fn Viewer(
         let r = el.get_bounding_client_rect();
         zoom((-ev.delta_y() * 0.0015).exp(), ev.client_x() as f64 - r.left(), ev.client_y() as f64 - r.top());
     };
+    // screen point (relative to the viewer) to image pixels
+    let to_image = move |ev: &leptos::ev::PointerEvent| -> Option<(f64, f64, [f32; 2], f64)> {
+        let (el, v) = (frame.get_untracked()?, view.get_untracked()?);
+        let r = el.get_bounding_client_rect();
+        let (sx, sy) = (ev.client_x() as f64 - r.left(), ev.client_y() as f64 - r.top());
+        Some((sx, sy, [(v.x + sx / v.scale) as f32, (v.y + sy / v.scale) as f32], v.scale))
+    };
     let on_down = move |ev: leptos::ev::PointerEvent| {
         if let Some(el) = frame.get_untracked() {
             let _ = el.set_pointer_capture(ev.pointer_id());
         }
+        if let (Some(p), false) = (paint.get_untracked(), ev.shift_key())
+            && let Some((_, _, pt, scale)) = to_image(&ev)
+        {
+            stroke.set(Some(StrokeDone { add: p.add, radius: (p.radius / scale) as f32, points: vec![pt] }));
+            return;
+        }
         drag.set(Some((ev.client_x() as f64, ev.client_y() as f64)));
     };
     let on_move = move |ev: leptos::ev::PointerEvent| {
+        pointer.set(to_image(&ev).map(|(sx, sy, _, _)| (sx, sy)));
+        if stroke.with_untracked(Option::is_some) {
+            if let Some((_, _, pt, _)) = to_image(&ev) {
+                stroke.update(|s| {
+                    if let Some(s) = s {
+                        let last = *s.points.last().unwrap();
+                        // a point every quarter radius is plenty
+                        if (pt[0] - last[0]).hypot(pt[1] - last[1]) >= (s.radius / 4.0).max(1.0) {
+                            s.points.push(pt);
+                        }
+                    }
+                });
+            }
+            return;
+        }
         let Some((px, py)) = drag.get_untracked() else { return };
         let (cx, cy) = (ev.client_x() as f64, ev.client_y() as f64);
         view.update(|v| {
@@ -132,7 +197,36 @@ pub fn Viewer(
         });
         drag.set(Some((cx, cy)));
     };
-    let on_up = move |_| drag.set(None);
+    let on_up = move |_| {
+        drag.set(None);
+        if let Some(s) = stroke.get_untracked() {
+            stroke.set(None);
+            pending.update(|p| p.push(s.clone()));
+            on_stroke.run(s);
+        }
+    };
+    // strokes as SVG in image coordinates (inside the transformed layer)
+    let stroke_svg = move || {
+        let color = paint.get().map_or("#ffffff", |p| p.color);
+        let mut all = pending.get();
+        all.extend(stroke.get());
+        all.into_iter()
+            .map(|s| {
+                let pts: String = s.points.iter().map(|p| format!("{},{} ", p[0], p[1])).collect();
+                let (pts, col) = if s.points.len() == 1 {
+                    (format!("{pts}{},{}", s.points[0][0] + 0.01, s.points[0][1]), color)
+                } else {
+                    (pts, color)
+                };
+                let dash = if s.add { "none" } else { "6 4" };
+                view! {
+                    <polyline points=pts fill="none" stroke=col stroke-opacity="0.45"
+                        stroke-width=2.0 * s.radius stroke-linecap="round" stroke-linejoin="round"
+                        stroke-dasharray=dash/>
+                }
+            })
+            .collect_view()
+    };
 
     let level = move |i: &PyramidInfo, v: View| {
         // the level whose pixels are closest to (at least) one screen pixel
@@ -193,7 +287,9 @@ pub fn Viewer(
             <span class="muted small">{move || view.get().map(|v| format!("{:.0}%", v.scale * 100.0))}</span>
         </div>
         <div class="viewer" node_ref=frame class:dragging=move || drag.get().is_some()
-            on:wheel=on_wheel on:pointerdown=on_down on:pointermove=on_move on:pointerup=on_up on:pointercancel=on_up>
+            class:painting=move || paint.get().is_some()
+            on:wheel=on_wheel on:pointerdown=on_down on:pointermove=on_move on:pointerup=on_up on:pointercancel=on_up
+            on:pointerleave=move |_| pointer.set(None)>
             // tiles sit in image coordinates; panning and zooming only move this layer
             <div class="tiles" style=move || view.get().map_or(String::new(), |v| format!(
                 "transform: translate({}px, {}px) scale({})", -v.x * v.scale, -v.y * v.scale, v.scale))>
@@ -204,7 +300,16 @@ pub fn Viewer(
                 <For each=overlay_tiles key=|t| t.0.clone() let:t>
                     <div class="overlay" style=t.1></div>
                 </For>
+                <svg class="strokes" width="1" height="1">{stroke_svg}</svg>
             </div>
+            // the brush outline under the pointer
+            {move || match (paint.get(), pointer.get()) {
+                (Some(p), Some((x, y))) => Some(view! {
+                    <div class="brush" class:subtract=!p.add style=format!(
+                        "left:{}px;top:{}px;width:{}px;height:{}px", x - p.radius, y - p.radius, 2.0 * p.radius, 2.0 * p.radius)></div>
+                }),
+                _ => None,
+            }}
         </div>
     }
 }

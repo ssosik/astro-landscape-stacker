@@ -139,14 +139,19 @@ pub fn read_png_gray(path: &Path) -> Result<Plane<f32>> {
 
 /// 8-bit greyscale PNG.
 pub fn save_png8(path: &Path, w: usize, h: usize, data: &[u8]) -> Result<()> {
-    write_png(path, w, h, png::BitDepth::Eight, data)
+    write_png(path, w, h, png::BitDepth::Eight, data, png::Compression::Balanced)
+}
+
+/// 8-bit greyscale PNG, compressed for speed (region masks, rewritten on every brush stroke).
+pub fn save_png8_fast(path: &Path, w: usize, h: usize, data: &[u8]) -> Result<()> {
+    write_png(path, w, h, png::BitDepth::Eight, data, png::Compression::Fast)
 }
 
 /// 16-bit greyscale PNG of a [0, 1] plane (the matte: white = sky).
 pub fn save_png16(path: &Path, p: &Plane<f32>) -> Result<()> {
     let bytes: Vec<u8> =
         p.data.iter().flat_map(|&v| ((v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16).to_be_bytes()).collect();
-    write_png(path, p.width, p.height, png::BitDepth::Sixteen, &bytes)
+    write_png(path, p.width, p.height, png::BitDepth::Sixteen, &bytes, png::Compression::Balanced)
 }
 
 /// The stretched JPEG preview (`width` px wide): background subtracted (5th percentile per
@@ -180,11 +185,19 @@ pub fn save_tiff(path: &Path, img: &Image, space: &OutSpace) -> Result<()> {
     Ok(())
 }
 
-fn write_png(path: &Path, w: usize, h: usize, depth: png::BitDepth, data: &[u8]) -> Result<()> {
+fn write_png(
+    path: &Path,
+    w: usize,
+    h: usize,
+    depth: png::BitDepth,
+    data: &[u8],
+    compression: png::Compression,
+) -> Result<()> {
     let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
     let mut enc = png::Encoder::new(BufWriter::new(file), w as u32, h as u32);
     enc.set_color(png::ColorType::Grayscale);
     enc.set_depth(depth);
+    enc.set_compression(compression);
     enc.write_header()?.write_image_data(data).with_context(|| format!("writing {}", path.display()))?;
     Ok(())
 }

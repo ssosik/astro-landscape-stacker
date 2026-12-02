@@ -3,12 +3,12 @@
 
 use std::collections::HashSet;
 
-use api::{MaskView, NewRegion, Project, RegionKind, RegionPatch, RegionSource};
+use api::{MaskView, NewRegion, Project, RegionKind, RegionPatch, RegionSource, Stroke};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::api as http;
-use crate::viewer::Overlay;
+use crate::viewer::{Overlay, Paint, StrokeDone};
 
 /// How regions are drawn over the image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,12 +33,24 @@ impl Draw {
     }
 }
 
+/// What dragging in the viewer does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tool {
+    Pan,
+    Add,
+    Subtract,
+}
+
 #[component]
 pub fn RegionsPanel(
     pid: String,
     project: RwSignal<Option<Project>>,
     error: RwSignal<Option<String>>,
     overlays: RwSignal<Vec<Overlay>>,
+    /// Set here when a brush tool is chosen; the viewer paints with it.
+    paint: RwSignal<Option<Paint>>,
+    /// Finished strokes from the viewer, applied here to the selected region.
+    strokes: RwSignal<Option<StrokeDone>>,
 ) -> impl IntoView {
     let show = RwSignal::new(Draw::Tint);
     let hidden = RwSignal::new(HashSet::<String>::new());
@@ -104,6 +116,85 @@ pub fn RegionsPanel(
         });
     };
 
+    // the brush: paints on the selected region
+    let tool = RwSignal::new(Tool::Pan);
+    let size = RwSignal::new(30.0f64);
+    let snap = RwSignal::new(true);
+    let tolerance = RwSignal::new(0.10f32);
+    Effect::new(move |_| {
+        let has = selected.with(Option::is_some);
+        paint.set(match tool.get() {
+            Tool::Add if has => Some(Paint { add: true, radius: size.get(), color: "#ffffff" }),
+            Tool::Subtract if has => Some(Paint { add: false, radius: size.get(), color: "#ff6060" }),
+            _ => None,
+        });
+    });
+    on_cleanup(move || {
+        paint.try_set(None);
+    });
+    {
+        let base = base.clone();
+        Effect::new(move |_| {
+            let Some(s) = strokes.get() else { return };
+            strokes.set(None);
+            let Some(rid) = selected.get_untracked() else { return };
+            let req = Stroke {
+                add: s.add,
+                radius: s.radius,
+                snap: snap.get_untracked(),
+                tolerance: tolerance.get_untracked(),
+                points: s.points,
+            };
+            let url = format!("{base}/{rid}/strokes");
+            spawn_local(async move {
+                match http::post_json::<_, Project>(&url, &req).await {
+                    Ok(p) => {
+                        project.try_set(Some(p));
+                    }
+                    Err(e) => {
+                        error.try_set(Some(e));
+                    }
+                }
+            });
+        });
+    }
+    let selected_region = Memo::new(move |_| {
+        let sel = selected.get();
+        regions.with(|rs| rs.iter().find(|r| Some(&r.id) == sel.as_ref()).cloned())
+    });
+    let undo = {
+        let base = base.clone();
+        move |_: ()| {
+            let Some(rid) = selected.get_untracked() else { return };
+            let url = format!("{base}/{rid}/undo");
+            apply(Box::pin(async move { http::post_empty::<Project>(&url).await }));
+        }
+    };
+
+    // keys: Cmd/Ctrl+Z undoes, [ and ] change the brush size (not while typing in a field)
+    {
+        let undo = undo.clone();
+        let keys = window_event_listener(leptos::ev::keydown, move |ev: leptos::ev::KeyboardEvent| {
+            let typing = ev
+                .target()
+                .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlInputElement>(t).ok())
+                .is_some_and(|i| i.type_() == "text");
+            if typing {
+                return;
+            }
+            match ev.key().as_str() {
+                "z" | "Z" if (ev.meta_key() || ev.ctrl_key()) && !ev.shift_key() => {
+                    ev.prevent_default();
+                    undo(());
+                }
+                "[" => size.update(|s| *s = (*s / 1.25).max(4.0)),
+                "]" => size.update(|s| *s = (*s * 1.25).min(150.0)),
+                _ => {}
+            }
+        });
+        on_cleanup(move || keys.remove());
+    }
+
     // the new-region form
     let name = RwSignal::new(String::new());
     let kind = RwSignal::new(RegionKind::Sky);
@@ -134,6 +225,35 @@ pub fn RegionsPanel(
     let row_base = base.clone();
     view! {
         <div class="regions">
+            <div class="row brush-tools">
+                <span class="muted small">"Brush:"</span>
+                {[(Tool::Pan, "Pan", "Drag moves the image"), (Tool::Add, "Paint +", "Add to the selected region (Shift+drag pans)"),
+                  (Tool::Subtract, "Paint −", "Remove from the selected region (Shift+drag pans)")]
+                    .into_iter().map(|(t, l, title)| view! {
+                        <button class:active=move || tool.get() == t title=title on:click=move |_| tool.set(t)>{l}</button>
+                    }).collect_view()}
+                <label class="small" title="Brush radius on screen">"Size "
+                    <input type="range" min="4" max="150" prop:value=move || size.get().to_string()
+                        on:input=move |ev| size.set(event_target_value(&ev).parse().unwrap_or(30.0))/>
+                </label>
+                <label class="small" title="Only take pixels like the ones under the brush's centre, and follow the image's edges">
+                    <input type="checkbox" prop:checked=move || snap.get() on:change=move |ev| snap.set(event_target_checked(&ev))/>
+                    " Snap to edges"
+                </label>
+                <label class="small" title="How different a colour may be from the one under the brush's centre">"Tolerance "
+                    <input type="range" min="2" max="40" prop:value=move || ((tolerance.get() * 100.0).round()).to_string()
+                        disabled=move || !snap.get()
+                        on:input=move |ev| tolerance.set(event_target_value(&ev).parse::<f32>().unwrap_or(10.0) / 100.0)/>
+                </label>
+                <button on:click={let undo = undo.clone(); move |_| undo(())} disabled=move || busy.get() || selected_region.with(|r| r.as_ref().is_none_or(|r| r.strokes == 0))
+                    title="Take back the selected region's last stroke">
+                    {move || match selected_region.get() {
+                        Some(r) if r.strokes > 0 => format!("Undo ({})", r.strokes),
+                        _ => "Undo".to_string(),
+                    }}
+                </button>
+                <span class="muted small">{move || selected_region.get().map(|r| format!("on {}", r.name))}</span>
+            </div>
             <div class="row">
                 <h3>"Regions"</h3>
                 <span class="spacer"></span>
