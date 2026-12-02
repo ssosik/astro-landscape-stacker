@@ -450,7 +450,7 @@ Desktop (8.3 GB VM, Linux), batch03b:
 - Exit check passed (2026-12-01): batch03b uploaded and stacked in the browser on the Docker
   image; pan and zoom work. The UI header links to the source (AGPL section 13).
 
-**M3 (region editor): in progress.**
+**M3 (region editor): done** (2026-12-02).
 - Step 1 done (region storage and overlays):
   - A region is a full-resolution 8-bit mask, `regions/<rid>/mask.png`, with a tile pyramid on
     the result's grid; the list (name, kind, colour, mask version) is in `project.json`.
@@ -525,7 +525,10 @@ Desktop (8.3 GB VM, Linux), batch03b:
       added a whole capsule of canopy. Show the sampled colour when the stroke starts (or
       refuse a start on a colour far from the region's).
     - The 3x3 median used by snapping and fill drops gaps of 1–2 px.
-- Next: the user's exit check.
+- Exit check passed (2026-12-02, by the user on the Docker image): batch03b regions detected,
+  the far-left tree's sky gaps added with sample-at-start strokes, ground combined as
+  ground − sky − water.
+- Next: M4, adjustments and export.
 
 **To do** (requested while testing the UI, 2026-12-01; milestone placement is tentative):
 - **Auto-resolve the stars.** Make stars come out crisp and small automatically (for example,
@@ -540,6 +543,10 @@ Desktop (8.3 GB VM, Linux), batch03b:
   automatic. M4.
 - **Stretch the sky colours.** A colour-preserving stretch and saturation boost for the
   Milky Way core and airglow, applied to the starless sky. M4.
+- **Better water and tree detection** (user, 2026-12-02, after the M3 exit check): water
+  takes in dark foreground (batch03b's bottom-left bushes) and misses rippled or darker
+  reflections at some tolerances; trees aren't detected at all; the matte keys the far-left
+  tree's deep canopy gaps as only 0–30% sky.
 - **Better edge snapping for the brush.** Snapping works but needs improvement (user, 2026-12-01).
   Ideas: compare colours in a perceptual space and on a local scale rather than one tolerance;
   take the reference from the start of the stroke or a sampled patch, not only the centre line;
