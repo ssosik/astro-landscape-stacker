@@ -62,6 +62,48 @@ async fn check_adjust(app: &Router, id: &str) {
         call_json(app, "PUT", &format!("/api/projects/{id}/adjust"), Some(json!([]))).await.0,
         StatusCode::OK
     );
+
+    // adjusted tiles: with no layers they match the result tiles; exposure brightens them
+    let jpg = |uri: String| {
+        let app = app.clone();
+        async move {
+            let (s, b) = call(&app, "GET", &uri, Body::empty(), false).await;
+            assert_eq!(s, StatusCode::OK, "{uri}");
+            zune_jpeg::JpegDecoder::new(zune_core::bytestream::ZCursor::new(b)).decode().unwrap()
+        }
+    };
+    let mean = |v: &[u8]| v.iter().map(|&x| x as f64).sum::<f64>() / v.len() as f64;
+    let plain = jpg(format!("/api/projects/{id}/tiles/result/0/1_1.jpg")).await;
+    let adj = jpg(format!("/api/projects/{id}/adjusted/0/1_1.jpg")).await;
+    assert_eq!(plain.len(), adj.len());
+    let diff =
+        plain.iter().zip(&adj).map(|(a, b)| (*a as f64 - *b as f64).abs()).sum::<f64>() / plain.len() as f64;
+    let signed = adj.iter().zip(&plain).map(|(a, b)| *a as f64 - *b as f64).sum::<f64>() / plain.len() as f64;
+    // the same picture: no offset beyond rounding, the rest JPEG noise of a starry tile
+    assert!(
+        signed.abs() < 1.0 && diff < 4.0,
+        "no layers: the plain tile ({signed:.2} offset, {diff:.2} noise)"
+    );
+    let coarse = jpg(format!("/api/projects/{id}/adjusted/2/0_0.jpg")).await;
+    let coarse_plain = jpg(format!("/api/projects/{id}/tiles/result/2/0_0.jpg")).await;
+    assert!((mean(&coarse) - mean(&coarse_plain)).abs() < 2.0, "a reduced level too");
+    let one = json!([{"id": "e", "params": {"exposure": 1.0}}]);
+    assert_eq!(
+        call_json(app, "PUT", &format!("/api/projects/{id}/adjust"), Some(one)).await.0,
+        StatusCode::OK
+    );
+    let bright = jpg(format!("/api/projects/{id}/adjusted/0/1_1.jpg?h=1")).await;
+    assert!(mean(&bright) > mean(&plain) + 10.0, "{} vs {}", mean(&bright), mean(&plain));
+    let solo_other = jpg(format!("/api/projects/{id}/adjusted/0/1_1.jpg?only=nope")).await;
+    assert!((mean(&solo_other) - mean(&plain)).abs() < 2.0, "solo on another layer: no change");
+    for bad in ["adjusted/0/9_9.jpg", "adjusted/9/0_0.jpg", "adjusted/0/1_x.jpg"] {
+        let s = call(app, "GET", &format!("/api/projects/{id}/{bad}"), Body::empty(), false).await.0;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{bad}");
+    }
+    assert_eq!(
+        call_json(app, "PUT", &format!("/api/projects/{id}/adjust"), Some(json!([]))).await.0,
+        StatusCode::OK
+    );
 }
 
 /// Regions on a finished stack: create from the matte, overlay tiles, rename, delete.

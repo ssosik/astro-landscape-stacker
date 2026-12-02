@@ -84,6 +84,10 @@ pub fn Viewer(
     /// `preview` holds its size.
     canvas: NodeRef<html::Canvas>,
     #[prop(into)] preview: Signal<Option<(usize, usize)>>,
+    /// With the preview shown: the query of server-rendered adjusted tiles, used for levels
+    /// finer than the preview (`None` while edits are unsaved: the canvas shows them).
+    #[prop(into)]
+    adjusted: Signal<Option<String>>,
 ) -> impl IntoView {
     let layer = RwSignal::new("result".to_string());
     let info = RwSignal::new(None::<PyramidInfo>);
@@ -402,6 +406,28 @@ pub fn Viewer(
             .collect::<Vec<_>>()
     };
     let base = move || format!("/api/projects/{pid}/tiles/{}", layer.get());
+    // whether the current level is finer than the preview and adjusted tiles can show it
+    let sharp_adjusted = move || {
+        let (Some(i), Some(v), Some((pw, _)), Some(_)) =
+            (info.get(), view.get(), preview.get(), adjusted.get())
+        else {
+            return false;
+        };
+        layer.with(|l| l == "result") && i.levels[level(&i, v)].width > pw
+    };
+    let adjusted_placed = move || {
+        if !sharp_adjusted() {
+            return Vec::new();
+        }
+        let (Some(i), Some(v), Some(q)) = (info.get(), view.get(), adjusted.get()) else { return Vec::new() };
+        let (vw, vh) = size.get();
+        let base = format!("/api/projects/{}/adjusted", pid_sv.get_value());
+        let mut t = tiles(&i, &base, "jpg", level(&i, v), v, vw, vh, false);
+        for p in &mut t {
+            p.url = format!("{}?{q}", p.url);
+        }
+        t
+    };
     let placed = move || {
         let (Some(i), Some(v)) = (info.get(), view.get()) else { return Vec::new() };
         let (vw, vh) = size.get();
@@ -409,7 +435,7 @@ pub fn Viewer(
         let k = level(&i, v);
         let b = base();
         let mut t = tiles(&i, &b, &i.format, last, v, vw, vh, true);
-        if k != last {
+        if k != last && !sharp_adjusted() {
             t.extend(tiles(&i, &b, &i.format, k, v, vw, vh, false));
         }
         for p in &mut t {
@@ -462,10 +488,17 @@ pub fn Viewer(
                             style=format!("left:{}px;top:{}px;width:{}px;height:{}px", p.left, p.top, p.width, p.height)/>
                     </For>
                 </div>
-                <canvas class="preview" node_ref=canvas style=move || match (preview.get(), info.get()) {
-                    (Some(_), Some(i)) => format!("display:block;width:{}px;height:{}px", i.width, i.height),
-                    _ => "display:none".to_string(),
-                }></canvas>
+                <div class="base" style=boost>
+                    <canvas class="preview" node_ref=canvas style=move || match (preview.get(), info.get()) {
+                        (Some(_), Some(i)) if layer.with(|l| l == "result") =>
+                            format!("display:block;width:{}px;height:{}px", i.width, i.height),
+                        _ => "display:none".to_string(),
+                    }></canvas>
+                    <For each=adjusted_placed key=|p| p.url.clone() let:p>
+                        <img src=p.url.clone() draggable="false" alt=""
+                            style=format!("left:{}px;top:{}px;width:{}px;height:{}px", p.left, p.top, p.width, p.height)/>
+                    </For>
+                </div>
                 <For each=move || overlays.get()
                     key=|o| format!("{} {} {} {} {}", o.rid, o.color, o.opacity, o.view.as_str(), o.version) let:o>
                     <div class="overlay-group" style=format!("opacity:{}", o.opacity)>

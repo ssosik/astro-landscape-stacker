@@ -278,6 +278,7 @@ fn write_tiles(dir: &Path, o: &engine::pipeline::Output, n_frames: usize) -> Res
     if let Some(stack) = dir.parent() {
         imageio::tiles::write_guide(&stack.join("guide.rgb"), &o.result, &stretch)?;
         crate::adjust::write_proxy(stack, &o.result, &stretch)?;
+        crate::adjust::write_linear(stack, &o.result)?;
     }
     Ok(())
 }

@@ -2,6 +2,11 @@
 //! linear light (`stack/proxy.bin`) and of each region's mask (`regions/<rid>/proxy.u8`), so the
 //! browser can render adjustments live with the same code as the export (`adjust` crate).
 //!
+//! When zoomed in past the proxy, the viewer asks for adjusted tiles (`…/adjusted/{level}/…`),
+//! rendered here from `stack/linear.f16` (the full stack, 16-byte header `ALF1`, width,
+//! height, then f16 linear RGB) and the regions' raw masks (`regions/<rid>/mask.u8`), reading
+//! only the rows and columns a tile covers.
+//!
 //! `proxy.bin` is a little-endian u32 header length, the header (`api::ProxyInfo` as JSON),
 //! then `width * height * 3` little-endian f16 linear values, interleaved RGB.
 
@@ -19,8 +24,77 @@ use engine::Image;
 use crate::AppState;
 use crate::api::{ApiError, ApiResult, conflict, internal, not_found};
 
+/// Serialises writing files created on first request (proxy, linear stack, raw masks).
+static GENERATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[derive(serde::Deserialize)]
+struct TileQuery {
+    /// Render only this layer (solo).
+    only: Option<String>,
+    /// The client's key for the layers (cache busting only).
+    h: Option<String>,
+}
+
+/// A tile of the result pyramid's grid with the saved adjustment layers applied (JPEG).
+async fn adjusted_tile(
+    State(s): State<AppState>,
+    Path((id, level, tile)): Path<(String, usize, String)>,
+    axum::extract::Query(q): axum::extract::Query<TileQuery>,
+) -> ApiResult<Response> {
+    let p = s.store.get(&id).map_err(not_found)?;
+    if !p.job.as_ref().is_some_and(|j| j.state == api::JobState::Done) {
+        return Err(conflict("no finished stack"));
+    }
+    let (c, r) = tile
+        .strip_suffix(".jpg")
+        .and_then(|t| t.split_once('_'))
+        .and_then(|(c, r)| Some((c.parse::<usize>().ok()?, r.parse::<usize>().ok()?)))
+        .ok_or_else(|| not_found("no such tile"))?;
+    let stack = s.store.stack_dir(&id).map_err(internal)?;
+    let regions = crate::regions::regions_dir(&s.store, &id).map_err(internal)?;
+    let layers: Vec<api::AdjustLayer> =
+        p.adjust.into_iter().filter(|l| l.enabled && q.only.as_ref().is_none_or(|o| *o == l.id)).collect();
+    let jpg = tokio::task::spawn_blocking(move || render_tile(&stack, &regions, &layers, level, c, r))
+        .await
+        .map_err(internal)?
+        .map_err(internal)?
+        .ok_or_else(|| not_found("no such tile"))?;
+    let cache = if q.h.is_some() { "public, max-age=31536000, immutable" } else { "no-cache" };
+    Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, cache)], jpg).into_response())
+}
+
+/// `stack/linear.f16`, written from `stack.tif` if the stack predates it.
+pub fn ensure_linear(stack: &FsPath) -> Result<std::path::PathBuf> {
+    // one writer: concurrent first requests would race on the temporary file
+    let _g = GENERATE.lock().unwrap_or_else(|e| e.into_inner());
+    let path = stack.join("linear.f16");
+    if !path.is_file() {
+        let img = imageio::load_image(&stack.join("stack.tif"), imageio::ReadAs::Profile)
+            .context("reading the stacked image")?;
+        write_linear(stack, &img)?;
+    }
+    Ok(path)
+}
+
+/// A region's raw mask (`mask.u8`, `width * height` bytes), written from `mask.png` if missing.
+fn ensure_mask_u8(rd: &FsPath) -> Result<std::path::PathBuf> {
+    // one writer: concurrent first requests would race on the temporary file
+    let _g = GENERATE.lock().unwrap_or_else(|e| e.into_inner());
+    let path = rd.join("mask.u8");
+    if !path.is_file() {
+        let m = imageio::out::read_png_gray(&rd.join("mask.png"))?;
+        let bytes: Vec<u8> = m.data.iter().map(|&v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8).collect();
+        let tmp = rd.join(".mask.u8.tmp");
+        std::fs::write(&tmp, bytes)?;
+        std::fs::rename(tmp, &path)?;
+    }
+    Ok(path)
+}
+
 /// The proxy of a stack, written from `stack.tif` if the stack predates it.
 pub fn ensure_proxy(stack: &FsPath) -> Result<std::path::PathBuf> {
+    // one writer: concurrent first requests would race on the temporary file
+    let _g = GENERATE.lock().unwrap_or_else(|e| e.into_inner());
     let path = stack.join("proxy.bin");
     if !path.is_file() {
         let img = imageio::load_image(&stack.join("stack.tif"), imageio::ReadAs::Profile)
@@ -81,6 +155,55 @@ async fn put_adjust(
     Ok(Json(p))
 }
 
+/// Linear RGB of pixels `x0..x1` x `y0..y1` (interleaved f32): `(width, values)`.
+fn read_linear_block(path: &FsPath, x0: usize, y0: usize, x1: usize, y1: usize) -> Result<(usize, Vec<f32>)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path)?;
+    let mut head = [0u8; 16];
+    f.read_exact(&mut head)?;
+    anyhow::ensure!(&head[..4] == b"ALF1", "not a linear image");
+    let w = u32::from_le_bytes(head[4..8].try_into()?) as usize;
+    let bw = x1 - x0;
+    let mut buf = vec![0u8; bw * 6];
+    let mut out = Vec::with_capacity(bw * (y1 - y0) * 3);
+    for y in y0..y1 {
+        f.seek(SeekFrom::Start((16 + (y * w + x0) * 6) as u64))?;
+        f.read_exact(&mut buf)?;
+        out.extend(buf.as_chunks::<2>().0.iter().map(|b| half::f16::from_le_bytes(*b).to_f32()));
+    }
+    Ok((bw, out))
+}
+
+/// Mask bytes of pixels `x0..x1` x `y0..y1` of a raw mask `width` wide.
+fn read_mask_block(
+    path: &FsPath,
+    width: usize,
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+) -> Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path)?;
+    let mut out = vec![0u8; (x1 - x0) * (y1 - y0)];
+    for (k, y) in (y0..y1).enumerate() {
+        f.seek(SeekFrom::Start((y * width + x0) as u64))?;
+        f.read_exact(&mut out[k * (x1 - x0)..(k + 1) * (x1 - x0)])?;
+    }
+    Ok(out)
+}
+
+/// The proxy's header (its stretch is the one every preview uses).
+fn read_proxy_info(stack: &FsPath) -> Result<ProxyInfo> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(ensure_proxy(stack)?)?;
+    let mut n = [0u8; 4];
+    f.read_exact(&mut n)?;
+    let mut head = vec![0u8; u32::from_le_bytes(n) as usize];
+    f.read_exact(&mut head)?;
+    Ok(serde_json::from_slice(&head)?)
+}
+
 /// A region's mask at the proxy size (raw bytes, row-major).
 async fn region_proxy(
     State(s): State<AppState>,
@@ -107,11 +230,138 @@ async fn region_proxy(
         .into_response())
 }
 
+/// Render one adjusted tile; `None` when the level or tile is outside the pyramid.
+fn render_tile(
+    stack: &FsPath,
+    regions: &FsPath,
+    layers: &[api::AdjustLayer],
+    level: usize,
+    c: usize,
+    r: usize,
+) -> Result<Option<Vec<u8>>> {
+    let info: api::PyramidInfo =
+        serde_json::from_slice(&std::fs::read(stack.join("tiles/result/info.json")).context("no tiles")?)?;
+    let Some(l) = info.levels.get(level) else { return Ok(None) };
+    if c >= l.columns || r >= l.rows {
+        return Ok(None);
+    }
+    let t = info.tile;
+    let (lx0, ly0) = (c * t, r * t);
+    let (tw, th) = ((l.width - lx0).min(t), (l.height - ly0).min(t));
+    // full-resolution pixels per level pixel, and the source block of the tile
+    let (fx, fy) = (info.width as f64 / l.width as f64, info.height as f64 / l.height as f64);
+    let sx = |x: usize| ((x as f64 * fx) as usize).min(info.width);
+    let sy = |y: usize| ((y as f64 * fy) as usize).min(info.height);
+    let (x0, x1, y0, y1) = (sx(lx0), sx(lx0 + tw), sy(ly0), sy(ly0 + th));
+    let linear = ensure_linear(stack)?;
+    let (sw, src) = read_linear_block(&linear, x0, y0, x1, y1)?;
+    let sh = y1 - y0;
+    // area-average the block down to the tile: each level pixel averages the full-resolution
+    // pixels it covers (block-local ranges)
+    let range = |lo: usize, i: usize, map: &dyn Fn(usize) -> usize, origin: usize, len: usize| {
+        let a = (map(lo + i) - origin).min(len - 1);
+        let b = (map(lo + i + 1) - origin).clamp(a + 1, len);
+        (a, b)
+    };
+    let mut rgb = vec![0f32; tw * th * 3];
+    let mut boxes = Vec::with_capacity(tw * th);
+    for ty in 0..th {
+        let (ya, yb) = range(ly0, ty, &sy, y0, sh);
+        for tx in 0..tw {
+            let (xa, xb) = range(lx0, tx, &sx, x0, sw);
+            let mut acc = [0f32; 3];
+            for y in ya..yb {
+                for x in xa..xb {
+                    let i = (y * sw + x) * 3;
+                    for k in 0..3 {
+                        acc[k] += src[i + k];
+                    }
+                }
+            }
+            let n = ((yb - ya) * (xb - xa)) as f32;
+            let o = (ty * tw + tx) * 3;
+            for k in 0..3 {
+                rgb[o + k] = acc[k] / n;
+            }
+            boxes.push((xa, xb, ya, yb));
+        }
+    }
+    // the layers' masks over the same block, averaged the same way
+    let mut masks: Vec<Option<Vec<u8>>> = Vec::new();
+    for layer in layers {
+        masks.push(match &layer.region {
+            None => None,
+            Some(rid) => {
+                let rd = regions.join(rid);
+                let m = read_mask_block(&ensure_mask_u8(&rd)?, info.width, x0, y0, x1, y1)?;
+                Some(
+                    boxes
+                        .iter()
+                        .map(|&(xa, xb, ya, yb)| {
+                            let mut s = 0u32;
+                            for y in ya..yb {
+                                for x in xa..xb {
+                                    s += m[y * sw + x] as u32;
+                                }
+                            }
+                            (s as f32 / ((yb - ya) * (xb - xa)) as f32 + 0.5) as u8
+                        })
+                        .collect(),
+                )
+            }
+        });
+    }
+    let parts: Vec<adjust::Layer> = layers
+        .iter()
+        .zip(&masks)
+        .map(|(l, m)| adjust::Layer { params: l.params, mask: m.as_deref() })
+        .collect();
+    let info_p = read_proxy_info(stack)?;
+    let mut out = vec![0f32; tw * th * 3];
+    adjust::render(&rgb, 0, &info_p.stretch, &parts, &mut out);
+    let bytes: Vec<u8> = out.iter().map(|&v| (v * 255.0 + 0.5) as u8).collect();
+    let mut jpg = Vec::new();
+    jpeg_encoder::Encoder::new(&mut jpg, 88).encode(
+        &bytes,
+        tw as u16,
+        th as u16,
+        jpeg_encoder::ColorType::Rgb,
+    )?;
+    Ok(Some(jpg))
+}
+
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route("/api/projects/{id}/adjusted/{level}/{tile}", get(adjusted_tile))
         .route("/api/projects/{id}/adjust", put(put_adjust))
         .route("/api/projects/{id}/proxy", get(proxy))
         .route("/api/projects/{id}/regions/{rid}/proxy", get(region_proxy))
+}
+
+/// `stack/linear.f16`: the stack as f16 linear RGB rows, for adjusted tiles.
+pub fn write_linear(stack: &FsPath, img: &Image) -> Result<()> {
+    use std::io::Write;
+    let (w, h) = (img.width, img.height);
+    let tmp = stack.join(".linear.f16.tmp");
+    let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
+    f.write_all(b"ALF1")?;
+    f.write_all(&(w as u32).to_le_bytes())?;
+    f.write_all(&(h as u32).to_le_bytes())?;
+    f.write_all(&[0u8; 4])?;
+    let planes = [img.plane(0), img.plane(1), img.plane(2)];
+    let mut row = vec![0u8; w * 6];
+    for y in 0..h {
+        for x in 0..w {
+            for (c, p) in planes.iter().enumerate() {
+                row[x * 6 + c * 2..x * 6 + c * 2 + 2]
+                    .copy_from_slice(&half::f16::from_f32(p[y * w + x]).to_le_bytes());
+            }
+        }
+        f.write_all(&row)?;
+    }
+    f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+    std::fs::rename(tmp, stack.join("linear.f16"))?;
+    Ok(())
 }
 
 /// `<dir>/proxy.u8`: a mask area-averaged to the proxy size.

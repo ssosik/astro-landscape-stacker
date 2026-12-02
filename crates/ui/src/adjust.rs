@@ -41,10 +41,14 @@ pub fn AdjustPanel(
     canvas: NodeRef<html::Canvas>,
     /// The preview's size when it is shown (the viewer shows the canvas then).
     preview: RwSignal<Option<(usize, usize)>>,
+    /// The query for server-rendered adjusted tiles, when the saved layers match what's shown.
+    adjusted: RwSignal<Option<String>>,
 ) -> impl IntoView {
     let layers =
         RwSignal::new(project.with_untracked(|p| p.as_ref().map(|p| p.adjust.clone()).unwrap_or_default()));
     let show = RwSignal::new(true);
+    // a layer shown on its own (not saved)
+    let solo = RwSignal::new(None::<String>);
     let proxy = StoredValue::new_local(None::<Proxy>);
     let masks = StoredValue::new_local(HashMap::<String, (f64, Vec<u8>)>::new());
     // bumped when the proxy or a mask arrives, so the preview renders again
@@ -116,7 +120,12 @@ pub fn AdjustPanel(
         proxy.with_value(|px| {
             let Some(px) = px else { return };
             let (w, h) = (px.info.width, px.info.height);
-            let ls = layers.get_untracked();
+            let only = solo.get_untracked();
+            let ls: Vec<AdjustLayer> = layers
+                .get_untracked()
+                .into_iter()
+                .filter(|l| only.as_ref().is_none_or(|o| *o == l.id))
+                .collect();
             masks.with_value(|ms| {
                 let mut ok = true;
                 let parts: Vec<adjust::Layer> = ls
@@ -161,6 +170,7 @@ pub fn AdjustPanel(
     Effect::new(move |_| {
         layers.track();
         loaded.track();
+        solo.track();
         let on = show.get() && proxy.with_value(Option::is_some);
         preview.set(if on {
             proxy.with_value(|p| p.as_ref().map(|p| (p.info.width, p.info.height)))
@@ -174,6 +184,30 @@ pub fn AdjustPanel(
     });
     on_cleanup(move || {
         preview.try_set(None);
+        adjusted.try_set(None);
+    });
+    // the adjusted tiles' query: a hash of what they show (layers, solo, mask versions)
+    Effect::new(move |_| {
+        let key = (saved.get() && show.get()).then(|| {
+            let ls = layers.get();
+            let versions: Vec<f64> = project.with(|p| {
+                let rs = p.as_ref().map(|p| p.regions.as_slice()).unwrap_or(&[]);
+                ls.iter()
+                    .filter_map(|l| l.region.as_ref())
+                    .filter_map(|r| rs.iter().find(|x| &x.id == r).map(|x| x.version))
+                    .collect()
+            });
+            let only = solo.get();
+            let text = format!("{}{versions:?}{only:?}", serde_json::to_string(&ls).unwrap_or_default());
+            // FNV-1a
+            let h =
+                text.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+            match only {
+                Some(o) => format!("h={h:x}&only={o}"),
+                None => format!("h={h:x}"),
+            }
+        });
+        adjusted.set(key);
     });
 
     // save the layers half a second after the last change
@@ -270,6 +304,15 @@ pub fn AdjustPanel(
                                     on:change=move |ev| { let on = event_target_checked(&ev); w1(&|x| x.enabled = on) }/>
                                 <strong>{move || region_name(&g2().and_then(|x| x.region))}</strong>
                                 <span class="spacer"></span>
+                                <button class="small" title="Move up (applied earlier)" on:click={let id = l.id.clone(); move |_| layers.update(|ls| {
+                                    if let Some(i) = ls.iter().position(|x| x.id == id) && i > 0 { ls.swap(i, i - 1) }
+                                })}>"↑"</button>
+                                <button class="small" title="Move down (applied later)" on:click={let id = l.id.clone(); move |_| layers.update(|ls| {
+                                    if let Some(i) = ls.iter().position(|x| x.id == id) && i + 1 < ls.len() { ls.swap(i, i + 1) }
+                                })}>"↓"</button>
+                                <button class="small" class:active={let id = l.id.clone(); move || solo.get().as_ref() == Some(&id)}
+                                    title="Show only this layer's effect"
+                                    on:click={let id = l.id.clone(); move |_| solo.update(|s| *s = if s.as_ref() == Some(&id) { None } else { Some(id.clone()) })}>"Solo"</button>
                                 <button class="small" title="Reset every setting" on:click=move |_| w2(&|x| x.params = Params::default())>"Reset"</button>
                                 <button class="small" on:click=move |_| layers.update(|ls| ls.retain(|x| x.id != rm))>"Remove"</button>
                             </div>

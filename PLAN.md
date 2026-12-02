@@ -548,8 +548,17 @@ Desktop (8.3 GB VM, Linux), batch03b:
     after the last change). The preview is a canvas in the viewer over the tiles, rendered in
     wasm: about 70 ms per change at 2048 x 1365 (245 ms before building `adjust` at opt-level 3
     and tabling the curve).
-- Next: step 2 (per-region solo, layer order, the preview at full resolution when zoomed in),
-  step 3 (full-resolution export).
+- Step 2 done (sharp preview when zoomed in, solo, layer order):
+  - Zoomed in past the proxy, the viewer shows adjusted tiles rendered by the server with the
+    same `adjust` code (`…/adjusted/{level}/{col}_{row}.jpg?h=<hash>[&only=<layer>]`), from
+    `stack/linear.f16` (the stack as f16 rows) and the regions' raw `mask.u8`, reading only what
+    a tile covers: 10–16 ms a tile on batch03b. They sit over the preview canvas, which fills in
+    while they load; while an edit is unsaved the canvas alone shows it. Files made on first
+    request are written under one lock (concurrent first requests raced and failed).
+  - With no layers an adjusted tile matches the plain tile (offset 0.4 levels: rounding).
+  - Per layer: ↑/↓ to reorder, Solo (this layer's effect alone, in the canvas and the tiles).
+  - The display-only exposure/contrast boost now applies to the preview too.
+- Next: step 3 (full-resolution export).
 
 **To do** (requested while testing the UI, 2026-12-01; milestone placement is tentative):
 - **Auto-resolve the stars.** Make stars come out crisp and small automatically (for example,
@@ -576,6 +585,8 @@ Desktop (8.3 GB VM, Linux), batch03b:
   selection sliders for feathering, sensitivity, hue, colour, brightness and texture. Use
   case: the water has light and dark parts; clicking a bright part of the water should add the
   bright water.
+- **Collapsible Regions section** (user, 2026-12-02): put the regions panel in an expander that
+  can be minimised, so the adjustment sliders sit right under the image.
 - **Better water and tree detection** (user, 2026-12-02, after the M3 exit check): water
   takes in dark foreground (batch03b's bottom-left bushes) and misses rippled or darker
   reflections at some tolerances; trees aren't detected at all; the matte keys the far-left

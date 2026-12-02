@@ -1735,6 +1735,7 @@ dependencies = [
  "half",
  "http-body-util",
  "imageio",
+ "jpeg-encoder",
  "png",
  "serde",
  "serde_json",
@@ -1745,6 +1746,8 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

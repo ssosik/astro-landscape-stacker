@@ -201,6 +201,7 @@ pub fn ProjectPage() -> impl IntoView {
     // the adjustments preview (drawn by the adjust panel, shown by the viewer)
     let canvas = NodeRef::<leptos::html::Canvas>::new();
     let preview = RwSignal::new(None::<(usize, usize)>);
+    let adjusted = RwSignal::new(None::<String>);
 
     let busy =
         move || project.with(|p| p.as_ref().is_some_and(|p| p.busy())) || uploading.with(Option::is_some);
@@ -418,7 +419,7 @@ pub fn ProjectPage() -> impl IntoView {
             view! {
             <section class="card">
                 <h2>"Result"</h2>
-                <Viewer pid=pid.clone() version overlays tool on_gesture canvas preview/>
+                <Viewer pid=pid.clone() version overlays tool on_gesture canvas preview adjusted/>
                 <div class="row small">
                     "Download: "
                     {move || outputs.get().into_iter().map(|o| view! {
@@ -428,7 +429,7 @@ pub fn ProjectPage() -> impl IntoView {
                     }).collect_view()}
                 </div>
                 <RegionsPanel pid=pid2.clone() project error overlays tool gestures/>
-                <AdjustPanel pid=pid2 project error canvas preview/>
+                <AdjustPanel pid=pid2 project error canvas preview adjusted/>
             </section>
         }})}
     }
