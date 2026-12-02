@@ -595,6 +595,10 @@ Desktop (8.3 GB VM, Linux), batch03b:
 - **Per-slider reset buttons** (user, 2026-12-02): deferred; double-click (in the tooltip)
   resets a slider for now. The default tick is done: a `<datalist>` tick at 0 on every
   adjustment slider.
+- **Star reduction slider** (user, 2026-12-02), in the spirit of StarXTerminator's star
+  reduction: shrink and dim stars by an amount. Builds on the starless/star split above
+  (the M1 star detection gives positions and sizes; a morphological or PSF-based shrink, then
+  recombine).
 - **Better water and tree detection** (user, 2026-12-02, after the M3 exit check): water
   takes in dark foreground (batch03b's bottom-left bushes) and misses rippled or darker
   reflections at some tolerances; trees aren't detected at all; the matte keys the far-left
