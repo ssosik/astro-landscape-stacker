@@ -15,10 +15,12 @@
 //! With no layers and the default stretch the result is exactly what the viewer tiles show.
 
 pub mod background;
+pub mod stars;
 pub mod tone;
 
 pub use background::Background;
 use serde::{Deserialize, Serialize};
+pub use stars::{StarView, Stars};
 pub use tone::{Curve, Ghs, Tone, ToneLut};
 
 /// Where the pixels handed to `render` sit in the image: pixel `k` is at column `k % width`,
@@ -54,6 +56,19 @@ pub struct Layer<'a> {
     /// The layer's own stretch: within its mask it replaces the global one (blended in
     /// display space by the mask), after every layer's linear-light settings.
     pub tone: Option<Tone>,
+}
+
+/// Render rows of an image: `rgb` holds interleaved linear RGB of `count` pixels starting at
+/// pixel index `start` of the image; masks are indexed by image pixel. Writes interleaved
+/// display values 0..1 into `out`.
+/// Everything image-wide a render needs besides the pixels.
+pub struct Look<'a> {
+    pub stretch: Stretch,
+    pub tone: Tone,
+    pub layers: &'a [Layer<'a>],
+    /// The star layer (interleaved linear RGB, aligned with the pixels) and the star settings;
+    /// used when `separate` is set.
+    pub stars: Option<(&'a [f32], Stars)>,
 }
 
 /// One layer's settings. All default to "no change".
@@ -179,39 +194,47 @@ fn luma(c: [f32; 3]) -> f32 {
     0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
 
-/// Render rows of an image: `rgb` holds interleaved linear RGB of `count` pixels starting at
-/// pixel index `start` of the image; masks are indexed by image pixel. Writes interleaved
-/// display values 0..1 into `out`.
-pub fn render(
-    rgb: &[f32],
-    start: usize,
-    grid: &Grid,
-    stretch: &Stretch,
-    tone: &Tone,
-    layers: &[Layer],
-    out: &mut [f32],
-) {
-    let prepared: Vec<(Prepared, Option<&[u8]>)> = layers
+pub fn render(look: &Look, rgb: &[f32], start: usize, grid: &Grid, out: &mut [f32]) {
+    let prepared: Vec<(Prepared, Option<&[u8]>)> = look
+        .layers
         .iter()
         .filter(|l| !l.params.is_identity())
         .map(|l| (Prepared::new(&l.params), l.mask))
         .collect();
     let stretches: Vec<(ToneLut, Option<&[u8]>)> =
-        layers.iter().filter_map(|l| l.tone.as_ref().map(|t| (ToneLut::new(t), l.mask))).collect();
+        look.layers.iter().filter_map(|l| l.tone.as_ref().map(|t| (ToneLut::new(t), l.mask))).collect();
+    let stretch = &look.stretch;
     let off = [stretch.bg[0] * 0.9, stretch.bg[1] * 0.9, stretch.bg[2] * 0.9];
     let inv_top = 1.0 / stretch.top.max(1e-12);
-    let lut = ToneLut::new(tone);
+    let lut = ToneLut::new(&look.tone);
+    let stars = look.stars.filter(|(_, s)| s.separate);
     for (k, (px, o)) in rgb.as_chunks::<3>().0.iter().zip(out.as_chunks_mut::<3>().0.iter_mut()).enumerate() {
         let i = start + k;
         let mut c: [f32; 3] = std::array::from_fn(|ch| (px[ch] - off[ch]).max(0.0) * inv_top);
+        // the stars out of the way of the layers
+        let star: Option<[f32; 3]> = stars.map(|(layer, _)| {
+            let s: [f32; 3] = std::array::from_fn(|ch| layer[k * 3 + ch].max(0.0) * inv_top);
+            c = std::array::from_fn(|ch| (c[ch] - s[ch]).max(0.0));
+            s
+        });
+        let (col, row) = (k % grid.width, k / grid.width);
+        let (u, v) = (grid.u0 + col as f32 * grid.du, grid.v0 + row as f32 * grid.dv);
         for (p, mask) in &prepared {
             let a = mask.map_or(1.0, |m| m[i] as f32 / 255.0);
             if a <= 0.0 {
                 continue;
             }
-            let (col, row) = (k % grid.width, k / grid.width);
-            let adj = p.apply_at(c, grid.u0 + col as f32 * grid.du, grid.v0 + row as f32 * grid.dv);
+            let adj = p.apply_at(c, u, v);
             c = if a >= 1.0 { adj } else { std::array::from_fn(|ch| c[ch] + (adj[ch] - c[ch]) * a) };
+        }
+        // and back, processed (or shown alone)
+        if let (Some(s), Some((_, cfg))) = (star, stars) {
+            let s = cfg.process(s);
+            c = match cfg.view {
+                StarView::All => std::array::from_fn(|ch| c[ch] + s[ch]),
+                StarView::Starless => c,
+                StarView::Stars => s,
+            };
         }
         let mut d = lut.apply(c);
         for (l, mask) in &stretches {
@@ -239,7 +262,13 @@ mod tests {
         let l = [Layer { params: Params::default(), mask: Some(&mask), tone: Some(strong) }];
         let px = [0.05f32; 9];
         let mut out = [0f32; 9];
-        render(&px, 0, &Grid::image(3, 1, 0), &ST, &Tone::default(), &l, &mut out);
+        render(
+            &Look { stretch: ST, tone: Tone::default(), layers: &l, stars: None },
+            &px,
+            0,
+            &Grid::image(3, 1, 0),
+            &mut out,
+        );
         let base = one([0.05; 3], &[]);
         let own = {
             let whole = [Layer { params: Params::default(), mask: None, tone: Some(strong) }];
@@ -291,13 +320,25 @@ mod tests {
             [Layer { params: Params { exposure: 1.0, ..Default::default() }, mask: Some(&mask), tone: None }];
         let px = [0.05f32; 9];
         let mut out = [0f32; 9];
-        render(&px, 0, &Grid::image(3, 1, 0), &ST, &Tone::default(), &l, &mut out);
+        render(
+            &Look { stretch: ST, tone: Tone::default(), layers: &l, stars: None },
+            &px,
+            0,
+            &Grid::image(3, 1, 0),
+            &mut out,
+        );
         let base = one([0.05; 3], &[]);
         assert_eq!(out[0], base[0], "outside the region");
         assert!(out[3] > base[0] && out[3] < out[6], "half way at the soft edge");
         // `start` offsets into the mask
         let mut o1 = [0f32; 3];
-        render(&px[..3], 2, &Grid::image(3, 1, 0), &ST, &Tone::default(), &l, &mut o1);
+        render(
+            &Look { stretch: ST, tone: Tone::default(), layers: &l, stars: None },
+            &px[..3],
+            2,
+            &Grid::image(3, 1, 0),
+            &mut o1,
+        );
         assert_eq!(o1[0], out[6]);
     }
 
@@ -313,8 +354,36 @@ mod tests {
 
     fn one(px: [f32; 3], layers: &[Layer]) -> [f32; 3] {
         let mut out = [0f32; 3];
-        render(&px, 0, &Grid::image(3, 1, 0), &ST, &Tone::default(), layers, &mut out);
+        render(
+            &Look { stretch: ST, tone: Tone::default(), layers, stars: None },
+            &px,
+            0,
+            &Grid::image(3, 1, 0),
+            &mut out,
+        );
         out
+    }
+
+    #[test]
+    fn stars_separate_from_the_layers_and_come_back() {
+        // a background of 0.06 and a star adding 0.04 (raw) at pixel 1
+        let px = [0.06f32, 0.06, 0.06, 0.10, 0.10, 0.10, 0.06, 0.06, 0.06];
+        let star = [0.0f32, 0.0, 0.0, 0.04, 0.04, 0.04, 0.0, 0.0, 0.0];
+        let dark =
+            [Layer { params: Params { exposure: -2.0, ..Default::default() }, mask: None, tone: None }];
+        let go = |stars: Stars, layers: &[Layer]| {
+            let mut out = [0f32; 9];
+            let look = Look { stretch: ST, tone: Tone::default(), layers, stars: Some((&star, stars)) };
+            render(&look, &px, 0, &Grid::image(3, 1, 0), &mut out);
+            out
+        };
+        let on = Stars { separate: true, ..Default::default() };
+        assert_eq!(go(on, &[]), go(Stars::default(), &[]), "separate and back: unchanged");
+        let (with, without) = (go(on, &dark), go(Stars::default(), &dark));
+        assert!(with[3] > without[3] + 0.05, "the layer darkened the sky but not the star");
+        assert!((with[0] - without[0]).abs() < 1e-6, "no star: the same");
+        let starless = go(Stars { view: StarView::Starless, ..on }, &[]);
+        assert!((starless[3] - starless[0]).abs() < 1e-6, "starless: the star is gone");
     }
 
     #[test]

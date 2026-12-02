@@ -30,6 +30,13 @@ static EXPORTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Serialises writing files created on first request (proxy, linear stack, raw masks).
 static GENERATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// The saved edits a render applies.
+pub struct Edits {
+    pub layers: Vec<api::AdjustLayer>,
+    pub tone: api::Tone,
+    pub stars: api::Stars,
+}
+
 #[derive(serde::Deserialize)]
 struct TileQuery {
     /// Render only this layer (solo).
@@ -57,8 +64,8 @@ async fn adjusted_tile(
     let regions = crate::regions::regions_dir(&s.store, &id).map_err(internal)?;
     let layers: Vec<api::AdjustLayer> =
         p.adjust.into_iter().filter(|l| l.enabled && q.only.as_ref().is_none_or(|o| *o == l.id)).collect();
-    let tone = p.tone;
-    let jpg = tokio::task::spawn_blocking(move || render_tile(&stack, &regions, &layers, &tone, level, c, r))
+    let edits = Edits { layers, tone: p.tone, stars: p.stars };
+    let jpg = tokio::task::spawn_blocking(move || render_tile(&stack, &regions, &edits, level, c, r))
         .await
         .map_err(internal)?
         .map_err(internal)?
@@ -109,6 +116,20 @@ pub fn ensure_proxy(stack: &FsPath) -> Result<std::path::PathBuf> {
     Ok(path)
 }
 
+/// The star layer of a stack, written from `stack.tif` and its matte if the stack predates it.
+pub fn ensure_stars(stack: &FsPath) -> Result<std::path::PathBuf> {
+    let _g = GENERATE.lock().unwrap_or_else(|e| e.into_inner());
+    let path = stack.join("stars.f16");
+    if !path.is_file() || !stack.join("stars-proxy.f16").is_file() {
+        let img = imageio::load_image(&stack.join("stack.tif"), imageio::ReadAs::Profile)
+            .context("reading the stacked image")?;
+        let matte =
+            imageio::out::read_png_gray(&stack.join("stack-mask.png")).context("reading the matte")?;
+        write_stars(stack, &img, &matte)?;
+    }
+    Ok(path)
+}
+
 /// The full-resolution image with the saved adjustment layers: `export.jpg` or `export.tif`
 /// (16-bit), as a download named after the project. Display values, as the viewer shows them.
 async fn export(State(s): State<AppState>, Path((id, file)): Path<(String, String)>) -> ApiResult<Response> {
@@ -124,10 +145,10 @@ async fn export(State(s): State<AppState>, Path((id, file)): Path<(String, Strin
     let stack = s.store.stack_dir(&id).map_err(internal)?;
     let regions = crate::regions::regions_dir(&s.store, &id).map_err(internal)?;
     let layers: Vec<api::AdjustLayer> = p.adjust.into_iter().filter(|l| l.enabled).collect();
-    let tone = p.tone;
+    let edits = Edits { layers, tone: p.tone, stars: p.stars };
     let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
         let _g = EXPORTING.lock().unwrap_or_else(|e| e.into_inner());
-        let (w, h, out) = render_full(&stack, &regions, &layers, &tone)?;
+        let (w, h, out) = render_full(&stack, &regions, &edits)?;
         let tmp = tempfile::Builder::new().prefix(".export").tempfile_in(&stack)?;
         if tiff {
             let data: Vec<u16> = out.iter().map(|&v| (v * 65535.0 + 0.5) as u16).collect();
@@ -210,6 +231,32 @@ async fn put_adjust(
             Ok(())
         })
         .map_err(|e| bad(&e.to_string()))?;
+    Ok(Json(p))
+}
+
+/// Replace the star settings (the view is the browser's own: saved as "all").
+async fn put_stars(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(mut stars): Json<api::Stars>,
+) -> ApiResult<impl IntoResponse> {
+    let ok = (0.0..=1.0).contains(&stars.reduce)
+        && (-5.0..=5.0).contains(&stars.brightness)
+        && (-1.0..=2.0).contains(&stars.saturation);
+    if !ok {
+        return Err(ApiError(
+            axum::http::StatusCode::BAD_REQUEST,
+            "reduce 0..1, brightness −5..5 stops, saturation −1..2".into(),
+        ));
+    }
+    stars.view = api::StarView::All;
+    let (p, ()) = s
+        .store
+        .update(&id, |p| {
+            p.stars = stars;
+            Ok(())
+        })
+        .map_err(not_found)?;
     Ok(Json(p))
 }
 
@@ -312,14 +359,11 @@ async fn region_proxy(
 
 /// The whole image with `layers` applied: `(width, height, display values interleaved)`,
 /// rendered in parallel bands of rows.
-pub fn render_full(
-    stack: &FsPath,
-    regions: &FsPath,
-    layers: &[api::AdjustLayer],
-    tone: &api::Tone,
-) -> Result<(usize, usize, Vec<f32>)> {
+pub fn render_full(stack: &FsPath, regions: &FsPath, edits: &Edits) -> Result<(usize, usize, Vec<f32>)> {
     use rayon::prelude::*;
+    let layers = edits.layers.as_slice();
     let linear = ensure_linear(stack)?;
+    let stars = if edits.stars.separate { Some(ensure_stars(stack)?) } else { None };
     let (w, h) = {
         use std::io::Read;
         let mut head = [0u8; 16];
@@ -348,7 +392,14 @@ pub fn render_full(
             .zip(&bands)
             .map(|(l, m)| adjust::Layer { params: l.params, mask: m.as_deref(), tone: l.tone })
             .collect();
-        adjust::render(&rgb, 0, &adjust::Grid::image(w, h, y0), &stretch, tone, &parts, chunk);
+        let star = stars.as_ref().map(|p| read_linear_block(p, 0, y0, w, y1)).transpose()?.map(|b| b.1);
+        let look = adjust::Look {
+            stretch,
+            tone: edits.tone,
+            layers: &parts,
+            stars: star.as_deref().map(|s| (s, edits.stars)),
+        };
+        adjust::render(&look, &rgb, 0, &adjust::Grid::image(w, h, y0), chunk);
         Ok(())
     })?;
     Ok((w, h, out))
@@ -358,8 +409,7 @@ pub fn render_full(
 fn render_tile(
     stack: &FsPath,
     regions: &FsPath,
-    layers: &[api::AdjustLayer],
-    tone: &api::Tone,
+    edits: &Edits,
     level: usize,
     c: usize,
     r: usize,
@@ -378,9 +428,15 @@ fn render_tile(
     let sx = |x: usize| ((x as f64 * fx) as usize).min(info.width);
     let sy = |y: usize| ((y as f64 * fy) as usize).min(info.height);
     let (x0, x1, y0, y1) = (sx(lx0), sx(lx0 + tw), sy(ly0), sy(ly0 + th));
+    let layers = edits.layers.as_slice();
     let linear = ensure_linear(stack)?;
     let (sw, src) = read_linear_block(&linear, x0, y0, x1, y1)?;
     let sh = y1 - y0;
+    let star_src = if edits.stars.separate {
+        Some(read_linear_block(&ensure_stars(stack)?, x0, y0, x1, y1)?.1)
+    } else {
+        None
+    };
     // area-average the block down to the tile: each level pixel averages the full-resolution
     // pixels it covers (block-local ranges)
     let range = |lo: usize, i: usize, map: &dyn Fn(usize) -> usize, origin: usize, len: usize| {
@@ -389,6 +445,7 @@ fn render_tile(
         (a, b)
     };
     let mut rgb = vec![0f32; tw * th * 3];
+    let mut star_rgb = star_src.as_ref().map(|_| vec![0f32; tw * th * 3]);
     let mut boxes = Vec::with_capacity(tw * th);
     for ty in 0..th {
         let (ya, yb) = range(ly0, ty, &sy, y0, sh);
@@ -407,6 +464,20 @@ fn render_tile(
             let o = (ty * tw + tx) * 3;
             for k in 0..3 {
                 rgb[o + k] = acc[k] / n;
+            }
+            if let (Some(ss), Some(sr)) = (&star_src, &mut star_rgb) {
+                let mut acc = [0f32; 3];
+                for y in ya..yb {
+                    for x in xa..xb {
+                        let i = (y * sw + x) * 3;
+                        for k in 0..3 {
+                            acc[k] += ss[i + k];
+                        }
+                    }
+                }
+                for k in 0..3 {
+                    sr[o + k] = acc[k] / n;
+                }
             }
             boxes.push((xa, xb, ya, yb));
         }
@@ -450,7 +521,13 @@ fn render_tile(
         du: 1.0 / l.width as f32,
         dv: 1.0 / l.height as f32,
     };
-    adjust::render(&rgb, 0, &grid, &info_p.stretch, tone, &parts, &mut out);
+    let look = adjust::Look {
+        stretch: info_p.stretch,
+        tone: edits.tone,
+        layers: &parts,
+        stars: star_rgb.as_deref().map(|s| (s, edits.stars)),
+    };
+    adjust::render(&look, &rgb, 0, &grid, &mut out);
     let bytes: Vec<u8> = out.iter().map(|&v| (v * 255.0 + 0.5) as u8).collect();
     let mut jpg = Vec::new();
     jpeg_encoder::Encoder::new(&mut jpg, 88).encode(
@@ -468,8 +545,28 @@ pub fn routes() -> Router<AppState> {
         .route("/api/projects/{id}/export/{file}", get(export))
         .route("/api/projects/{id}/adjust", put(put_adjust))
         .route("/api/projects/{id}/tone", put(put_tone))
+        .route("/api/projects/{id}/stars", put(put_stars))
+        .route("/api/projects/{id}/stars-proxy", get(stars_proxy))
         .route("/api/projects/{id}/proxy", get(proxy))
         .route("/api/projects/{id}/regions/{rid}/proxy", get(region_proxy))
+}
+
+/// The star layer at the proxy's size (`ALF1` f16 rows), for the browser's preview.
+async fn stars_proxy(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
+    let p = s.store.get(&id).map_err(not_found)?;
+    if !p.job.as_ref().is_some_and(|j| j.state == api::JobState::Done) {
+        return Err(conflict("no finished stack"));
+    }
+    let stack = s.store.stack_dir(&id).map_err(internal)?;
+    let path = tokio::task::spawn_blocking(move || {
+        ensure_stars(&stack).map(|p| p.with_file_name("stars-proxy.f16"))
+    })
+    .await
+    .map_err(internal)?
+    .map_err(internal)?;
+    let bytes = tokio::fs::read(path).await.map_err(internal)?;
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream"), (header::CACHE_CONTROL, "no-cache")], bytes)
+        .into_response())
 }
 
 /// White above black, a positive asinh factor, GHS points within 0..1, all finite.
@@ -484,11 +581,11 @@ fn valid_tone(tone: &api::Tone) -> bool {
         && (0.0..=1.0).contains(&g.hp)
 }
 
-/// `stack/linear.f16`: the stack as f16 linear RGB rows, for adjusted tiles.
-pub fn write_linear(stack: &FsPath, img: &Image) -> Result<()> {
+/// An image as f16 linear RGB rows (16-byte header `ALF1`, width, height), written aside, then renamed.
+fn write_f16(path: &FsPath, img: &Image) -> Result<()> {
     use std::io::Write;
     let (w, h) = (img.width, img.height);
-    let tmp = stack.join(".linear.f16.tmp");
+    let tmp = path.with_extension("tmp");
     let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
     f.write_all(b"ALF1")?;
     f.write_all(&(w as u32).to_le_bytes())?;
@@ -506,8 +603,13 @@ pub fn write_linear(stack: &FsPath, img: &Image) -> Result<()> {
         f.write_all(&row)?;
     }
     f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-    std::fs::rename(tmp, stack.join("linear.f16"))?;
+    std::fs::rename(tmp, path)?;
     Ok(())
+}
+
+/// `stack/linear.f16`: the stack as f16 linear RGB rows, for adjusted tiles.
+pub fn write_linear(stack: &FsPath, img: &Image) -> Result<()> {
+    write_f16(&stack.join("linear.f16"), img)
 }
 
 /// `<dir>/proxy.u8`: a mask area-averaged to the proxy size.
@@ -542,4 +644,19 @@ pub fn write_proxy(stack: &FsPath, img: &Image, stretch: &imageio::out::Stretch)
     std::fs::write(&tmp, out)?;
     std::fs::rename(tmp, stack.join("proxy.bin"))?;
     Ok(())
+}
+
+/// `stack/stars.f16` and `stack/stars-proxy.f16`: the star layer (`engine::starless`) at full
+/// resolution and at the proxy's size.
+pub fn write_stars(stack: &FsPath, img: &Image, matte: &engine::Plane<f32>) -> Result<()> {
+    let stars = engine::starless::star_layer(img, matte, engine::starless::radius_for(img.width));
+    let (w, h) = (img.width, img.height);
+    let (pw, ph) = proxy_size(w, h);
+    let mut small = Image::new(pw, ph, 3);
+    for c in 0..3 {
+        let p = engine::resize::area_by(w, h, pw, ph, |i| stars.plane(c)[i]);
+        small.plane_mut(c).copy_from_slice(&p.data);
+    }
+    write_f16(&stack.join("stars-proxy.f16"), &small)?;
+    write_f16(&stack.join("stars.f16"), &stars)
 }

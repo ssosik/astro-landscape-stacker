@@ -199,6 +199,15 @@ enum Cmd {
     },
     /// Compare two masks (8-bit TIFFs, white = set) and print where they differ.
     MaskDiff { a: PathBuf, b: PathBuf },
+    /// Split a stacked image into starless and stars (preview JPEGs, for checking).
+    Starless {
+        /// The stacked image.
+        stack: PathBuf,
+        /// Its sky matte.
+        matte: PathBuf,
+        #[arg(long, default_value = ".")]
+        out_dir: PathBuf,
+    },
     /// Automatic regions of a stacked image: the horizon band and water (8-bit PNG masks).
     Regions {
         /// The stacked image (`…-mwstack.tif` or `stack.tif`).
@@ -700,6 +709,25 @@ fn run(cli: Cli) -> Result<ExitCode> {
             if only_a + only_b > 0 {
                 println!("differences within x {x0}..={x1}, y {y0}..={y1}");
             }
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Starless { stack, matte, out_dir } => {
+            let img = imageio::load_image(&stack, ReadAs::Profile)?;
+            let matte = imageio::out::read_png_gray(&matte)?;
+            std::fs::create_dir_all(&out_dir)?;
+            let t = std::time::Instant::now();
+            let r = engine::starless::radius_for(img.width);
+            let stars = engine::starless::star_layer(&img, &matte, r);
+            println!("star layer: radius {r} px, {:.2} s", t.elapsed().as_secs_f64());
+            let mut starless = img.clone();
+            for c in 0..3 {
+                for (v, s) in starless.plane_mut(c).iter_mut().zip(stars.plane(c)) {
+                    *v -= s;
+                }
+            }
+            imageio::out::save_preview(&out_dir.join("full.jpg"), &img, 2400)?;
+            imageio::out::save_preview(&out_dir.join("starless.jpg"), &starless, 2400)?;
+            imageio::out::save_preview(&out_dir.join("stars.jpg"), &stars, 2400)?;
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Regions { stack, matte, out_dir } => {

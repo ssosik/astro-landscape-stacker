@@ -25,6 +25,7 @@ pub mod plane;
 pub mod regions;
 pub mod resize;
 pub mod stack;
+pub mod starless;
 pub mod stars;
 pub mod stats;
 pub mod store;

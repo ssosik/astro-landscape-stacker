@@ -592,7 +592,23 @@ Desktop (8.3 GB VM, Linux), batch03b:
   the normalised values before any layer. UI: a "Sky background" row per layer (Fit/Refit,
   degree, Strength with a default tick, Neutral, Clear). Not yet: an explicit "keep twilight
   glow" (a lower strength keeps some), sampling after the earlier layers.
-- Next, reordered after the survey (`docs/editor-survey.md`): sky background (done above), the
+- Stars on their own done (`engine::starless`, `adjust::stars`, `Project::stars`):
+  - The star layer: per channel, a grey-level opening (min then max filter, a 2r + 1 square, r =
+    width/1000 clamped 3..12; 7 on batch03b) and a normalised box blur, computed on the clear
+    sky only (matte > 0.95, so the treeline's soft edge and canopy gaps aren't taken for stars),
+    above 3 robust sigmas of the difference (the starless sky keeps its grain). Written after
+    each stack (or on first use) as `stack/stars.f16` and `stack/stars-proxy.f16`; 0.6 s on
+    batch03b.
+  - With "Separate stars", the layers (background fit included) act on the starless image and
+    the stars come back, processed, in linear light before the stretch; defaults change
+    nothing (tested on the export). Reduce: `x · (x / (x + 0.05))^(4·reduce)` (halos fade far
+    more than cores); brightness (stops); colour (saturation). Views for checking: both,
+    starless, stars only (canvas only, not saved).
+  - UI: a Stars tab next to Stretch. Known limits: a few faint dark specks at the largest stars
+    (bigger than the window); a faint trace along the skyline in the star layer.
+- Next: tone curve and HSL by hue (with SCNR), noise reduction, sharpening and local contrast;
+  then the M4 exit check.
+- Earlier order after the survey (`docs/editor-survey.md`): sky background (done above), the
   starless/stars split (neutral background, gradient
   fit on the sky only), the starless/stars split from our own star detection (star
   reduction, star colour, screen recombination), then tone curve and HSL by hue (with SCNR),
@@ -602,7 +618,7 @@ Desktop (8.3 GB VM, Linux), batch03b:
 - **Auto-resolve the stars.** Make stars come out crisp and small automatically (for example,
   deconvolution or star sharpening and size reduction on the sky layer). M4. The exact meaning
   still needs confirming with the user.
-- **Remove stars temporarily for sky processing.** Split the sky into a starless layer and a
+- ~~**Remove stars temporarily for sky processing.**~~ Done (M4 stars, 2026-12-02). Split the sky into a starless layer and a
   star layer, process the starless layer, then add the stars back. Gradient removal and colour
   stretching then don't bloat or tint the stars. M4; the star layer comes from the star
   detection that M1 already does.
@@ -632,7 +648,7 @@ Desktop (8.3 GB VM, Linux), batch03b:
 - **Per-slider reset buttons** (user, 2026-12-02): deferred; double-click (in the tooltip)
   resets a slider for now. The default tick is done: a `<datalist>` tick at 0 on every
   adjustment slider.
-- **Star reduction slider** (user, 2026-12-02), in the spirit of StarXTerminator's star
+- ~~**Star reduction slider**~~ Done (M4 stars, 2026-12-02): (user, 2026-12-02), in the spirit of StarXTerminator's star
   reduction: shrink and dim stars by an amount. Builds on the starless/star split above
   (the M1 star detection gives positions and sizes; a morphological or PSF-based shrink, then
   recombine).
@@ -657,6 +673,9 @@ Desktop (8.3 GB VM, Linux), batch03b:
   3. Once a stack is complete, collapse the Stack and Frames sections.
   4. Move the adjustments to the right of the result viewer, one tab per adjustment layer,
      with each layer's sliders as a vertical stack in that side panel.
+- **Collapsible adjustments panel** (user, 2026-12-02): the side panel folds horizontally into
+  the right edge, and the image widens to use the space.
+- **Wider page** (user, 2026-12-02): allow the main container up to 1300 px wide (now 1000).
 - **Better water and tree detection** (user, 2026-12-02, after the M3 exit check): water
   takes in dark foreground (batch03b's bottom-left bushes) and misses rippled or darker
   reflections at some tolerances; trees aren't detected at all; the matte keys the far-left

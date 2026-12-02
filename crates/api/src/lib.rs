@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-pub use adjust::{Curve, Ghs, Params, Tone};
+pub use adjust::{Curve, Ghs, Params, StarView, Stars, Tone};
 
 /// The viewer's layers, by name.
 pub const LAYERS: &[&str] = &["result", "sky", "ground", "matte", "skycount"];
@@ -222,6 +222,9 @@ pub struct Project {
     /// The stretch to display values, after the layers (M4).
     #[serde(default)]
     pub tone: Tone,
+    /// Stars handled on their own (M4).
+    #[serde(default)]
+    pub stars: Stars,
 }
 
 impl Project {

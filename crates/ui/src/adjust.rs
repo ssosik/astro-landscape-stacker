@@ -24,6 +24,9 @@ const FIELDS: [Field; 8] = [
     ("Vibrance", |p| &mut p.vibrance, -1.0, 1.0, 0.01, "Saturation that favours dull colours"),
 ];
 
+/// The tab id of the star settings.
+const STARS_TAB: &str = "#stars";
+
 /// The settings shown as sliders: label, getter/setter, range, step, help.
 type Field = (&'static str, fn(&mut Params) -> &mut f32, f32, f32, f32, &'static str);
 
@@ -49,6 +52,11 @@ pub fn AdjustPanel(
         RwSignal::new(project.with_untracked(|p| p.as_ref().map(|p| p.adjust.clone()).unwrap_or_default()));
     let tone = RwSignal::new(project.with_untracked(|p| p.as_ref().map(|p| p.tone).unwrap_or_default()));
     let saved_tone = RwSignal::new(true);
+    let stars = RwSignal::new(project.with_untracked(|p| p.as_ref().map(|p| p.stars).unwrap_or_default()));
+    let saved_stars = RwSignal::new(true);
+    // the star layer at the proxy's size, fetched when separation is first on
+    let star_proxy = StoredValue::new_local(None::<Vec<f32>>);
+    let star_loading = RwSignal::new(false);
     let show = RwSignal::new(true);
     // a layer shown on its own (not saved)
     let solo = RwSignal::new(None::<String>);
@@ -148,15 +156,18 @@ pub fn AdjustPanel(
                     return; // a mask is still on its way
                 }
                 let mut out = vec![0f32; w * h * 3];
-                adjust::render(
-                    &px.rgb,
-                    0,
-                    &adjust::Grid::image(w, h, 0),
-                    &px.info.stretch,
-                    &tone.get_untracked(),
-                    &parts,
-                    &mut out,
-                );
+                star_proxy.with_value(|sp| {
+                    let look = adjust::Look {
+                        stretch: px.info.stretch,
+                        tone: tone.get_untracked(),
+                        layers: &parts,
+                        stars: sp
+                            .as_deref()
+                            .filter(|s| s.len() == w * h * 3)
+                            .map(|s| (s, stars.get_untracked())),
+                    };
+                    adjust::render(&look, &px.rgb, 0, &adjust::Grid::image(w, h, 0), &mut out);
+                });
                 let mut rgba = vec![255u8; w * h * 4];
                 for (o, p) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(out.as_chunks::<3>().0) {
                     for k in 0..3 {
@@ -182,6 +193,7 @@ pub fn AdjustPanel(
     Effect::new(move |_| {
         layers.track();
         tone.track();
+        stars.track();
         loaded.track();
         solo.track();
         let on = show.get() && proxy.with_value(Option::is_some);
@@ -201,29 +213,35 @@ pub fn AdjustPanel(
     });
     // the adjusted tiles' query: a hash of what they show (layers, solo, mask versions)
     Effect::new(move |_| {
-        let key = (saved.get() && saved_tone.get() && show.get()).then(|| {
-            let ls = layers.get();
-            let versions: Vec<f64> = project.with(|p| {
-                let rs = p.as_ref().map(|p| p.regions.as_slice()).unwrap_or(&[]);
-                ls.iter()
-                    .filter_map(|l| l.region.as_ref())
-                    .filter_map(|r| rs.iter().find(|x| &x.id == r).map(|x| x.version))
-                    .collect()
-            });
-            let only = solo.get();
-            let text = format!(
-                "{}{}{versions:?}{only:?}",
-                serde_json::to_string(&ls).unwrap_or_default(),
-                serde_json::to_string(&tone.get()).unwrap_or_default()
-            );
-            // FNV-1a
-            let h =
-                text.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
-            match only {
-                Some(o) => format!("h={h:x}&only={o}"),
-                None => format!("h={h:x}"),
-            }
-        });
+        // a star view other than "all" is the canvas's alone (the tiles show the saved settings)
+        let star_view_all = stars.with(|s| s.view == api::StarView::All);
+        let key = (saved.get() && saved_tone.get() && saved_stars.get() && show.get() && star_view_all).then(
+            || {
+                let ls = layers.get();
+                let versions: Vec<f64> = project.with(|p| {
+                    let rs = p.as_ref().map(|p| p.regions.as_slice()).unwrap_or(&[]);
+                    ls.iter()
+                        .filter_map(|l| l.region.as_ref())
+                        .filter_map(|r| rs.iter().find(|x| &x.id == r).map(|x| x.version))
+                        .collect()
+                });
+                let only = solo.get();
+                let text = format!(
+                    "{}{}{}{versions:?}{only:?}",
+                    serde_json::to_string(&ls).unwrap_or_default(),
+                    serde_json::to_string(&tone.get()).unwrap_or_default(),
+                    serde_json::to_string(&stars.get()).unwrap_or_default()
+                );
+                // FNV-1a
+                let h = text
+                    .bytes()
+                    .fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+                match only {
+                    Some(o) => format!("h={h:x}&only={o}"),
+                    None => format!("h={h:x}"),
+                }
+            },
+        );
         adjusted.set(key);
     });
 
@@ -254,6 +272,75 @@ pub fn AdjustPanel(
                             }
                         });
                         saved.try_set(true);
+                    }
+                    Err(e) => {
+                        error.try_set(Some(e));
+                    }
+                }
+            });
+        });
+    }
+
+    // the star layer, the first time separation is on
+    {
+        let pid = pid.clone();
+        Effect::new(move |_| {
+            if !stars.with(|s| s.separate)
+                || star_proxy.with_value(Option::is_some)
+                || star_loading.get_untracked()
+            {
+                return;
+            }
+            star_loading.set(true);
+            let url = format!("/api/projects/{pid}/stars-proxy");
+            spawn_local(async move {
+                match http::get_bytes(&url).await {
+                    Ok(b) if b.len() > 16 => {
+                        let v: Vec<f32> = b[16..]
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .map(|c| half::f16::from_le_bytes(*c).to_f32())
+                            .collect();
+                        if star_proxy.try_set_value(Some(v)).is_none() {
+                            loaded.try_update(|n| *n += 1);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        error.try_set(Some(e));
+                    }
+                }
+                star_loading.try_set(false);
+            });
+        });
+    }
+    // save the star settings (not the view) half a second after the last change
+    let stars_gen = StoredValue::new(0u64);
+    {
+        let pid = pid.clone();
+        Effect::new(move |prev: Option<()>| {
+            let st = stars.get();
+            if prev.is_none() {
+                return;
+            }
+            saved_stars.set(false);
+            stars_gen.update_value(|g| *g += 1);
+            let generation = stars_gen.get_value();
+            let url = format!("/api/projects/{pid}/stars");
+            spawn_local(async move {
+                gloo_timers::future::TimeoutFuture::new(500).await;
+                if stars_gen.try_get_value() != Some(generation) {
+                    return;
+                }
+                match http::put_json::<_, Project>(&url, &st).await {
+                    Ok(p) => {
+                        project.try_update(|x| {
+                            if let Some(x) = x {
+                                x.stars = p.stars;
+                            }
+                        });
+                        saved_stars.try_set(true);
                     }
                     Err(e) => {
                         error.try_set(Some(e));
@@ -368,19 +455,21 @@ pub fn AdjustPanel(
                     <input type="checkbox" prop:checked=move || show.get() on:change=move |ev| show.set(event_target_checked(&ev))/>
                     " Show edits"
                 </label>
-                <span class="muted small">{move || if proxy.with_value(Option::is_none) && loaded.get() == 0 { "loading the preview…" } else if saved.get() && saved_tone.get() { "" } else { "saving…" }}</span>
+                <span class="muted small">{move || if proxy.with_value(Option::is_none) && loaded.get() == 0 { "loading the preview…" } else if saved.get() && saved_tone.get() && saved_stars.get() { "" } else { "saving…" }}</span>
             </div>
             <div class="row small">
                 <span class="muted">"Export:"</span>
-                <a class="button small" class:disabled=move || !(saved.get() && saved_tone.get()) href=format!("/api/projects/{pid_export}/export/export.jpg") download=""
+                <a class="button small" class:disabled=move || !(saved.get() && saved_tone.get() && saved_stars.get()) href=format!("/api/projects/{pid_export}/export/export.jpg") download=""
                     title="Full resolution with the saved adjustments, as JPEG">"JPEG"</a>
-                <a class="button small" class:disabled=move || !(saved.get() && saved_tone.get()) href=format!("/api/projects/{pid_export}/export/export.tif") download=""
+                <a class="button small" class:disabled=move || !(saved.get() && saved_tone.get() && saved_stars.get()) href=format!("/api/projects/{pid_export}/export/export.tif") download=""
                     title="Full resolution with the saved adjustments, as a 16-bit TIFF">"16-bit TIFF"</a>
             </div>
             // one tab for the stretch and one per layer (in the order they apply)
             <div class="tabs">
                 <button class:active=move || tab.get().is_none() on:click=move |_| tab.set(None)
                     title="The stretch to display values, for the whole image">"Stretch"</button>
+                <button class:active=move || tab.get().as_deref() == Some(STARS_TAB) on:click=move |_| tab.set(Some(STARS_TAB.to_string()))
+                    title="Stars on their own: sky edits without them, and star reduction">"Stars"</button>
                 <For each=move || layers.get() key=|l| (l.id.clone(), l.region.clone(), l.enabled) let:l>
                     {
                         let id = l.id.clone();
@@ -398,6 +487,50 @@ pub fn AdjustPanel(
                     {move || regions.get().into_iter().map(|r| view! { <option value=r.id.clone()>{r.name.clone()}</option> }).collect_view()}
                 </select>
                 <button class="primary small" on:click=add>"+ Layer"</button>
+            </div>
+            <div class="layer stars" style:display=move || if tab.get().as_deref() == Some(STARS_TAB) { "block" } else { "none" }>
+                <div class="row">
+                    <label title="Take the stars out before the layers (so sky edits leave them alone) and add them back after">
+                        <input type="checkbox" prop:checked=move || stars.with(|s| s.separate)
+                            on:change=move |ev| { let on = event_target_checked(&ev); stars.update(|s| s.separate = on) }/>
+                        " Separate stars"
+                    </label>
+                    <span class="muted small">{move || if star_loading.get() { "finding the stars…" } else { "" }}</span>
+                    <span class="spacer"></span>
+                    <button class="small" title="Back to the defaults (separation stays as it is)"
+                        on:click=move |_| stars.update(|s| *s = api::Stars { separate: s.separate, ..Default::default() })>"Reset"</button>
+                </div>
+                <div class="row small">
+                    <span class="muted">"View:"</span>
+                    {[(api::StarView::All, "Both", "The image"), (api::StarView::Starless, "Starless", "The image without its stars"),
+                      (api::StarView::Stars, "Stars only", "Just the stars")]
+                        .into_iter().map(|(v, l, title)| view! {
+                            <button class="small" class:active=move || stars.with(|s| s.view == v) title=title
+                                disabled=move || !stars.with(|s| s.separate)
+                                on:click=move |_| stars.update(|s| s.view = v)>{l}</button>
+                        }).collect_view()}
+                </div>
+                <div class="sliders">
+                    {[("Reduce", (|s| &mut s.reduce) as fn(&mut api::Stars) -> &mut f32, 0.0f32, 1.0f32, 0.01f32,
+                        "Shrink the stars: their dim halos fade much more than their cores"),
+                      ("Brightness", |s| &mut s.brightness, -2.0, 2.0, 0.05, "The stars' brightness, in stops"),
+                      ("Colour", |s| &mut s.saturation, -1.0, 1.0, 0.01, "The stars' colour saturation")]
+                        .into_iter().map(|(label, field, lo, hi, step, help)| {
+                            let value = move || { let mut s = stars.get(); *field(&mut s) };
+                            view! {
+                                <label class="slider" title=format!("{help} (double-click to reset)")>
+                                    <span>{label}</span>
+                                    <input type="range" min=lo max=hi step=step list="adjust-default"
+                                        disabled=move || !stars.with(|s| s.separate)
+                                        prop:value=move || value().to_string()
+                                        on:input=move |ev| { let v: f32 = event_target_value(&ev).parse().unwrap_or(0.0); stars.update(|s| *field(s) = v) }
+                                        on:dblclick=move |_| stars.update(|s| *field(s) = 0.0)/>
+                                    <span class="num">{move || format!("{:+.2}", value())}</span>
+                                </label>
+                            }
+                        }).collect_view()}
+                </div>
+                <p class="muted small">"The stars come from the stack itself (small bright points in the sky); everything else, the Milky Way and the treeline included, stays in the starless image."</p>
             </div>
             <div class="layer stretch" style:display=move || if tab.get().is_none() { "block" } else { "none" }>
                 <StretchControls tone=tone set=Callback::new(move |t| tone.set(t)) key="global".to_string()

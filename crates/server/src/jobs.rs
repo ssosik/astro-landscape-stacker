@@ -279,6 +279,7 @@ fn write_tiles(dir: &Path, o: &engine::pipeline::Output, n_frames: usize) -> Res
         imageio::tiles::write_guide(&stack.join("guide.rgb"), &o.result, &stretch)?;
         crate::adjust::write_proxy(stack, &o.result, &stretch)?;
         crate::adjust::write_linear(stack, &o.result)?;
+        crate::adjust::write_stars(stack, &o.result, &o.alpha)?;
     }
     Ok(())
 }

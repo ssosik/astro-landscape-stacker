@@ -50,6 +50,7 @@ impl Store {
             regions: Vec::new(),
             adjust: Vec::new(),
             tone: Default::default(),
+            stars: Default::default(),
         };
         self.write(&p)?;
         Ok(p)

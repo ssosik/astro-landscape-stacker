@@ -187,6 +187,29 @@ async fn check_adjust(app: &Router, id: &str) {
         call_json(app, "PUT", &format!("/api/projects/{id}/adjust"), Some(json!([]))).await.0,
         StatusCode::OK
     );
+    // stars on their own: separating changes nothing by itself; reducing them darkens the sky
+    let stars_uri = format!("/api/projects/{id}/stars");
+    let (s, b) = call(app, "GET", &format!("/api/projects/{id}/stars-proxy"), Body::empty(), false).await;
+    assert_eq!((s, &b[..4], b.len()), (StatusCode::OK, &b"ALF1"[..], 16 + 1600 * 1600 * 6));
+    let (s, p) = call_json(app, "PUT", &stars_uri, Some(json!({"separate": true, "view": "stars"}))).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    assert_eq!(p["stars"]["view"], "all", "the view is not saved");
+    let (_, jpg_sep) = export("export.jpg").await;
+    let sep = zune_jpeg::JpegDecoder::new(zune_core::bytestream::ZCursor::new(jpg_sep)).decode().unwrap();
+    let off = sep.iter().zip(&full).map(|(a, b)| *a as f64 - *b as f64).sum::<f64>() / full.len() as f64;
+    assert!(off.abs() < 0.5, "separated and added back: the same picture ({off:.2})");
+    assert_eq!(
+        call_json(app, "PUT", &stars_uri, Some(json!({"separate": true, "reduce": 1.0}))).await.0,
+        StatusCode::OK
+    );
+    let (_, jpg_red) = export("export.jpg").await;
+    let reduced = zune_jpeg::JpegDecoder::new(zune_core::bytestream::ZCursor::new(jpg_red)).decode().unwrap();
+    assert!(band(&reduced, 0, 300) < band(&full, 0, 300) - 0.2, "fewer star pixels in the sky");
+    assert_eq!(
+        call_json(app, "PUT", &stars_uri, Some(json!({"reduce": 2.0}))).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(call_json(app, "PUT", &stars_uri, Some(json!({}))).await.0, StatusCode::OK);
     let (cd, tif) = export("export.tif").await;
     assert!(cd.ends_with("-edit.tif\""), "{cd}");
     assert_eq!(&tif[..4], b"II*\0", "a little-endian TIFF");
