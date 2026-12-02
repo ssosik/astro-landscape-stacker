@@ -181,8 +181,7 @@ pub fn AdjustPanel(
                             // the proxy is the whole image: its coarse base is the server's
                             let c = adjust::coarse_fields(&px.rgb, sep, &px.info.stretch, w, h, scale);
                             let grid = adjust::Grid::image(w, h, 0);
-                            let f =
-                                adjust::block_fields(&px.rgb, sep, &px.info.stretch, w, h, scale, &c, &grid);
+                            let f = adjust::block_fields(&px.rgb, sep, &px.info.stretch, h, scale, &c, &grid);
                             fields.set_value(Some((key, f)));
                         }
                     }

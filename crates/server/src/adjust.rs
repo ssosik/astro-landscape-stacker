@@ -463,7 +463,7 @@ pub fn render_full(stack: &FsPath, regions: &FsPath, edits: &Edits) -> Result<(u
         let star = stars.as_ref().map(|p| read_linear_block(p, 0, py0, w, py1)).transpose()?.map(|b| b.1);
         let fields = coarse.as_ref().map(|c| {
             let sep = star.as_deref().filter(|_| edits.stars.separate);
-            adjust::block_fields(&rgb, sep, &stretch, w, py1 - py0, 1.0, c, &adjust::Grid::image(w, h, py0))
+            adjust::block_fields(&rgb, sep, &stretch, py1 - py0, 1.0, c, &adjust::Grid::image(w, h, py0))
         });
         let look = adjust::Look {
             stretch,
@@ -611,7 +611,7 @@ fn render_tile(
     let star_layer = star_rgb.as_deref().filter(|_| edits.stars.separate);
     let fields = if adjust::needs_fields(&parts) {
         let c = coarse(stack, edits.stars.separate, info.width)?;
-        Some(adjust::block_fields(&rgb, star_layer, &info_p.stretch, tw, th, fx as f32, &c, &grid))
+        Some(adjust::block_fields(&rgb, star_layer, &info_p.stretch, th, fx as f32, &c, &grid))
     } else {
         None
     };

@@ -227,14 +227,13 @@ pub struct Stretch {
     pub top: f32,
 }
 
-/// The fields of a `w x h` block (raw linear RGB, and the star layer when stars are
+/// The fields of a block `grid.width x h` (raw linear RGB, and the star layer when stars are
 /// separated), `scale` image pixels per block pixel: computed from the normalised (starless)
 /// input the layers see.
 pub fn block_fields(
     rgb: &[f32],
     stars: Option<&[f32]>,
     stretch: &Stretch,
-    w: usize,
     h: usize,
     scale: f32,
     coarse: &Coarse,
@@ -243,7 +242,7 @@ pub fn block_fields(
     let norm = normalised(rgb, stars, stretch);
     let at =
         |k: usize| (grid.u0 + (k % grid.width) as f32 * grid.du, grid.v0 + (k / grid.width) as f32 * grid.dv);
-    detail::fields(&norm, w, h, scale, coarse, at)
+    detail::fields(&norm, grid.width, h, scale, coarse, at)
 }
 
 /// The large-scale base for detail settings (`detail::Coarse`) from the whole image at a
