@@ -178,7 +178,11 @@ pub fn AdjustPanel(
                         if fields.with_value(|f| f.as_ref().map(|(k, _)| *k) != Some(key)) {
                             let scale = image_width.get_untracked().max(w) as f32 / w as f32;
                             let sep = star_layer.filter(|_| key);
-                            let f = adjust::block_fields(&px.rgb, sep, &px.info.stretch, w, h, scale);
+                            // the proxy is the whole image: its coarse base is the server's
+                            let c = adjust::coarse_fields(&px.rgb, sep, &px.info.stretch, w, h, scale);
+                            let grid = adjust::Grid::image(w, h, 0);
+                            let f =
+                                adjust::block_fields(&px.rgb, sep, &px.info.stretch, w, h, scale, &c, &grid);
                             fields.set_value(Some((key, f)));
                         }
                     }

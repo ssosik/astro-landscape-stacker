@@ -22,7 +22,7 @@ pub mod tone;
 
 pub use background::Background;
 pub use color::{Hsl, ToneCurve};
-pub use detail::{Detail, Fields};
+pub use detail::{Coarse, Detail, Fields};
 use serde::{Deserialize, Serialize};
 pub use stars::{StarView, Stars};
 pub use tone::{Curve, Ghs, Tone, ToneLut};
@@ -237,21 +237,27 @@ pub fn block_fields(
     w: usize,
     h: usize,
     scale: f32,
+    coarse: &Coarse,
+    grid: &Grid,
 ) -> Fields {
-    let off = [stretch.bg[0] * 0.9, stretch.bg[1] * 0.9, stretch.bg[2] * 0.9];
-    let inv_top = 1.0 / stretch.top.max(1e-12);
-    let norm: Vec<f32> = rgb
-        .iter()
-        .enumerate()
-        .map(|(i, &v)| {
-            let n = (v - off[i % 3]).max(0.0) * inv_top;
-            match stars {
-                Some(s) => (n - s[i].max(0.0) * inv_top).max(0.0),
-                None => n,
-            }
-        })
-        .collect();
-    detail::fields(&norm, w, h, scale)
+    let norm = normalised(rgb, stars, stretch);
+    let at =
+        |k: usize| (grid.u0 + (k % grid.width) as f32 * grid.du, grid.v0 + (k / grid.width) as f32 * grid.dv);
+    detail::fields(&norm, w, h, scale, coarse, at)
+}
+
+/// The large-scale base for detail settings (`detail::Coarse`) from the whole image at a
+/// coarse size (the proxy, and its star layer when stars are separated), `scale` image pixels
+/// per proxy pixel.
+pub fn coarse_fields(
+    rgb: &[f32],
+    stars: Option<&[f32]>,
+    stretch: &Stretch,
+    w: usize,
+    h: usize,
+    scale: f32,
+) -> Coarse {
+    Coarse::new(&normalised(rgb, stars, stretch), w, h, scale)
 }
 
 /// The display curve: normalised linear → 0..1.
@@ -269,6 +275,22 @@ fn luma(c: [f32; 3]) -> f32 {
 /// Whether any layer needs `Fields`.
 pub fn needs_fields(layers: &[Layer]) -> bool {
     layers.iter().any(|l| !l.params.detail.is_none())
+}
+
+/// The input the layers see: normalised by the stretch, stars removed when separated.
+fn normalised(rgb: &[f32], stars: Option<&[f32]>, stretch: &Stretch) -> Vec<f32> {
+    let off = [stretch.bg[0] * 0.9, stretch.bg[1] * 0.9, stretch.bg[2] * 0.9];
+    let inv_top = 1.0 / stretch.top.max(1e-12);
+    rgb.iter()
+        .enumerate()
+        .map(|(i, &v)| {
+            let n = (v - off[i % 3]).max(0.0) * inv_top;
+            match stars {
+                Some(s) => (n - s[i].max(0.0) * inv_top).max(0.0),
+                None => n,
+            }
+        })
+        .collect()
 }
 
 pub fn render(look: &Look, rgb: &[f32], start: usize, grid: &Grid, out: &mut [f32]) {

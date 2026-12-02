@@ -1,11 +1,17 @@
 //! Noise reduction, sharpening and local contrast (M4), per layer.
 //!
 //! These look at a pixel's neighbours, so a render first computes `Fields` for its block: the
-//! input's brightness in log space and blurred copies of it at a fine and a large scale, and a
-//! blurred copy of the colour. Radii are in full-resolution image pixels, divided by the
-//! block's scale (image pixels per block pixel), so the proxy, a zoomed tile and the export
-//! agree up to their resolution. Blurs are three box passes (≈ Gaussian, cost independent of
-//! the radius), clamped at the block's edges, so renderers pad their blocks.
+//! input's brightness in log space, a fine blur of it, a large-scale base, and a blurred copy
+//! of the colour. Radii are in full-resolution image pixels, divided by the block's scale
+//! (image pixels per block pixel), so the proxy, a zoomed tile and the export agree up to
+//! their resolution. Blurs are three box passes (≈ Gaussian, cost independent of the radius),
+//! clamped at the block's edges, so renderers pad their blocks by `MARGIN`.
+//!
+//! The large-scale base is the fast guided filter (He & Sun 2015): the guided filter's
+//! coefficients are computed once over the whole image at a coarse size (`Coarse`, from the
+//! proxy) and applied to each pixel's own value at any resolution, so the base keeps sharp
+//! edges, its radius (Milky Way dust lanes, ~100 px) costs no margin, and the preview, tiles
+//! and export share it.
 //!
 //! Per pixel, with `l` the log brightness of the input, `d = l − blur_fine(l)` and
 //! `D = l − guided_large(l)` (an edge-preserving base, so strong edges get no halo), the layer
@@ -26,9 +32,45 @@ pub const FINE: f32 = 1.0;
 /// about ±0.3 (the Milky Way, glow) is smoothed into the base, so local contrast boosts it;
 /// strong edges (trees against the sky, about ±2) stay in the base, so they get no halo.
 pub const GUIDE_EPS: f32 = 0.1;
-pub const LARGE: f32 = 25.0;
-/// The padding a renderer needs around a block, in image pixels (3 sigma of the largest blur).
-pub const MARGIN: f32 = 3.0 * LARGE;
+pub const LARGE: f32 = 100.0;
+/// The padding a renderer needs around a block, in image pixels (3 sigma of the largest
+/// block-local blur; the large scale comes from `Coarse`).
+pub const MARGIN: f32 = 3.0 * COLOR;
+
+/// The large-scale base over the whole image: guided-filter coefficients on a coarse grid
+/// (the base at a pixel of log brightness `l` is `a·l + b`).
+pub struct Coarse {
+    w: usize,
+    h: usize,
+    a: Vec<f32>,
+    b: Vec<f32>,
+}
+
+impl Coarse {
+    /// The base at image position `(u, v)` (0..1, pixel centres) for log brightness `l`.
+    #[inline]
+    pub fn base(&self, u: f32, v: f32, l: f32) -> f32 {
+        let x = (u * self.w as f32 - 0.5).clamp(0.0, (self.w - 1) as f32);
+        let y = (v * self.h as f32 - 0.5).clamp(0.0, (self.h - 1) as f32);
+        let (x0, y0) = (x as usize, y as usize);
+        let (x1, y1) = ((x0 + 1).min(self.w - 1), (y0 + 1).min(self.h - 1));
+        let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+        let at = |p: &[f32]| {
+            let top = p[y0 * self.w + x0] * (1.0 - fx) + p[y0 * self.w + x1] * fx;
+            let bot = p[y1 * self.w + x0] * (1.0 - fx) + p[y1 * self.w + x1] * fx;
+            top * (1.0 - fy) + bot * fy
+        };
+        at(&self.a) * l + at(&self.b)
+    }
+
+    /// From the whole image at a coarse size (`w x h` normalised linear RGB), `scale` image
+    /// pixels per coarse pixel.
+    pub fn new(norm: &[f32], w: usize, h: usize, scale: f32) -> Self {
+        let (_, l) = log_bright(norm);
+        let (a, b) = guided_coefs(&l, w, h, LARGE / scale, GUIDE_EPS);
+        Self { w, h, a, b }
+    }
+}
 
 /// A layer's detail settings; all 0 = none.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -149,12 +191,25 @@ fn bright(c: &[f32]) -> f32 {
 }
 
 /// Fields for a `w x h` block of normalised linear RGB (interleaved), `scale` image pixels per
-/// block pixel.
-pub fn fields(norm: &[f32], w: usize, h: usize, scale: f32) -> Fields {
-    let y: Vec<f32> = norm.as_chunks::<3>().0.iter().map(|c| bright(c)).collect();
-    let l: Vec<f32> = y.iter().map(|v| (v.max(0.0) + EPS).ln()).collect();
+/// block pixel; `at(k)` is pixel `k`'s image position (0..1) for the `coarse` base.
+pub fn fields(
+    norm: &[f32],
+    w: usize,
+    h: usize,
+    scale: f32,
+    coarse: &Coarse,
+    at: impl Fn(usize) -> (f32, f32),
+) -> Fields {
+    let (y, l) = log_bright(norm);
     let l_fine = blur(&l, w, h, FINE / scale);
-    let l_large = guided(&l, w, h, LARGE / scale, GUIDE_EPS);
+    let l_large = l
+        .iter()
+        .enumerate()
+        .map(|(k, &v)| {
+            let (u, vv) = at(k);
+            coarse.base(u, vv, v)
+        })
+        .collect();
     let chroma: Vec<f32> = norm
         .as_chunks::<3>()
         .0
@@ -174,10 +229,11 @@ pub fn fields(norm: &[f32], w: usize, h: usize, scale: f32) -> Fields {
 }
 
 /// He et al.'s guided filter of `v` guided by itself (edge-preserving smoothing), with
-/// Gaussian-weighted means of sigma `s`.
-pub fn guided(v: &[f32], w: usize, h: usize, s: f32, eps: f32) -> Vec<f32> {
+/// Gaussian-weighted means of sigma `s`: its averaged coefficients `(a, b)`, the output being
+/// `a·v + b`.
+fn guided_coefs(v: &[f32], w: usize, h: usize, s: f32, eps: f32) -> (Vec<f32>, Vec<f32>) {
     if s < 0.3 {
-        return v.to_vec();
+        return (vec![1.0; v.len()], vec![0.0; v.len()]);
     }
     let sq: Vec<f32> = v.iter().map(|x| x * x).collect();
     let (m, m2) = (blur(v, w, h, s), blur(&sq, w, h, s));
@@ -190,8 +246,13 @@ pub fn guided(v: &[f32], w: usize, h: usize, s: f32, eps: f32) -> Vec<f32> {
         })
         .collect();
     let b: Vec<f32> = m.iter().zip(&a).map(|(m, a)| m - a * m).collect();
-    let (ma, mb) = (blur(&a, w, h, s), blur(&b, w, h, s));
-    v.iter().zip(&ma).zip(&mb).map(|((x, a), b)| a * x + b).collect()
+    (blur(&a, w, h, s), blur(&b, w, h, s))
+}
+
+fn log_bright(norm: &[f32]) -> (Vec<f32>, Vec<f32>) {
+    let y: Vec<f32> = norm.as_chunks::<3>().0.iter().map(|c| bright(c)).collect();
+    let l = y.iter().map(|v| (v.max(0.0) + EPS).ln()).collect();
+    (y, l)
 }
 
 #[cfg(test)]
@@ -281,7 +342,8 @@ mod tests {
                 [val; 3]
             })
             .collect();
-        let out = run(Detail { clarity: 1.0, ..Default::default() }, &v, w, h, 1.0);
+        // 4 image pixels per block pixel: the large radius is 25 block pixels
+        let out = run(Detail { clarity: 1.0, ..Default::default() }, &v, w, h, 4.0);
         let at = |o: &[f32], x: usize, y: usize| o[(y * w + x) * 3];
         // the sky just above the edge is not brightened much (no halo)
         assert!(at(&out, 60, 66) < at(&v, 60, 66) * 1.08, "{} vs {}", at(&out, 60, 66), at(&v, 60, 66));
@@ -294,7 +356,9 @@ mod tests {
     }
 
     fn run(d: Detail, v: &[f32], w: usize, h: usize, scale: f32) -> Vec<f32> {
-        let f = fields(v, w, h, scale);
+        let coarse = Coarse::new(v, w, h, scale);
+        let at = |k: usize| (((k % w) as f32 + 0.5) / w as f32, ((k / w) as f32 + 0.5) / h as f32);
+        let f = fields(v, w, h, scale, &coarse, at);
         v.as_chunks::<3>().0.iter().enumerate().flat_map(|(k, c)| apply(&d, &f, k, *c)).collect()
     }
 

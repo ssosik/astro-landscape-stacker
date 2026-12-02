@@ -11,6 +11,7 @@
 //! then `width * height * 3` little-endian f16 linear values, interleaved RGB.
 
 use std::path::Path as FsPath;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use api::{AdjustLayer, ProxyInfo, proxy_size};
@@ -72,6 +73,48 @@ async fn adjusted_tile(
         .ok_or_else(|| not_found("no such tile"))?;
     let cache = if q.h.is_some() { "public, max-age=31536000, immutable" } else { "no-cache" };
     Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, cache)], jpg).into_response())
+}
+
+/// The detail settings' large-scale base (`adjust::Coarse`), from the proxy and its star
+/// layer when stars are separated, as the browser's preview computes it; cached per stack and
+/// star separation until the proxy is rewritten.
+fn coarse(stack: &FsPath, separate: bool, full_width: usize) -> Result<Arc<adjust::Coarse>> {
+    type Entry = (std::path::PathBuf, bool, std::time::SystemTime, Arc<adjust::Coarse>);
+    static CACHE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+    let path = ensure_proxy(stack)?;
+    let mtime = std::fs::metadata(&path)?.modified()?;
+    let found = CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|e| e.0 == path && e.1 == separate && e.2 == mtime)
+        .map(|e| e.3.clone());
+    if let Some(c) = found {
+        return Ok(c);
+    }
+    let (info, rgb) = read_proxy(stack)?;
+    let stars = if separate {
+        let sp = ensure_stars(stack)?.with_file_name("stars-proxy.f16");
+        Some(read_linear_block(&sp, 0, 0, info.width, info.height)?.1)
+    } else {
+        None
+    };
+    let scale = full_width as f32 / info.width as f32;
+    let c = Arc::new(adjust::coarse_fields(
+        &rgb,
+        stars.as_deref(),
+        &info.stretch,
+        info.width,
+        info.height,
+        scale,
+    ));
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cache.retain(|e| !(e.0 == path && e.1 == separate));
+    if cache.len() >= 8 {
+        cache.remove(0);
+    }
+    cache.push((path, separate, mtime, c.clone()));
+    Ok(c)
 }
 
 /// `stack/linear.f16`, written from `stack.tif` if the stack predates it.
@@ -328,6 +371,16 @@ fn read_mask_block(
     Ok(out)
 }
 
+/// The proxy's pixels (linear RGB, interleaved) with its header.
+fn read_proxy(stack: &FsPath) -> Result<(ProxyInfo, Vec<f32>)> {
+    let bytes = std::fs::read(ensure_proxy(stack)?)?;
+    let n = u32::from_le_bytes(bytes[..4].try_into()?) as usize;
+    let info: ProxyInfo = serde_json::from_slice(&bytes[4..4 + n])?;
+    let px = &bytes[4 + n..];
+    anyhow::ensure!(px.len() == info.width * info.height * 6, "proxy size");
+    Ok((info, px.as_chunks::<2>().0.iter().map(|b| half::f16::from_le_bytes(*b).to_f32()).collect()))
+}
+
 /// The proxy's header (its stretch is the one every preview uses).
 fn read_proxy_info(stack: &FsPath) -> Result<ProxyInfo> {
     use std::io::Read;
@@ -391,7 +444,8 @@ pub fn render_full(stack: &FsPath, regions: &FsPath, edits: &Edits) -> Result<(u
         layers.iter().map(|l| adjust::Layer { params: l.params, mask: None, tone: None }).collect();
     let needs = adjust::needs_fields(&parts0);
     let pad = if needs { adjust::detail::MARGIN.ceil() as usize } else { 0 };
-    let band = if needs { 256 } else { 128 };
+    let band = 128;
+    let coarse = needs.then(|| coarse(stack, edits.stars.separate, w)).transpose()?;
     let mut out = vec![0f32; w * h * 3];
     out.par_chunks_mut(w * band * 3).enumerate().try_for_each(|(b, chunk)| -> Result<()> {
         let (y0, y1) = (b * band, ((b + 1) * band).min(h));
@@ -407,9 +461,9 @@ pub fn render_full(stack: &FsPath, regions: &FsPath, edits: &Edits) -> Result<(u
             .map(|(l, m)| adjust::Layer { params: l.params, mask: m.as_deref(), tone: l.tone })
             .collect();
         let star = stars.as_ref().map(|p| read_linear_block(p, 0, py0, w, py1)).transpose()?.map(|b| b.1);
-        let fields = needs.then(|| {
+        let fields = coarse.as_ref().map(|c| {
             let sep = star.as_deref().filter(|_| edits.stars.separate);
-            adjust::block_fields(&rgb, sep, &stretch, w, py1 - py0, 1.0)
+            adjust::block_fields(&rgb, sep, &stretch, w, py1 - py0, 1.0, c, &adjust::Grid::image(w, h, py0))
         });
         let look = adjust::Look {
             stretch,
@@ -555,8 +609,12 @@ fn render_tile(
         dv: 1.0 / l.height as f32,
     };
     let star_layer = star_rgb.as_deref().filter(|_| edits.stars.separate);
-    let fields = adjust::needs_fields(&parts)
-        .then(|| adjust::block_fields(&rgb, star_layer, &info_p.stretch, tw, th, fx as f32));
+    let fields = if adjust::needs_fields(&parts) {
+        let c = coarse(stack, edits.stars.separate, info.width)?;
+        Some(adjust::block_fields(&rgb, star_layer, &info_p.stretch, tw, th, fx as f32, &c, &grid))
+    } else {
+        None
+    };
     let look = adjust::Look {
         stretch: info_p.stretch,
         tone: edits.tone,
