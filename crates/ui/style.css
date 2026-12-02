@@ -90,3 +90,5 @@ pre.log { background: #090b10; border: 1px solid var(--line); border-radius: 6px
 a.button { display: inline-block; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; color: var(--fg); text-decoration: none; }
 a.button:hover { border-color: var(--accent); }
 a.button.disabled { pointer-events: none; opacity: 0.5; }
+.adjust .own-stretch { display: inline-block; margin-top: 6px; }
+.adjust .own { border-top: 1px dashed var(--line); margin-top: 6px; padding-top: 6px; }

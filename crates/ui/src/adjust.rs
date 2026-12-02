@@ -4,13 +4,14 @@
 
 use std::collections::HashMap;
 
-use api::{AdjustLayer, Curve, Params, Project, ProxyInfo, Tone};
+use api::{AdjustLayer, Params, Project, ProxyInfo, Tone};
 use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use wasm_bindgen::{Clamped, JsCast};
 
 use crate::api as http;
+use crate::stretch::StretchControls;
 
 const FIELDS: [Field; 8] = [
     ("Exposure", |p| &mut p.exposure, -3.0, 3.0, 0.05, "Stops"),
@@ -134,6 +135,7 @@ pub fn AdjustPanel(
                     .iter()
                     .filter(|l| l.enabled)
                     .map(|l| adjust::Layer {
+                        tone: l.tone,
                         params: l.params,
                         mask: l.region.as_ref().and_then(|r| {
                             let m = ms.get(r).map(|(_, m)| m.as_slice()).filter(|m| m.len() == w * h);
@@ -291,33 +293,13 @@ pub fn AdjustPanel(
     let regions =
         Memo::new(move |_| project.with(|p| p.as_ref().map(|p| p.regions.clone()).unwrap_or_default()));
     let pid_export = pid.clone();
-    // one slider of the stretch: label, getter/setter, range, step, default, help
-    let tone_slider = move |label: &'static str,
-                            field: fn(&mut Tone) -> &mut f32,
-                            (lo, hi, step, default): (f32, f32, f32, f32),
-                            help: &'static str| {
-        let value = move || {
-            let mut t = tone.get();
-            *field(&mut t)
-        };
-        let list = format!("tone-default-{}", label.to_lowercase().replace(' ', "-"));
-        view! {
-            <label class="slider" title=format!("{help} (double-click to reset)")>
-                <span>{label}</span>
-                <input type="range" min=lo max=hi step=step list=list.clone() prop:value=move || value().to_string()
-                    on:input=move |ev| { let v: f32 = event_target_value(&ev).parse().unwrap_or(default); tone.update(|t| *field(t) = v) }
-                    on:dblclick=move |_| tone.update(|t| *field(t) = default)/>
-                <span class="num">{move || format!("{:.3}", value())}</span>
-                <datalist id=list><option value=default.to_string()></option></datalist>
-            </label>
-        }
-    };
-    let curve_is = move |c: Curve| tone.with(|t| t.curve == c);
     let new_region = RwSignal::new(String::new());
     let add = move |_| {
         let region = Some(new_region.get_untracked()).filter(|r| !r.is_empty());
         let id = format!("{:x}", (js_sys::Math::random() * 1e12) as u64);
-        layers.update(|ls| ls.push(AdjustLayer { id, region, enabled: true, params: Params::default() }));
+        layers.update(|ls| {
+            ls.push(AdjustLayer { id, region, enabled: true, params: Params::default(), tone: None })
+        });
     };
     let region_name = move |rid: &Option<String>| match rid {
         None => "Whole image".to_string(),
@@ -349,42 +331,8 @@ pub fn AdjustPanel(
                     title="Full resolution with the saved adjustments, as a 16-bit TIFF">"16-bit TIFF"</a>
             </div>
             <div class="layer stretch">
-                <div class="row">
-                    <strong title="From linear light to display values, after the layers">"Stretch"</strong>
-                    <button class="small" class:active=move || curve_is(Curve::Asinh) on:click=move |_| tone.update(|t| t.curve = Curve::Asinh)
-                        title="Arcsinh: lifts faint light, compresses bright; one strength">"Asinh"</button>
-                    <button class="small" class:active=move || curve_is(Curve::Ghs) on:click=move |_| tone.update(|t| t.curve = Curve::Ghs)
-                        title="Generalized Hyperbolic Stretch: puts contrast where you choose (SP), with shadow and highlight protection">"GHS"</button>
-                    <label class="small" title="Stretch the brightness and keep each pixel's colour ratios (no washed-out colours)">
-                        <input type="checkbox" prop:checked=move || tone.with(|t| t.preserve_color)
-                            on:change=move |ev| { let on = event_target_checked(&ev); tone.update(|t| t.preserve_color = on) }/>
-                        " Preserve colour"
-                    </label>
-                    <span class="spacer"></span>
-                    <button class="small" on:click=move |_| tone.set(Tone::default()) title="Back to the default stretch">"Reset"</button>
-                </div>
-                <div class="sliders">
-                    {tone_slider("Black point", |t| &mut t.black, (0.0, 0.5, 0.002, 0.0), "Set to black (fraction of the reference white)")}
-                    {tone_slider("White point", |t| &mut t.white, (0.2, 3.0, 0.01, 1.0), "Set to white (1 = the 99.8th percentile)")}
-                    <Show when=move || curve_is(Curve::Asinh)>
-                        <label class="slider" title="Stretch strength k (logarithmic slider; double-click to reset to 8)">
-                            <span>"Strength"</span>
-                            <input type="range" min="-0.7" max="6.2" step="0.01" list="tone-default-strength"
-                                prop:value=move || tone.with(|t| t.factor.ln()).to_string()
-                                on:input=move |ev| { let v: f32 = event_target_value(&ev).parse().unwrap_or(8f32.ln()); tone.update(|t| t.factor = v.exp()) }
-                                on:dblclick=move |_| tone.update(|t| t.factor = 8.0)/>
-                            <span class="num">{move || format!("{:.1}", tone.with(|t| t.factor))}</span>
-                            <datalist id="tone-default-strength"><option value=8f32.ln().to_string()></option></datalist>
-                        </label>
-                    </Show>
-                    <Show when=move || curve_is(Curve::Ghs)>
-                        {tone_slider("Stretch D", |t| &mut t.ghs.d, (0.0, 10.0, 0.05, 0.0), "Stretch factor ln(D + 1); 0 = none")}
-                        {tone_slider("Intensity b", |t| &mut t.ghs.b, (-5.0, 15.0, 0.1, 0.0), "Local intensity: how tightly contrast concentrates at SP")}
-                        {tone_slider("Symmetry SP", |t| &mut t.ghs.sp, (0.0, 1.0, 0.001, 0.0), "The level that gets the most contrast (put it in the histogram peak)")}
-                        {tone_slider("Shadows LP", |t| &mut t.ghs.lp, (0.0, 1.0, 0.001, 0.0), "Shadow protection: linear below (≤ SP)")}
-                        {tone_slider("Highlights HP", |t| &mut t.ghs.hp, (0.0, 1.0, 0.001, 1.0), "Highlight protection: linear above (≥ SP)")}
-                    </Show>
-                </div>
+                <StretchControls tone=tone set=Callback::new(move |t| tone.set(t)) key="global".to_string()
+                    title="Stretch" help="From linear light to display values, after the layers; a layer can have its own"/>
             </div>
             <Show when=move || layers.with(Vec::is_empty)>
                 <p class="muted small">"No adjustments yet. Add a layer for the whole image or for a region; layers apply in order, top first."</p>
@@ -443,6 +391,30 @@ pub fn AdjustPanel(
                                     }
                                 }).collect_view()}
                             </div>
+                            <label class="small own-stretch" title="Give this layer's region its own stretch, replacing the global one there (blended at soft edges)">
+                                <input type="checkbox" prop:checked={let g = get.clone(); move || g().is_some_and(|x| x.tone.is_some())}
+                                    on:change={let w = w3.clone(); move |ev| {
+                                        let on = event_target_checked(&ev);
+                                        // starts as a copy of the global stretch: no visible change until edited
+                                        let global = tone.get_untracked();
+                                        w(&|x| x.tone = on.then_some(x.tone.unwrap_or(global)))
+                                    }}/>
+                                " Own stretch"
+                            </label>
+                            <Show when={let g = get.clone(); move || g().is_some_and(|x| x.tone.is_some())}>
+                                {
+                                    let (g, w) = (get.clone(), w3.clone());
+                                    view! {
+                                        <div class="own">
+                                            <StretchControls
+                                                tone=Signal::derive(move || g().and_then(|x| x.tone).unwrap_or_default())
+                                                set=Callback::new({let w = w.clone(); move |t: Tone| w(&|x| x.tone = Some(t))})
+                                                key=format!("layer-{}", l.id) title="Own stretch"
+                                                help="This region's stretch, instead of the global one"/>
+                                        </div>
+                                    }
+                                }
+                            </Show>
                         </div>
                     }
                 }

@@ -146,6 +146,25 @@ async fn check_adjust(app: &Router, id: &str) {
         StatusCode::OK,
         "back to the default"
     );
+    // a stretch of the sky region's own: the sky brightens, the lake below does not
+    let band = |img: &[u8], y0: usize, y1: usize| mean(&img[y0 * 1600 * 3..y1 * 1600 * 3]);
+    let own = json!([{"id": "s", "region": rid, "tone": {"factor": 60.0}}]);
+    let (s, p) = call_json(app, "PUT", &format!("/api/projects/{id}/adjust"), Some(own)).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    let (_, jpg_sky) = export("export.jpg").await;
+    let sky_only =
+        zune_jpeg::JpegDecoder::new(zune_core::bytestream::ZCursor::new(jpg_sky)).decode().unwrap();
+    assert!(band(&sky_only, 0, 300) > band(&full, 0, 300) + 10.0, "the sky is stretched harder");
+    assert!((band(&sky_only, 1400, 1600) - band(&full, 1400, 1600)).abs() < 1.5, "the lake is untouched");
+    let bad = json!([{"id": "s", "region": rid, "tone": {"factor": -1.0}}]);
+    assert_eq!(
+        call_json(app, "PUT", &format!("/api/projects/{id}/adjust"), Some(bad)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        call_json(app, "PUT", &format!("/api/projects/{id}/adjust"), Some(json!([]))).await.0,
+        StatusCode::OK
+    );
     let (cd, tif) = export("export.tif").await;
     assert!(cd.ends_with("-edit.tif\""), "{cd}");
     assert_eq!(&tif[..4], b"II*\0", "a little-endian TIFF");

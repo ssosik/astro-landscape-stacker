@@ -575,6 +575,12 @@ Desktop (8.3 GB VM, Linux), batch03b:
   back instead of clipping). Used by the preview, the adjusted tiles and the export. UI: a
   Stretch block above the layers (Asinh | GHS, sliders with default ticks, a logarithmic
   strength slider, Reset).
+- Per-region stretches done: a layer may have its own stretch (`AdjustLayer::tone`), which
+  replaces the global one inside its mask, blended in display space through the soft mask,
+  after every layer's linear-light settings. In the UI, "Own stretch" on a layer starts as a
+  copy of the global stretch (no visible change until edited); the stretch controls are one
+  component (`ui/src/stretch.rs`) for both. On batch03b, the sky's own asinh 60 changed the
+  top of the preview and left the bottom band exactly as it was.
 - Next, reordered after the survey (`docs/editor-survey.md`): sky background (neutral background, gradient
   fit on the sky only), the starless/stars split from our own star detection (star
   reduction, star colour, screen recombination), then tone curve and HSL by hue (with SCNR),
@@ -620,6 +626,9 @@ Desktop (8.3 GB VM, Linux), batch03b:
 - **Colour management of the export**: the stack's working primaries come from its source (e.g.
   the DxO export's profile), but the export is tagged as nothing (read as sRGB), like the
   viewer. Convert to sRGB / Display P3 / the source profile and embed an ICC profile.
+- **Crop and rotate before exporting** (user, 2026-12-02): straighten (small-angle rotation)
+  and crop, applied by the export (and shown in the viewer as a frame); PLAN's "Export: global
+  finishing (crop, straighten, final curve)" step.
 - **Better water and tree detection** (user, 2026-12-02, after the M3 exit check): water
   takes in dark foreground (batch03b's bottom-left bushes) and misses rippled or darker
   reflections at some tolerances; trees aren't detected at all; the matte keys the far-left

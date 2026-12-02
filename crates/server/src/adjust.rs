@@ -183,7 +183,11 @@ async fn put_adjust(
         let p = &l.params;
         let vals =
             [p.exposure, p.black, p.temperature, p.tint, p.contrast, p.pivot, p.saturation, p.vibrance];
-        if l.id.is_empty() || l.id.len() > 64 || vals.iter().any(|v| !v.is_finite() || v.abs() > 100.0) {
+        if l.id.is_empty()
+            || l.id.len() > 64
+            || vals.iter().any(|v| !v.is_finite() || v.abs() > 100.0)
+            || l.tone.as_ref().is_some_and(|t| !valid_tone(t))
+        {
             return Err(bad("layer ids of 1 to 64 characters and finite settings"));
         }
     }
@@ -210,15 +214,7 @@ async fn put_tone(
     Path(id): Path<String>,
     Json(tone): Json<api::Tone>,
 ) -> ApiResult<impl IntoResponse> {
-    let g = &tone.ghs;
-    let vals = [tone.black, tone.white, tone.factor, g.d, g.b, g.sp, g.lp, g.hp];
-    let ok = vals.iter().all(|v| v.is_finite() && v.abs() <= 1000.0)
-        && tone.white > tone.black
-        && tone.factor > 0.0
-        && (0.0..=1.0).contains(&g.sp)
-        && (0.0..=1.0).contains(&g.lp)
-        && (0.0..=1.0).contains(&g.hp);
-    if !ok {
+    if !valid_tone(&tone) {
         return Err(ApiError(
             axum::http::StatusCode::BAD_REQUEST,
             "white above black, a positive factor, GHS points within 0..1".into(),
@@ -345,7 +341,7 @@ pub fn render_full(
         let parts: Vec<adjust::Layer> = layers
             .iter()
             .zip(&bands)
-            .map(|(l, m)| adjust::Layer { params: l.params, mask: m.as_deref() })
+            .map(|(l, m)| adjust::Layer { params: l.params, mask: m.as_deref(), tone: l.tone })
             .collect();
         adjust::render(&rgb, 0, &stretch, tone, &parts, chunk);
         Ok(())
@@ -438,7 +434,7 @@ fn render_tile(
     let parts: Vec<adjust::Layer> = layers
         .iter()
         .zip(&masks)
-        .map(|(l, m)| adjust::Layer { params: l.params, mask: m.as_deref() })
+        .map(|(l, m)| adjust::Layer { params: l.params, mask: m.as_deref(), tone: l.tone })
         .collect();
     let info_p = read_proxy_info(stack)?;
     let mut out = vec![0f32; tw * th * 3];
@@ -462,6 +458,18 @@ pub fn routes() -> Router<AppState> {
         .route("/api/projects/{id}/tone", put(put_tone))
         .route("/api/projects/{id}/proxy", get(proxy))
         .route("/api/projects/{id}/regions/{rid}/proxy", get(region_proxy))
+}
+
+/// White above black, a positive asinh factor, GHS points within 0..1, all finite.
+fn valid_tone(tone: &api::Tone) -> bool {
+    let g = &tone.ghs;
+    let vals = [tone.black, tone.white, tone.factor, g.d, g.b, g.sp, g.lp, g.hp];
+    vals.iter().all(|v| v.is_finite() && v.abs() <= 1000.0)
+        && tone.white > tone.black
+        && tone.factor > 0.0
+        && (0.0..=1.0).contains(&g.sp)
+        && (0.0..=1.0).contains(&g.lp)
+        && (0.0..=1.0).contains(&g.hp)
 }
 
 /// `stack/linear.f16`: the stack as f16 linear RGB rows, for adjusted tiles.

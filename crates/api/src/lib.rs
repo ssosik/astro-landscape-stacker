@@ -24,6 +24,10 @@ pub struct AdjustLayer {
     pub enabled: bool,
     #[serde(default)]
     pub params: Params,
+    /// The layer's own stretch, replacing the project's within its region (`None`: the
+    /// project's).
+    #[serde(default)]
+    pub tone: Option<Tone>,
 }
 
 /// `POST …/regions/{rid}/edits`: one edit of a region's mask. Coordinates are full-resolution

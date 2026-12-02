@@ -8,6 +8,7 @@ mod fmt;
 mod project;
 mod projects;
 mod regions;
+mod stretch;
 mod upload;
 mod viewer;
 

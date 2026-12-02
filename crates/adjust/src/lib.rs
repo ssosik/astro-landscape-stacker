@@ -24,6 +24,9 @@ pub use tone::{Curve, Ghs, Tone, ToneLut};
 pub struct Layer<'a> {
     pub params: Params,
     pub mask: Option<&'a [u8]>,
+    /// The layer's own stretch: within its mask it replaces the global one (blended in
+    /// display space by the mask), after every layer's linear-light settings.
+    pub tone: Option<Tone>,
 }
 
 /// One layer's settings. All default to "no change".
@@ -145,6 +148,8 @@ pub fn render(rgb: &[f32], start: usize, stretch: &Stretch, tone: &Tone, layers:
         .filter(|l| !l.params.is_identity())
         .map(|l| (Prepared::new(&l.params), l.mask))
         .collect();
+    let stretches: Vec<(ToneLut, Option<&[u8]>)> =
+        layers.iter().filter_map(|l| l.tone.as_ref().map(|t| (ToneLut::new(t), l.mask))).collect();
     let off = [stretch.bg[0] * 0.9, stretch.bg[1] * 0.9, stretch.bg[2] * 0.9];
     let inv_top = 1.0 / stretch.top.max(1e-12);
     let lut = ToneLut::new(tone);
@@ -159,7 +164,16 @@ pub fn render(rgb: &[f32], start: usize, stretch: &Stretch, tone: &Tone, layers:
             let adj = p.apply(c);
             c = if a >= 1.0 { adj } else { std::array::from_fn(|ch| c[ch] + (adj[ch] - c[ch]) * a) };
         }
-        *o = lut.apply(c);
+        let mut d = lut.apply(c);
+        for (l, mask) in &stretches {
+            let a = mask.map_or(1.0, |m| m[i] as f32 / 255.0);
+            if a <= 0.0 {
+                continue;
+            }
+            let own = l.apply(c);
+            d = if a >= 1.0 { own } else { std::array::from_fn(|ch| d[ch] + (own[ch] - d[ch]) * a) };
+        }
+        *o = d;
     }
 }
 
@@ -168,6 +182,28 @@ mod tests {
     use super::*;
 
     const ST: Stretch = Stretch { bg: [0.01, 0.01, 0.01], top: 0.2 };
+
+    #[test]
+    fn a_layer_stretch_replaces_the_global_one_inside_its_mask() {
+        let mask = [0u8, 128, 255];
+        let strong = Tone { factor: 100.0, ..Default::default() };
+        let l = [Layer { params: Params::default(), mask: Some(&mask), tone: Some(strong) }];
+        let px = [0.05f32; 9];
+        let mut out = [0f32; 9];
+        render(&px, 0, &ST, &Tone::default(), &l, &mut out);
+        let base = one([0.05; 3], &[]);
+        let own = {
+            let whole = [Layer { params: Params::default(), mask: None, tone: Some(strong) }];
+            one([0.05; 3], &whole)
+        };
+        assert!(own[0] > base[0] + 0.1, "the strong stretch is brighter");
+        assert_eq!(out[0], base[0], "outside: the global stretch");
+        assert!((out[6] - own[0]).abs() < 1e-6, "inside: the layer's");
+        assert!(
+            (out[3] - (base[0] + (own[0] - base[0]) * 128.0 / 255.0)).abs() < 1e-5,
+            "blended at the edge"
+        );
+    }
 
     #[test]
     fn black_point_and_saturation() {
@@ -202,7 +238,8 @@ mod tests {
     #[test]
     fn masks_blend_layers() {
         let mask = [0u8, 128, 255];
-        let l = [Layer { params: Params { exposure: 1.0, ..Default::default() }, mask: Some(&mask) }];
+        let l =
+            [Layer { params: Params { exposure: 1.0, ..Default::default() }, mask: Some(&mask), tone: None }];
         let px = [0.05f32; 9];
         let mut out = [0f32; 9];
         render(&px, 0, &ST, &Tone::default(), &l, &mut out);
@@ -221,7 +258,7 @@ mod tests {
         let v = 0.05f32;
         let want = ((((v - 0.009) / 0.2) * 8.0).asinh() / 8f32.asinh()).clamp(0.0, 1.0);
         assert!((one([v; 3], &[])[0] - want).abs() < 1e-5);
-        let id = Layer { params: Params::default(), mask: None };
+        let id = Layer { params: Params::default(), mask: None, tone: None };
         assert_eq!(one([v; 3], &[id]), one([v; 3], &[]));
     }
 
