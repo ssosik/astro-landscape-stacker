@@ -370,27 +370,32 @@ pub fn Viewer(
         ((1.0 / v.scale).log2().floor().max(0.0) as usize).min(i.levels.len() - 1)
     };
     // region tiles share the result's grid; only the current level is drawn
-    let overlay_tiles = {
-        let pid = pid.clone();
-        move || {
-            let (Some(i), Some(v)) = (info.get(), view.get()) else { return Vec::new() };
-            let (vw, vh) = size.get();
-            let k = level(&i, v);
-            let mut out = Vec::new();
-            for o in overlays.get() {
-                let base = format!("/api/projects/{pid}/regions/{}/tiles", o.rid);
-                for p in tiles(&i, &base, "png", k, v, vw, vh, false) {
-                    let url = format!("{}?as={}&v={}", p.url, o.view.as_str(), o.version);
-                    let style = format!(
-                        "left:{}px;top:{}px;width:{}px;height:{}px;background:{};opacity:{};\
-                         mask-image:url({url});-webkit-mask-image:url({url})",
-                        p.left, p.top, p.width, p.height, o.color, o.opacity
-                    );
-                    out.push((format!("{url} {} {}", o.color, o.opacity), style));
-                }
-            }
-            out
-        }
+    // tiles of one overlay at the current level: fully opaque colour through the mask, each
+    // overlapping its neighbours by a screen pixel (the group carries the opacity, so overlaps
+    // don't show as seams)
+    let pid_sv = StoredValue::new(pid.clone());
+    let overlay_tiles = move |o: &Overlay| {
+        let (Some(i), Some(v)) = (info.get(), view.get()) else { return Vec::new() };
+        let (vw, vh) = size.get();
+        let k = level(&i, v);
+        let pad = 1.0 / v.scale;
+        let base = format!("/api/projects/{}/regions/{}/tiles", pid_sv.get_value(), o.rid);
+        tiles(&i, &base, "png", k, v, vw, vh, false)
+            .into_iter()
+            .map(|p| {
+                let url = format!("{}?as={}&v={}", p.url, o.view.as_str(), o.version);
+                let style = format!(
+                    "left:{}px;top:{}px;width:{}px;height:{}px;background:{};\
+                     mask-image:url({url});-webkit-mask-image:url({url})",
+                    p.left,
+                    p.top,
+                    p.width + pad,
+                    p.height + pad,
+                    o.color
+                );
+                (url, style)
+            })
+            .collect::<Vec<_>>()
     };
     let base = move || format!("/api/projects/{pid}/tiles/{}", layer.get());
     let placed = move || {
@@ -453,8 +458,13 @@ pub fn Viewer(
                             style=format!("left:{}px;top:{}px;width:{}px;height:{}px", p.left, p.top, p.width, p.height)/>
                     </For>
                 </div>
-                <For each=overlay_tiles key=|t| t.0.clone() let:t>
-                    <div class="overlay" style=t.1></div>
+                <For each=move || overlays.get()
+                    key=|o| format!("{} {} {} {} {}", o.rid, o.color, o.opacity, o.view.as_str(), o.version) let:o>
+                    <div class="overlay-group" style=format!("opacity:{}", o.opacity)>
+                        <For each={let o = o.clone(); move || overlay_tiles(&o)} key=|t| t.0.clone() let:t>
+                            <div class="overlay" style=t.1></div>
+                        </For>
+                    </div>
                 </For>
                 <svg class="strokes" width="1" height="1">{stroke_svg}{guides_svg}</svg>
             </div>

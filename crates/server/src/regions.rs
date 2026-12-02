@@ -125,6 +125,7 @@ fn apply_edits(mask: &mut [u8], w: usize, h: usize, edits: &[Edit], stack: &FsPa
                     radius: s.radius,
                     snap: s.snap,
                     tolerance: s.tolerance,
+                    sample_start: s.sample_start,
                     points: s.points.clone(),
                 };
                 let Some((_, y0, _, y1)) = es.bounds(w, h) else { continue };

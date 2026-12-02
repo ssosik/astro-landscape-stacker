@@ -356,6 +356,10 @@ pub struct Stroke {
     /// the 8-bit display scale).
     #[serde(default = "default_tolerance")]
     pub tolerance: f32,
+    /// With `snap`: compare with the colour where the stroke starts, not the colour under each
+    /// part of the centre line ("sample once": start on a sky gap, paint over the canopy).
+    #[serde(default)]
+    pub sample_start: bool,
     pub points: Vec<[f32; 2]>,
 }
 

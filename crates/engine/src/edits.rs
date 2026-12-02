@@ -43,6 +43,8 @@ pub struct Stroke {
     /// With `snap`: how different a colour may be from the one under the centre line (0..1 on
     /// the 8-bit display scale).
     pub tolerance: f32,
+    /// With `snap`: compare with the colour where the stroke starts (sample once).
+    pub sample_start: bool,
     pub points: Vec<[f32; 2]>,
 }
 
@@ -103,7 +105,10 @@ pub fn apply(mask: &mut [u8], w: usize, h: usize, s: &Stroke, guide: Option<&Gui
     let foot: Vec<f32> = dist.iter().map(|&d| 1.0 - smoothstep(0.7 * r, r, d)).collect();
 
     let alpha: Vec<f32> = match (s.snap, guide) {
-        (true, Some(g)) => snap(g, &pts, &dist, &near, (x0, y0, bw, bh), r, s.tolerance.max(1e-3)),
+        (true, Some(g)) => {
+            let near = if s.sample_start { vec![0; near.len()] } else { near };
+            snap(g, &pts, &dist, &near, (x0, y0, bw, bh), r, s.tolerance.max(1e-3))
+        }
         _ => vec![1.0; bw * bh],
     };
     for y in 0..bh {
@@ -448,6 +453,23 @@ mod tests {
     }
 
     #[test]
+    fn sampling_at_the_start_takes_only_that_colour() {
+        // bright gaps in a dark canopy; a stroke starting in a gap and crossing the canopy
+        // adds the gaps, not the canopy
+        let (w, h) = (120, 40);
+        let gap = |x: usize, y: usize| (x / 10) % 2 == 0 && (12..28).contains(&y);
+        let rgb: Vec<u8> = (0..w * h)
+            .flat_map(|i| if gap(i % w, i / w) { [150u8, 160, 200] } else { [15, 18, 15] })
+            .collect();
+        let g = Guide { width: w, y0: 0, rgb: &rgb };
+        let s = Stroke { sample_start: true, ..stroke(true, true, vec![[5.0, 20.0], [115.0, 20.0]]) };
+        let mut m = vec![0u8; w * h];
+        apply(&mut m, w, h, &s, Some(&g));
+        assert!(m[20 * w + 45] > 200, "a gap far along the stroke: {}", m[20 * w + 45]);
+        assert!(m[20 * w + 55] < 40, "canopy between gaps: {}", m[20 * w + 55]);
+    }
+
+    #[test]
     fn snapping_stroke_stops_at_an_edge() {
         // dark ground (left of x = 100) against bright sky; a stroke from the dark side along
         // the edge, wider than the gap to it, takes the ground only
@@ -468,6 +490,6 @@ mod tests {
     }
 
     fn stroke(add: bool, snap: bool, points: Vec<[f32; 2]>) -> Stroke {
-        Stroke { add, radius: 20.0, snap, tolerance: 0.1, points }
+        Stroke { add, radius: 20.0, snap, tolerance: 0.1, sample_start: false, points }
     }
 }

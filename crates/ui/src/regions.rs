@@ -128,6 +128,7 @@ pub fn RegionsPanel(
     let tool = RwSignal::new(Tool::Pan);
     let size = RwSignal::new(30.0f64);
     let snap = RwSignal::new(true);
+    let sample_start = RwSignal::new(false);
     let tolerance = RwSignal::new(0.10f32);
     let mode = RwSignal::new(Mode::Add);
     let shape = RwSignal::new(Shape::Linear);
@@ -161,6 +162,7 @@ pub fn RegionsPanel(
                     radius: s.radius,
                     snap: snap.get_untracked(),
                     tolerance: tol,
+                    sample_start: sample_start.get_untracked(),
                     points: s.points,
                 }),
                 Gesture::Click(point) => {
@@ -292,6 +294,11 @@ pub fn RegionsPanel(
                 <label class="small" title="Only take pixels like the ones under the brush's centre, and follow the image's edges">
                     <input type="checkbox" prop:checked=move || snap.get() on:change=move |ev| snap.set(event_target_checked(&ev))/>
                     " Snap to edges"
+                </label>
+                <label class="small" title="Compare with the colour where the stroke starts (start on a sky gap and paint over the canopy to add only the gaps), instead of the colour along the stroke">
+                    <input type="checkbox" prop:checked=move || sample_start.get() disabled=move || !snap.get()
+                        on:change=move |ev| sample_start.set(event_target_checked(&ev))/>
+                    " Sample at start"
                 </label>
                 </Show>
                 <Show when=move || matches!(tool.get(), Tool::Add | Tool::Subtract | Tool::FillAdd | Tool::FillSubtract)>

@@ -504,8 +504,25 @@ Desktop (8.3 GB VM, Linux), batch03b:
   - UI: tools Pan, Paint ±, Fill ±, Gradient (linear/radial), Line (click points, double-click
     or Enter, Escape cancels), with their options in a second row; previews of the drag and
     the polyline in the viewer.
-- Next: the M3 exit check (rebuild the batch03b regions and fix the far-left tree in the UI
-  alone).
+- Exit-check pass on batch03b (2026-12-01, by Claude in the browser; the user's own check
+  still to come):
+  - Sky, ground, water and horizon band detected in 0.3 to 1.1 s each, through the UI.
+  - The far-left tree: sky gaps deep in the canopy are only 0–30% sky in the matte (a gap near
+    open sky: 80%), so a sky edit barely reaches them and a ground lift would make them glow.
+    Fixable in the UI with a new brush option, "Sample at start" (snapping compares with the
+    colour where the stroke starts): start on a gap, paint over the canopy, and only gaps are
+    added (a gap went from 81 to 239, needles stayed 0).
+  - Overlay tiles showed seams at tile edges (each tile drawn at partial opacity); fixed by
+    drawing a region's tiles opaque and overlapping inside one group that has the opacity.
+  - Findings still open:
+    - Regions overlap and can't refer to each other: ground covers the lake (water), and
+      fixing the gaps in the sky leaves them in the ground. Needed: combine with another
+      region (e.g. ground = not sky, ground minus water), as an edit or a derived region.
+    - "Sample at start" adds whatever is under the start: a stroke that began on dark canopy
+      added a whole capsule of canopy. Show the sampled colour when the stroke starts (or
+      refuse a start on a colour far from the region's).
+    - The 3x3 median used by snapping and fill drops gaps of 1–2 px.
+- Next: region combination (above), then the user's exit check.
 
 **To do** (requested while testing the UI, 2026-12-01; milestone placement is tentative):
 - **Auto-resolve the stars.** Make stars come out crisp and small automatically (for example,
