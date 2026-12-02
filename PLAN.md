@@ -652,8 +652,18 @@ Desktop (8.3 GB VM, Linux), batch03b:
     above), drops from a median excess of 10 L (0–255) to 3 (p90 15.6 → 11.8). The rest is
     mostly at the distant mountain on the right, about as bright as the sky there, which a
     brightness guide cannot separate (a colour guide might).
-- Next: the red band above the right horizon (PhotoLab's sky file had a gradient at
-  saturation −100 and a red hue mask at +1.3 EV there), then repeat the exit check visually.
+- The red band above the right horizon: PhotoLab's sky file had a control-line gradient at
+  saturation −100 / vibrancy −51 and a red hue mask at +1.3 EV there; the net result,
+  measured by height above the skyline, is a horizon band about 3 a* redder (right), 4–5 b*
+  yellower (far right glow), slightly bluer in the middle, and 2–4 L darker: more saturation
+  near the horizon. Reproduced with a layer on the auto-detected Horizon band region
+  (exposure −0.12, saturation +0.30, temperature +0.03, tint +0.08): ΔE in the band 2.84 →
+  0.95 (right 3.2 → 1.1), the upper sky unchanged (1.37); profiles within ~1 L and ~1 a*/b*.
+- Left: the distant mountain on the right comes out lighter and greener than PhotoLab's (the
+  ground layer's +0.6 EV and saturation reach it), with a faint outline (brightness can't
+  separate it from the sky there). A separate region for it, or a colour guide for the
+  edge-aware masks, would cover it.
+- Next: the visual exit check by the user (the four layers are on the batch03b test project).
 - Earlier order after the survey (`docs/editor-survey.md`): sky background (done above), the
   starless/stars split (neutral background, gradient
   fit on the sky only), the starless/stars split from our own star detection (star
