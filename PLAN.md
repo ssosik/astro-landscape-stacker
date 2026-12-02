@@ -673,9 +673,9 @@ Desktop (8.3 GB VM, Linux), batch03b:
   3. Once a stack is complete, collapse the Stack and Frames sections.
   4. Move the adjustments to the right of the result viewer, one tab per adjustment layer,
      with each layer's sliders as a vertical stack in that side panel.
-- **Collapsible adjustments panel** (user, 2026-12-02): the side panel folds horizontally into
+- ~~**Collapsible adjustments panel**~~ Done (2026-12-02): "▶" folds it into a "◀ Adjustments" strip; a fitted image refits to the new width. (user, 2026-12-02): the side panel folds horizontally into
   the right edge, and the image widens to use the space.
-- **Wider page** (user, 2026-12-02): allow the main container up to 1300 px wide (now 1000).
+- ~~**Wider page**~~ Done (2026-12-02): 1300 px. (user, 2026-12-02): allow the main container up to 1300 px wide (now 1000).
 - **Better water and tree detection** (user, 2026-12-02, after the M3 exit check): water
   takes in dark foreground (batch03b's bottom-left bushes) and misses rippled or darker
   reflections at some tolerances; trees aren't detected at all; the matte keys the far-left

@@ -210,6 +210,18 @@ pub fn ProjectPage() -> impl IntoView {
         }
     });
 
+    // the adjustments side panel, open or folded into a strip on the right
+    let side_open = RwSignal::new(true);
+    let toggle_side = move || {
+        side_open.update(|o| *o = !*o);
+        // the viewer measures itself on window resizes: tell it the layout changed
+        request_animation_frame(|| {
+            if let (Some(w), Ok(ev)) = (web_sys::window(), web_sys::Event::new("resize")) {
+                let _ = w.dispatch_event(&ev);
+            }
+        });
+    };
+
     // regions drawn over the viewer (set by the regions panel)
     let overlays = RwSignal::new(Vec::<Overlay>::new());
     // the region tool (chosen in the regions panel) and the gestures made with it in the viewer
@@ -449,7 +461,7 @@ pub fn ProjectPage() -> impl IntoView {
             view! {
             <section class="card result">
                 <h2>"Result"</h2>
-                <div class="result-grid">
+                <div class="result-grid" class:side-closed=move || !side_open.get()>
                     <div class="result-main">
                         <Viewer pid=pid.clone() version overlays tool on_gesture canvas preview adjusted/>
                         <div class="row small">
@@ -466,6 +478,11 @@ pub fn ProjectPage() -> impl IntoView {
                         </details>
                     </div>
                     <aside class="result-side">
+                        <button class="small side-toggle"
+                            title=move || if side_open.get() { "Fold the adjustments away (the image widens)" } else { "Show the adjustments" }
+                            on:click=move |_| toggle_side()>
+                            {move || if side_open.get() { "▶" } else { "◀ Adjustments" }}
+                        </button>
                         <AdjustPanel pid=pid2 project error canvas preview adjusted/>
                     </aside>
                 </div>

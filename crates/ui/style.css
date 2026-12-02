@@ -9,7 +9,7 @@ a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
 header.top { padding: 10px 16px; border-bottom: 1px solid var(--line); display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .brand { color: var(--fg); font-weight: 600; letter-spacing: 0.01em; }
-main { max-width: 1200px; margin: 0 auto; padding: 16px; }
+main { max-width: 1300px; margin: 0 auto; padding: 16px; }
 h1 { font-size: 1.4rem; margin: 0 0 6px; font-weight: 600; }
 h2 { font-size: 1.1rem; margin: 0 0 10px; font-weight: 600; }
 h2.inline { display: inline; }
@@ -124,3 +124,10 @@ h2.inline, h3.inline { display: inline; margin: 0; }
   .result-grid { grid-template-columns: 1fr; }
   .result-side { position: static; max-height: none; border-left: none; padding-left: 0; }
 }
+
+/* the adjustments panel folds into a strip on the right; the viewer takes the width */
+.result-grid.side-closed { grid-template-columns: minmax(0, 1fr) 30px; }
+.result-side .side-toggle { float: right; margin: 0 0 4px 6px; }
+.result-grid.side-closed .result-side { padding-left: 0; overflow: visible; }
+.result-grid.side-closed .result-side .adjust { display: none; }
+.result-grid.side-closed .side-toggle { float: none; writing-mode: vertical-rl; padding: 10px 4px; margin: 0; width: 30px; }

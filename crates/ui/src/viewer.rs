@@ -168,9 +168,6 @@ pub fn Viewer(
             measure();
         }
     });
-    let resize = window_event_listener(leptos::ev::resize, move |_| measure());
-    on_cleanup(move || resize.remove());
-
     let fit = move || {
         measure(); // the element may have been laid out since it was last measured
         let (Some(i), (vw, vh)) = (info.get_untracked(), size.get_untracked()) else { return };
@@ -181,6 +178,19 @@ pub fn Viewer(
             scale,
         }));
     };
+    // on a resize (window, or the side panel folding), an image that was fitted stays fitted
+    let resize = window_event_listener(leptos::ev::resize, move |_| {
+        let (old_w, old_h) = size.get_untracked();
+        let was_fitted = match (info.get_untracked(), view.get_untracked()) {
+            (Some(i), Some(v)) => {
+                let fit_scale = (old_w / i.width as f64).min(old_h / i.height as f64);
+                (v.scale - fit_scale).abs() < fit_scale * 1e-3
+            }
+            _ => false,
+        };
+        if was_fitted { fit() } else { measure() }
+    });
+    on_cleanup(move || resize.remove());
 
     {
         let pid = pid.clone();
