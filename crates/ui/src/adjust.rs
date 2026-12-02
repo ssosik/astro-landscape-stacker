@@ -148,7 +148,15 @@ pub fn AdjustPanel(
                     return; // a mask is still on its way
                 }
                 let mut out = vec![0f32; w * h * 3];
-                adjust::render(&px.rgb, 0, &px.info.stretch, &tone.get_untracked(), &parts, &mut out);
+                adjust::render(
+                    &px.rgb,
+                    0,
+                    &adjust::Grid::image(w, h, 0),
+                    &px.info.stretch,
+                    &tone.get_untracked(),
+                    &parts,
+                    &mut out,
+                );
                 let mut rgba = vec![255u8; w * h * 4];
                 for (o, p) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(out.as_chunks::<3>().0) {
                     for k in 0..3 {
@@ -301,6 +309,45 @@ pub fn AdjustPanel(
             ls.push(AdjustLayer { id, region, enabled: true, params: Params::default(), tone: None })
         });
     };
+    // fit a layer's sky background on the proxy, inside its region (keeps strength and neutral)
+    let fit_background = move |id: String, degree: u8| {
+        let Some(layer) = layers.with_untracked(|ls| ls.iter().find(|l| l.id == id).cloned()) else { return };
+        let mask: Option<Vec<u8>> =
+            layer.region.as_ref().and_then(|r| masks.with_value(|m| m.get(r).map(|(_, v)| v.clone())));
+        if layer.region.is_some() && mask.is_none() {
+            error.set(Some("the region's mask is still loading; try again in a moment".into()));
+            return;
+        }
+        let fitted = proxy.with_value(|px| {
+            let px = px.as_ref()?;
+            let (w, h, st) = (px.info.width, px.info.height, px.info.stretch);
+            let off = st.bg.map(|b| b * 0.9);
+            let inv = 1.0 / st.top.max(1e-12);
+            let norm: Vec<f32> = px
+                .rgb
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|p| [0, 1, 2].map(|c| (p[c] - off[c]).max(0.0) * inv))
+                .collect();
+            adjust::background::fit(&norm, w, h, mask.as_deref(), degree)
+        });
+        match fitted {
+            Some(mut bg) => {
+                if let Some(old) = layer.params.background {
+                    (bg.strength, bg.neutral) = (old.strength, old.neutral);
+                }
+                layers.update(|ls| {
+                    if let Some(l) = ls.iter_mut().find(|l| l.id == id) {
+                        l.params.background = Some(bg);
+                    }
+                });
+            }
+            None => error.set(Some(
+                "not enough of the region to sample a background (or the preview is loading)".into(),
+            )),
+        }
+    };
     let region_name = move |rid: &Option<String>| match rid {
         None => "Whole image".to_string(),
         Some(r) => regions
@@ -311,6 +358,7 @@ pub fn AdjustPanel(
         <div class="adjust">
             // a tick on every slider's track at its default (0 for all settings)
             <datalist id="adjust-default"><option value="0"></option></datalist>
+            <datalist id="background-default"><option value="1"></option></datalist>
             <div class="row">
                 <h3>"Adjustments"</h3>
                 <label class="small" title="Before / after">
@@ -391,6 +439,50 @@ pub fn AdjustPanel(
                                     }
                                 }).collect_view()}
                             </div>
+                            {
+                                let (g, w) = (get.clone(), w3.clone());
+                                let id = l.id.clone();
+                                let degree = RwSignal::new(get().and_then(|x| x.params.background).map_or(2, |b| b.degree));
+                                let has = {let g = g.clone(); move || g().is_some_and(|x| x.params.background.is_some())};
+                                let bg = {let g = g.clone(); move || g().and_then(|x| x.params.background)};
+                                let bg2 = bg.clone();
+                                let (w_s, w_n, w_c) = (w.clone(), w.clone(), w.clone());
+                                let id2 = id.clone();
+                                view! {
+                                    <div class="row small background">
+                                        <span title="A smooth surface fitted to this layer's region (stars and the Milky Way core ignored) and taken out: light pollution, gradients">"Sky background:"</span>
+                                        <button class="small" title="Fit the background in this layer's region (best on the sky)"
+                                            on:click=move |_| fit_background(id.clone(), degree.get_untracked())>
+                                            {let has = has.clone(); move || if has() { "Refit" } else { "Fit" }}
+                                        </button>
+                                        <select title="Smoothness: 1 = a tilt, 2 = a bowl (default), 3–4 = more shapes (they also take more of the Milky Way)"
+                                            on:change=move |ev| {
+                                                degree.set(event_target_value(&ev).parse().unwrap_or(2));
+                                                if has() { fit_background(id2.clone(), degree.get_untracked()) }
+                                            }>
+                                            {[1u8, 2, 3, 4].into_iter().map(|d| view! {
+                                                <option value=d.to_string() selected=move || degree.get() == d>{format!("degree {d}")}</option>
+                                            }).collect_view()}
+                                        </select>
+                                        <Show when={let bg = bg.clone(); move || bg().is_some()} fallback=|| view! { <span class="muted">"not fitted"</span> }>
+                                            <label class="slider inline" title="How much of the gradient to take out (less keeps some twilight glow); double-click for all">
+                                                <span>"Strength"</span>
+                                                <input type="range" min="0" max="1" step="0.01" list="background-default"
+                                                    prop:value={let bg = bg2.clone(); move || bg().map_or(1.0, |b| b.strength).to_string()}
+                                                    on:input={let w = w_s.clone(); move |ev| { let v: f32 = event_target_value(&ev).parse().unwrap_or(1.0); w(&|x| if let Some(b) = &mut x.params.background { b.strength = v }) }}
+                                                    on:dblclick={let w = w_s.clone(); move |_| w(&|x| if let Some(b) = &mut x.params.background { b.strength = 1.0 })}/>
+                                                <span class="num">{let bg = bg2.clone(); move || format!("{:.2}", bg().map_or(1.0, |b| b.strength))}</span>
+                                            </label>
+                                            <label title="Also make the background grey (equal channels)">
+                                                <input type="checkbox" prop:checked={let bg = bg2.clone(); move || bg().is_some_and(|b| b.neutral)}
+                                                    on:change={let w = w_n.clone(); move |ev| { let on = event_target_checked(&ev); w(&|x| if let Some(b) = &mut x.params.background { b.neutral = on }) }}/>
+                                                " Neutral"
+                                            </label>
+                                            <button class="small" title="Remove the background correction" on:click={let w = w_c.clone(); move |_| w(&|x| x.params.background = None)}>"Clear"</button>
+                                        </Show>
+                                    </div>
+                                }
+                            }
                             <label class="small own-stretch" title="Give this layer's region its own stretch, replacing the global one there (blended at soft edges)">
                                 <input type="checkbox" prop:checked={let g = get.clone(); move || g().is_some_and(|x| x.tone.is_some())}
                                     on:change={let w = w3.clone(); move |ev| {

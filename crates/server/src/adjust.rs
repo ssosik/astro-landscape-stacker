@@ -187,6 +187,11 @@ async fn put_adjust(
             || l.id.len() > 64
             || vals.iter().any(|v| !v.is_finite() || v.abs() > 100.0)
             || l.tone.as_ref().is_some_and(|t| !valid_tone(t))
+            || l.params.background.as_ref().is_some_and(|b| {
+                !(1..=4).contains(&b.degree)
+                    || !(0.0..=1.0).contains(&b.strength)
+                    || b.coef.iter().flatten().chain(&b.target).any(|v| !v.is_finite() || v.abs() > 100.0)
+            })
         {
             return Err(bad("layer ids of 1 to 64 characters and finite settings"));
         }
@@ -343,7 +348,7 @@ pub fn render_full(
             .zip(&bands)
             .map(|(l, m)| adjust::Layer { params: l.params, mask: m.as_deref(), tone: l.tone })
             .collect();
-        adjust::render(&rgb, 0, &stretch, tone, &parts, chunk);
+        adjust::render(&rgb, 0, &adjust::Grid::image(w, h, y0), &stretch, tone, &parts, chunk);
         Ok(())
     })?;
     Ok((w, h, out))
@@ -438,7 +443,14 @@ fn render_tile(
         .collect();
     let info_p = read_proxy_info(stack)?;
     let mut out = vec![0f32; tw * th * 3];
-    adjust::render(&rgb, 0, &info_p.stretch, tone, &parts, &mut out);
+    let grid = adjust::Grid {
+        width: tw,
+        u0: (lx0 as f32 + 0.5) / l.width as f32,
+        v0: (ly0 as f32 + 0.5) / l.height as f32,
+        du: 1.0 / l.width as f32,
+        dv: 1.0 / l.height as f32,
+    };
+    adjust::render(&rgb, 0, &grid, &info_p.stretch, tone, &parts, &mut out);
     let bytes: Vec<u8> = out.iter().map(|&v| (v * 255.0 + 0.5) as u8).collect();
     let mut jpg = Vec::new();
     jpeg_encoder::Encoder::new(&mut jpg, 88).encode(

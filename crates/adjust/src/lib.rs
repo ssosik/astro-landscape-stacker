@@ -14,10 +14,37 @@
 //!
 //! With no layers and the default stretch the result is exactly what the viewer tiles show.
 
+pub mod background;
 pub mod tone;
 
+pub use background::Background;
 use serde::{Deserialize, Serialize};
 pub use tone::{Curve, Ghs, Tone, ToneLut};
+
+/// Where the pixels handed to `render` sit in the image: pixel `k` is at column `k % width`,
+/// row `k / width` of the block, at image position `(u0 + col·du, v0 + row·dv)` (0..1 across
+/// the whole image, pixel centres). Used by position-dependent settings (the background).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grid {
+    pub width: usize,
+    pub u0: f32,
+    pub v0: f32,
+    pub du: f32,
+    pub dv: f32,
+}
+
+impl Grid {
+    /// A whole image (or a band of rows `y0..` of an image `w x h`), one pixel per pixel.
+    pub fn image(w: usize, h: usize, y0: usize) -> Self {
+        Self {
+            width: w,
+            u0: 0.5 / w as f32,
+            v0: (y0 as f32 + 0.5) / h as f32,
+            du: 1.0 / w as f32,
+            dv: 1.0 / h as f32,
+        }
+    }
+}
 
 /// One layer to apply: its settings and its region's mask (`None`: the whole image), the same
 /// size as the image, 255 = full strength.
@@ -51,6 +78,8 @@ pub struct Params {
     pub saturation: f32,
     /// Like saturation, but stronger on less saturated colours. −1..1.
     pub vibrance: f32,
+    /// A fitted sky background to remove (first, before the other settings).
+    pub background: Option<Background>,
 }
 
 impl Params {
@@ -69,11 +98,12 @@ pub struct Prepared {
     pivot: f32,
     saturation: f32,
     vibrance: f32,
+    background: Option<Background>,
     identity: bool,
 }
 
 impl Prepared {
-    /// Apply to one normalised linear pixel.
+    /// Apply to one normalised linear pixel (everything but the background).
     #[inline]
     pub fn apply(&self, c: [f32; 3]) -> [f32; 3] {
         if self.identity {
@@ -101,6 +131,15 @@ impl Prepared {
         c
     }
 
+    /// Apply to one normalised linear pixel at image position `(u, v)`.
+    #[inline]
+    pub fn apply_at(&self, c: [f32; 3], u: f32, v: f32) -> [f32; 3] {
+        match &self.background {
+            Some(bg) => self.apply(bg.apply(c, u, v)),
+            None => self.apply(c),
+        }
+    }
+
     pub fn new(p: &Params) -> Self {
         let e = 2f32.powf(p.exposure);
         // white balance as channel gains, normalised to keep the luminance of grey
@@ -115,6 +154,7 @@ impl Prepared {
             pivot: if p.pivot > 0.0 { p.pivot } else { 0.18 },
             saturation: p.saturation.max(-1.0),
             vibrance: p.vibrance,
+            background: p.background,
             identity: p.is_identity(),
         }
     }
@@ -142,7 +182,15 @@ fn luma(c: [f32; 3]) -> f32 {
 /// Render rows of an image: `rgb` holds interleaved linear RGB of `count` pixels starting at
 /// pixel index `start` of the image; masks are indexed by image pixel. Writes interleaved
 /// display values 0..1 into `out`.
-pub fn render(rgb: &[f32], start: usize, stretch: &Stretch, tone: &Tone, layers: &[Layer], out: &mut [f32]) {
+pub fn render(
+    rgb: &[f32],
+    start: usize,
+    grid: &Grid,
+    stretch: &Stretch,
+    tone: &Tone,
+    layers: &[Layer],
+    out: &mut [f32],
+) {
     let prepared: Vec<(Prepared, Option<&[u8]>)> = layers
         .iter()
         .filter(|l| !l.params.is_identity())
@@ -161,7 +209,8 @@ pub fn render(rgb: &[f32], start: usize, stretch: &Stretch, tone: &Tone, layers:
             if a <= 0.0 {
                 continue;
             }
-            let adj = p.apply(c);
+            let (col, row) = (k % grid.width, k / grid.width);
+            let adj = p.apply_at(c, grid.u0 + col as f32 * grid.du, grid.v0 + row as f32 * grid.dv);
             c = if a >= 1.0 { adj } else { std::array::from_fn(|ch| c[ch] + (adj[ch] - c[ch]) * a) };
         }
         let mut d = lut.apply(c);
@@ -190,7 +239,7 @@ mod tests {
         let l = [Layer { params: Params::default(), mask: Some(&mask), tone: Some(strong) }];
         let px = [0.05f32; 9];
         let mut out = [0f32; 9];
-        render(&px, 0, &ST, &Tone::default(), &l, &mut out);
+        render(&px, 0, &Grid::image(3, 1, 0), &ST, &Tone::default(), &l, &mut out);
         let base = one([0.05; 3], &[]);
         let own = {
             let whole = [Layer { params: Params::default(), mask: None, tone: Some(strong) }];
@@ -242,13 +291,13 @@ mod tests {
             [Layer { params: Params { exposure: 1.0, ..Default::default() }, mask: Some(&mask), tone: None }];
         let px = [0.05f32; 9];
         let mut out = [0f32; 9];
-        render(&px, 0, &ST, &Tone::default(), &l, &mut out);
+        render(&px, 0, &Grid::image(3, 1, 0), &ST, &Tone::default(), &l, &mut out);
         let base = one([0.05; 3], &[]);
         assert_eq!(out[0], base[0], "outside the region");
         assert!(out[3] > base[0] && out[3] < out[6], "half way at the soft edge");
         // `start` offsets into the mask
         let mut o1 = [0f32; 3];
-        render(&px[..3], 2, &ST, &Tone::default(), &l, &mut o1);
+        render(&px[..3], 2, &Grid::image(3, 1, 0), &ST, &Tone::default(), &l, &mut o1);
         assert_eq!(o1[0], out[6]);
     }
 
@@ -264,7 +313,7 @@ mod tests {
 
     fn one(px: [f32; 3], layers: &[Layer]) -> [f32; 3] {
         let mut out = [0f32; 3];
-        render(&px, 0, &ST, &Tone::default(), layers, &mut out);
+        render(&px, 0, &Grid::image(3, 1, 0), &ST, &Tone::default(), layers, &mut out);
         out
     }
 

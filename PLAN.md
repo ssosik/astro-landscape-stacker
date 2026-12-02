@@ -581,7 +581,19 @@ Desktop (8.3 GB VM, Linux), batch03b:
   copy of the global stretch (no visible change until edited); the stretch controls are one
   component (`ui/src/stretch.rs`) for both. On batch03b, the sky's own asinh 60 changed the
   top of the preview and left the bottom band exactly as it was.
-- Next, reordered after the survey (`docs/editor-survey.md`): sky background (neutral background, gradient
+- Sky background done (`adjust::background`): "Fit" on a layer samples its region on a
+  ~48-cell grid (each cell's 25th percentile, so stars don't count; cells mostly outside the
+  mask skipped), fits a polynomial in the image coordinates per channel (degree 1–4, default
+  2) by least squares with 2.5-sigma (MAD) rejection rounds (the Milky Way core, lit clouds),
+  and stores the coefficients in the layer (`Params::background`). The correction subtracts
+  `strength · (model − target)` first in that layer, `target` being the model's mean over the
+  kept cells (level kept) or, with "Neutral", their grey (background made neutral). `render`
+  now takes a `Grid` (pixel → image position) for this. The fit runs in wasm on the proxy, on
+  the normalised values before any layer. UI: a "Sky background" row per layer (Fit/Refit,
+  degree, Strength with a default tick, Neutral, Clear). Not yet: an explicit "keep twilight
+  glow" (a lower strength keeps some), sampling after the earlier layers.
+- Next, reordered after the survey (`docs/editor-survey.md`): sky background (done above), the
+  starless/stars split (neutral background, gradient
   fit on the sky only), the starless/stars split from our own star detection (star
   reduction, star colour, screen recombination), then tone curve and HSL by hue (with SCNR),
   noise reduction (luminance/colour, fine/coarse), sharpening and local contrast.
@@ -629,6 +641,8 @@ Desktop (8.3 GB VM, Linux), batch03b:
 - **Crop and rotate before exporting** (user, 2026-12-02): straighten (small-angle rotation)
   and crop, applied by the export (and shown in the viewer as a frame); PLAN's "Export: global
   finishing (crop, straighten, final curve)" step.
+- **Show/hide all regions** (user, 2026-12-02): a checkbox in the regions table header that
+  ticks or unticks every region's show checkbox.
 - **Better water and tree detection** (user, 2026-12-02, after the M3 exit check): water
   takes in dark foreground (batch03b's bottom-left bushes) and misses rippled or darker
   reflections at some tolerances; trees aren't detected at all; the matte keys the far-left

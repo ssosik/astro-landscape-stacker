@@ -92,3 +92,5 @@ a.button:hover { border-color: var(--accent); }
 a.button.disabled { pointer-events: none; opacity: 0.5; }
 .adjust .own-stretch { display: inline-block; margin-top: 6px; }
 .adjust .own { border-top: 1px dashed var(--line); margin-top: 6px; padding-top: 6px; }
+.adjust .background { margin-top: 6px; gap: 8px; align-items: center; }
+.adjust .slider.inline { display: inline-grid; grid-template-columns: auto 140px 40px; }

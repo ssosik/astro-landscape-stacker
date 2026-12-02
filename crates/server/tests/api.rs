@@ -165,6 +165,28 @@ async fn check_adjust(app: &Router, id: &str) {
         call_json(app, "PUT", &format!("/api/projects/{id}/adjust"), Some(json!([]))).await.0,
         StatusCode::OK
     );
+    // a background correction (a constant 0.05 taken off) darkens the export; bad ones are refused
+    let mut coef = vec![vec![0.0; 15]; 3];
+    for c in &mut coef {
+        c[0] = 0.05;
+    }
+    let bg = json!({"degree": 1, "coef": coef, "target": [0.0, 0.0, 0.0], "strength": 1.0, "neutral": false});
+    let layer = json!([{"id": "b", "params": {"background": bg}}]);
+    let (s, p) = call_json(app, "PUT", &format!("/api/projects/{id}/adjust"), Some(layer)).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    let (_, jpg_bg) = export("export.jpg").await;
+    let flattened =
+        zune_jpeg::JpegDecoder::new(zune_core::bytestream::ZCursor::new(jpg_bg)).decode().unwrap();
+    assert!(mean(&flattened) < mean(&full) - 5.0, "{} vs {}", mean(&flattened), mean(&full));
+    let bad = json!([{"id": "b", "params": {"background": {"degree": 9, "coef": coef, "target": [0.0, 0.0, 0.0], "strength": 1.0, "neutral": false}}}]);
+    assert_eq!(
+        call_json(app, "PUT", &format!("/api/projects/{id}/adjust"), Some(bad)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        call_json(app, "PUT", &format!("/api/projects/{id}/adjust"), Some(json!([]))).await.0,
+        StatusCode::OK
+    );
     let (cd, tif) = export("export.tif").await;
     assert!(cd.ends_with("-edit.tif\""), "{cd}");
     assert_eq!(&tif[..4], b"II*\0", "a little-endian TIFF");
