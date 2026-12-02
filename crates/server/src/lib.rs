@@ -1,6 +1,7 @@
 //! astro-stacker web server: projects, uploads, stacking jobs, tiles for the viewer and
 //! regions (M3). `main.rs` reads the configuration from the environment.
 
+pub mod adjust;
 pub mod api;
 pub mod jobs;
 pub mod regions;
@@ -51,8 +52,11 @@ impl Config {
 
 pub fn app(state: AppState) -> Router {
     let ui = state.cfg.ui_dir.clone().filter(|d| d.join("index.html").is_file());
-    let router =
-        Router::new().route("/api/health", get(health)).merge(api::routes()).merge(regions::routes());
+    let router = Router::new()
+        .route("/api/health", get(health))
+        .merge(api::routes())
+        .merge(regions::routes())
+        .merge(adjust::routes());
     let router = match ui {
         // the UI's files; any other path (e.g. /p/<id>) is the app's own route: index.html
         Some(dir) => router.fallback_service(

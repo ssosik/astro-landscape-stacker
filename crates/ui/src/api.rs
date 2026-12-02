@@ -43,6 +43,12 @@ pub async fn get<T: DeserializeOwned>(url: &str) -> Res<T> {
     check(r).await?.json().await.map_err(net)
 }
 
+/// A binary response.
+pub async fn get_bytes(url: &str) -> Res<Vec<u8>> {
+    let r = Request::get(url).send().await.map_err(net)?;
+    check(r).await?.binary().await.map_err(net)
+}
+
 fn net(e: impl std::fmt::Display) -> String {
     format!("network error: {e}")
 }

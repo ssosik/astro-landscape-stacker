@@ -1,9 +1,271 @@
-//! Region compositing and per-region adjustments (milestone M4).
+//! Per-region adjustments (milestone M4).
 //!
 //! This crate compiles both natively (full-resolution export on the server) and to wasm32
-//! (live preview on a proxy in the browser), so the preview matches the export. Keep it free
-//! of threads, file I/O and native-only dependencies.
+//! (live preview on a proxy in the browser), so the preview matches the export. It is free of
+//! threads, file I/O and native-only dependencies.
 //!
-//! The first piece to land here is the port of `reference/python/composite_layers.py`
-//! (stage 15 in PLAN.md): recombining the sky and ground layers through the matte, in
-//! linear light.
+//! The pipeline, per pixel:
+//! 1. normalise the stack's linear values: `n = max(v - 0.9 bg, 0) / top` (still linear light;
+//!    1 is the reference white, the 99.8th percentile), with `bg` and `top` the display
+//!    stretch the viewer tiles use;
+//! 2. apply the adjustment layers in order, each blended through its region's mask;
+//! 3. the display curve, `asinh(8 n) / asinh(8)`, to 0..1.
+//!
+//! With no layers the result is exactly what the viewer tiles show.
+
+use serde::{Deserialize, Serialize};
+
+/// `display` as a table over 0..1 (it is 1 from n = 1 on), linearly interpolated: the same to
+/// about 1e-7, several times faster than `asinh` per channel.
+struct DisplayLut(Vec<f32>);
+
+impl DisplayLut {
+    const N: usize = 4096;
+
+    #[inline]
+    fn get(&self, n: f32) -> f32 {
+        if n >= 1.0 {
+            return 1.0;
+        }
+        let x = n.max(0.0) * Self::N as f32;
+        let i = x as usize;
+        let f = x - i as f32;
+        self.0[i] + (self.0[i + 1] - self.0[i]) * f
+    }
+
+    fn new() -> Self {
+        Self((0..=Self::N).map(|i| display(i as f32 / Self::N as f32)).collect())
+    }
+}
+
+/// One layer to apply: its settings and its region's mask (`None`: the whole image), the same
+/// size as the image, 255 = full strength.
+pub struct Layer<'a> {
+    pub params: Params,
+    pub mask: Option<&'a [u8]>,
+}
+
+/// One layer's settings. All default to "no change".
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Params {
+    /// Stops (EV): multiplies the linear values by `2^exposure`.
+    pub exposure: f32,
+    /// Black point, as a fraction of the reference white: subtracted, then rescaled so white
+    /// stays white.
+    pub black: f32,
+    /// White balance, in stops between blue (−) and amber (+).
+    pub temperature: f32,
+    /// White balance, in stops between green (−) and magenta (+).
+    pub tint: f32,
+    /// Contrast around `pivot`, in log space: `y = pivot (Y / pivot)^(1 + contrast)` on the
+    /// luminance, colour ratios kept. −1..1 sensible.
+    pub contrast: f32,
+    /// The contrast pivot as a fraction of the reference white; 0 means the default, 0.18.
+    pub pivot: f32,
+    /// −1 (grey) .. +1 (double the colour difference from grey).
+    pub saturation: f32,
+    /// Like saturation, but stronger on less saturated colours. −1..1.
+    pub vibrance: f32,
+}
+
+impl Params {
+    pub fn is_identity(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A layer's settings, precomputed for a pixel loop.
+#[derive(Clone, Copy, Debug)]
+pub struct Prepared {
+    gain: [f32; 3],
+    black: f32,
+    white_scale: f32,
+    contrast: f32,
+    pivot: f32,
+    saturation: f32,
+    vibrance: f32,
+    identity: bool,
+}
+
+impl Prepared {
+    /// Apply to one normalised linear pixel.
+    #[inline]
+    pub fn apply(&self, c: [f32; 3]) -> [f32; 3] {
+        if self.identity {
+            return c;
+        }
+        let mut c = std::array::from_fn(|k| c[k] * self.gain[k]);
+        if self.black != 0.0 {
+            c = c.map(|v| ((v - self.black) * self.white_scale).max(0.0));
+        }
+        if self.contrast != 0.0 {
+            let y = luma(c);
+            if y > 0.0 {
+                let ny = self.pivot * (y / self.pivot).powf(1.0 + self.contrast);
+                let k = ny / y;
+                c = c.map(|v| v * k);
+            }
+        }
+        if self.saturation != 0.0 || self.vibrance != 0.0 {
+            let y = luma(c);
+            let (mx, mn) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+            let sat = if mx > 0.0 { (mx - mn) / mx } else { 0.0 };
+            let f = (1.0 + self.saturation) * (1.0 + self.vibrance * (1.0 - sat)).max(0.0);
+            c = c.map(|v| (y + (v - y) * f).max(0.0));
+        }
+        c
+    }
+
+    pub fn new(p: &Params) -> Self {
+        let e = 2f32.powf(p.exposure);
+        // white balance as channel gains, normalised to keep the luminance of grey
+        let wb = [2f32.powf(p.temperature / 2.0), 2f32.powf(-p.tint / 2.0), 2f32.powf(-p.temperature / 2.0)];
+        let norm = luma(wb);
+        let black = p.black.clamp(0.0, 0.9);
+        Self {
+            gain: wb.map(|g| e * g / norm),
+            black,
+            white_scale: 1.0 / (1.0 - black),
+            contrast: p.contrast.clamp(-0.95, 3.0),
+            pivot: if p.pivot > 0.0 { p.pivot } else { 0.18 },
+            saturation: p.saturation.max(-1.0),
+            vibrance: p.vibrance,
+            identity: p.is_identity(),
+        }
+    }
+}
+
+/// The display stretch (`imageio::out::Stretch`): per-channel background and reference white.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Stretch {
+    pub bg: [f32; 3],
+    pub top: f32,
+}
+
+/// The display curve: normalised linear → 0..1.
+#[inline]
+pub fn display(n: f32) -> f32 {
+    ((n.max(0.0) * 8.0).asinh() / 8f32.asinh()).clamp(0.0, 1.0)
+}
+
+/// Rec. 709 luminance.
+#[inline]
+fn luma(c: [f32; 3]) -> f32 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+}
+
+/// Render rows of an image: `rgb` holds interleaved linear RGB of `count` pixels starting at
+/// pixel index `start` of the image; masks are indexed by image pixel. Writes interleaved
+/// display values 0..1 into `out`.
+pub fn render(rgb: &[f32], start: usize, stretch: &Stretch, layers: &[Layer], out: &mut [f32]) {
+    let prepared: Vec<(Prepared, Option<&[u8]>)> = layers
+        .iter()
+        .filter(|l| !l.params.is_identity())
+        .map(|l| (Prepared::new(&l.params), l.mask))
+        .collect();
+    let off = [stretch.bg[0] * 0.9, stretch.bg[1] * 0.9, stretch.bg[2] * 0.9];
+    let inv_top = 1.0 / stretch.top.max(1e-12);
+    let lut = DisplayLut::new();
+    for (k, (px, o)) in rgb.as_chunks::<3>().0.iter().zip(out.as_chunks_mut::<3>().0.iter_mut()).enumerate() {
+        let i = start + k;
+        let mut c: [f32; 3] = std::array::from_fn(|ch| (px[ch] - off[ch]).max(0.0) * inv_top);
+        for (p, mask) in &prepared {
+            let a = mask.map_or(1.0, |m| m[i] as f32 / 255.0);
+            if a <= 0.0 {
+                continue;
+            }
+            let adj = p.apply(c);
+            c = if a >= 1.0 { adj } else { std::array::from_fn(|ch| c[ch] + (adj[ch] - c[ch]) * a) };
+        }
+        for ch in 0..3 {
+            o[ch] = lut.get(c[ch]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ST: Stretch = Stretch { bg: [0.01, 0.01, 0.01], top: 0.2 };
+
+    #[test]
+    fn black_point_and_saturation() {
+        let p = Prepared::new(&Params { black: 0.1, ..Default::default() });
+        assert_eq!(p.apply([0.05, 0.1, 1.0]), [0.0, 0.0, 1.0]);
+        let p = Prepared::new(&Params { saturation: -1.0, ..Default::default() });
+        let c = p.apply([0.4, 0.2, 0.1]);
+        assert!((c[0] - c[2]).abs() < 1e-6, "grey");
+        let vib = Prepared::new(&Params { vibrance: 1.0, ..Default::default() });
+        let dull = vib.apply([0.3, 0.28, 0.26]);
+        let vivid = vib.apply([0.4, 0.05, 0.02]);
+        // the dull colour gains relatively more
+        assert!((dull[0] - dull[2]) / 0.04 > (vivid[0] - vivid[2]) / 0.38);
+    }
+
+    #[test]
+    fn contrast_pivots_and_keeps_ratios() {
+        let p = Prepared::new(&Params { contrast: 0.5, ..Default::default() });
+        let at = |y: f32| luma(p.apply([y, y, y]));
+        assert!((at(0.18) - 0.18).abs() < 1e-6, "the pivot stays");
+        assert!(at(0.5) > 0.5 && at(0.05) < 0.05);
+        let c = p.apply([0.4, 0.2, 0.1]);
+        assert!((c[0] / c[1] - 2.0).abs() < 1e-5, "ratios kept");
+    }
+
+    #[test]
+    fn exposure_doubles_per_stop() {
+        let p = Prepared::new(&Params { exposure: 1.0, ..Default::default() });
+        assert_eq!(p.apply([0.1, 0.2, 0.3]), [0.2, 0.4, 0.6]);
+    }
+
+    #[test]
+    fn masks_blend_layers() {
+        let mask = [0u8, 128, 255];
+        let l = [Layer { params: Params { exposure: 1.0, ..Default::default() }, mask: Some(&mask) }];
+        let px = [0.05f32; 9];
+        let mut out = [0f32; 9];
+        render(&px, 0, &ST, &l, &mut out);
+        let base = one([0.05; 3], &[]);
+        assert_eq!(out[0], base[0], "outside the region");
+        assert!(out[3] > base[0] && out[3] < out[6], "half way at the soft edge");
+        // `start` offsets into the mask
+        let mut o1 = [0f32; 3];
+        render(&px[..3], 2, &ST, &l, &mut o1);
+        assert_eq!(o1[0], out[6]);
+    }
+
+    #[test]
+    fn no_layers_is_the_viewer_stretch() {
+        // the same formula as imageio::out::Stretch::apply
+        let v = 0.05f32;
+        let want = ((((v - 0.009) / 0.2) * 8.0).asinh() / 8f32.asinh()).clamp(0.0, 1.0);
+        assert!((one([v; 3], &[])[0] - want).abs() < 1e-5);
+        // the table against the curve, across the range
+        let lut = DisplayLut::new();
+        for k in 0..=1000 {
+            let n = k as f32 / 900.0;
+            assert!((lut.get(n) - display(n)).abs() < 2e-5, "{n}");
+        }
+        let id = Layer { params: Params::default(), mask: None };
+        assert_eq!(one([v; 3], &[id]), one([v; 3], &[]));
+    }
+
+    fn one(px: [f32; 3], layers: &[Layer]) -> [f32; 3] {
+        let mut out = [0f32; 3];
+        render(&px, 0, &ST, layers, &mut out);
+        out
+    }
+
+    #[test]
+    fn white_balance_keeps_grey_luminance_and_warms() {
+        let p = Prepared::new(&Params { temperature: 1.0, ..Default::default() });
+        let c = p.apply([0.5, 0.5, 0.5]);
+        assert!((luma(c) - 0.5).abs() < 1e-5);
+        assert!(c[0] > c[1] && c[1] > c[2], "amber: {c:?}");
+        let p = Prepared::new(&Params { tint: 1.0, ..Default::default() });
+        let c = p.apply([0.5, 0.5, 0.5]);
+        assert!(c[1] < c[0] && (c[0] - c[2]).abs() < 1e-6, "magenta: {c:?}");
+    }
+}

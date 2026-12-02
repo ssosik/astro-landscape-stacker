@@ -5,8 +5,26 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub use adjust::Params;
+
 /// The viewer's layers, by name.
 pub const LAYERS: &[&str] = &["result", "sky", "ground", "matte", "skycount"];
+
+/// Long edge of the preview proxy (image and region masks).
+pub const PROXY_EDGE: usize = 2048;
+
+/// One adjustment layer: settings applied through a region's mask, or to the whole image.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct AdjustLayer {
+    pub id: String,
+    /// The region (`None`: the whole image).
+    #[serde(default)]
+    pub region: Option<String>,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub params: Params,
+}
 
 /// `POST …/regions/{rid}/edits`: one edit of a region's mask. Coordinates are full-resolution
 /// image pixels.
@@ -194,12 +212,24 @@ pub struct Project {
     /// Regions of the stacked image, for per-region adjustments (M3).
     #[serde(default)]
     pub regions: Vec<Region>,
+    /// Adjustment layers, applied in order (M4).
+    #[serde(default)]
+    pub adjust: Vec<AdjustLayer>,
 }
 
 impl Project {
     pub fn busy(&self) -> bool {
         self.job.as_ref().is_some_and(|j| j.state.active())
     }
+}
+
+/// The header of `…/proxy`: a reduced copy of the stack for previews. The body follows it:
+/// `width * height * 3` little-endian f16 linear values, interleaved RGB.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ProxyInfo {
+    pub width: usize,
+    pub height: usize,
+    pub stretch: adjust::Stretch,
 }
 
 /// A tile pyramid (`…/tiles/{layer}/info.json`): level 0 is full resolution, each further level
@@ -378,4 +408,14 @@ pub struct Stroke {
 
 fn default_tolerance() -> f32 {
     0.1
+}
+
+/// The proxy's size for an image of `w x h` (never larger than the image).
+pub fn proxy_size(w: usize, h: usize) -> (usize, usize) {
+    let s = (PROXY_EDGE as f64 / w.max(h) as f64).min(1.0);
+    (((w as f64 * s).round() as usize).max(1), ((h as f64 * s).round() as usize).max(1))
+}
+
+fn yes() -> bool {
+    true
 }

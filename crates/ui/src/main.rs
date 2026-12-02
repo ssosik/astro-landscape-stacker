@@ -2,6 +2,7 @@
 //! of the result and its layers. Client-side rendered with Leptos; talks to the server's JSON
 //! API (`server::api`) with the types of the `api` crate.
 
+mod adjust;
 mod api;
 mod fmt;
 mod project;

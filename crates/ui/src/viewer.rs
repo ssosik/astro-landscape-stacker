@@ -80,6 +80,10 @@ pub fn Viewer(
     #[prop(into)]
     tool: Signal<Option<Tool>>,
     on_gesture: Callback<Gesture>,
+    /// The adjustments preview, drawn by the adjust panel; shown over the image when
+    /// `preview` holds its size.
+    canvas: NodeRef<html::Canvas>,
+    #[prop(into)] preview: Signal<Option<(usize, usize)>>,
 ) -> impl IntoView {
     let layer = RwSignal::new("result".to_string());
     let info = RwSignal::new(None::<PyramidInfo>);
@@ -458,6 +462,10 @@ pub fn Viewer(
                             style=format!("left:{}px;top:{}px;width:{}px;height:{}px", p.left, p.top, p.width, p.height)/>
                     </For>
                 </div>
+                <canvas class="preview" node_ref=canvas style=move || match (preview.get(), info.get()) {
+                    (Some(_), Some(i)) => format!("display:block;width:{}px;height:{}px", i.width, i.height),
+                    _ => "display:none".to_string(),
+                }></canvas>
                 <For each=move || overlays.get()
                     key=|o| format!("{} {} {} {} {}", o.rid, o.color, o.opacity, o.view.as_str(), o.version) let:o>
                     <div class="overlay-group" style=format!("opacity:{}", o.opacity)>

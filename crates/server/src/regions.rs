@@ -594,6 +594,7 @@ fn update_mask(rd: &FsPath, w: usize, h: usize, mask: &[u8], strokes: &[Edit]) -
     std::fs::rename(rd.join("tiles"), &old)?;
     std::fs::rename(tmp.join("tiles"), rd.join("tiles"))?;
     std::fs::rename(tmp.join("mask.png"), rd.join("mask.png"))?;
+    std::fs::rename(tmp.join("proxy.u8"), rd.join("proxy.u8"))?;
     std::fs::rename(tmp.join("strokes.json"), rd.join("strokes.json"))?;
     let _ = std::fs::remove_dir_all(&old);
     let _ = std::fs::remove_dir_all(&tmp);
@@ -659,6 +660,7 @@ fn valid_name(n: &str) -> ApiResult<String> {
 
 /// Write `mask.png` and the tile pyramid `tiles/` of a mask into `dir`.
 pub fn write_mask(dir: &FsPath, width: usize, height: usize, mask: &[u8]) -> Result<()> {
+    crate::adjust::write_mask_proxy(dir, width, height, mask)?;
     imageio::out::save_png8_fast(&dir.join("mask.png"), width, height, mask)?;
     let plane = Plane::from_vec(width, height, mask.iter().map(|&v| v as f32 / 255.0).collect());
     imageio::tiles::write_grey(&dir.join("tiles"), &plane, 1.0)?;

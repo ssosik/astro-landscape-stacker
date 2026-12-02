@@ -12,6 +12,7 @@ use leptos::task::spawn_local;
 use leptos_router::hooks::{use_navigate, use_params_map};
 use wasm_bindgen::JsCast;
 
+use crate::adjust::AdjustPanel;
 use crate::api::{self as http, Output};
 use crate::regions::RegionsPanel;
 use crate::upload::{is_frame, upload_file};
@@ -197,6 +198,9 @@ pub fn ProjectPage() -> impl IntoView {
     let tool = RwSignal::new(None::<Tool>);
     let gestures = RwSignal::new(None::<Gesture>);
     let on_gesture = Callback::new(move |g: Gesture| gestures.set(Some(g)));
+    // the adjustments preview (drawn by the adjust panel, shown by the viewer)
+    let canvas = NodeRef::<leptos::html::Canvas>::new();
+    let preview = RwSignal::new(None::<(usize, usize)>);
 
     let busy =
         move || project.with(|p| p.as_ref().is_some_and(|p| p.busy())) || uploading.with(Option::is_some);
@@ -414,7 +418,7 @@ pub fn ProjectPage() -> impl IntoView {
             view! {
             <section class="card">
                 <h2>"Result"</h2>
-                <Viewer pid=pid.clone() version overlays tool on_gesture/>
+                <Viewer pid=pid.clone() version overlays tool on_gesture canvas preview/>
                 <div class="row small">
                     "Download: "
                     {move || outputs.get().into_iter().map(|o| view! {
@@ -423,7 +427,8 @@ pub fn ProjectPage() -> impl IntoView {
                         </a>
                     }).collect_view()}
                 </div>
-                <RegionsPanel pid=pid2 project error overlays tool gestures/>
+                <RegionsPanel pid=pid2.clone() project error overlays tool gestures/>
+                <AdjustPanel pid=pid2 project error canvas preview/>
             </section>
         }})}
     }

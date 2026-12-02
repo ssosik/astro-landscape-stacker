@@ -530,6 +530,27 @@ Desktop (8.3 GB VM, Linux), batch03b:
   ground − sky − water.
 - Next: M4, adjustments and export.
 
+**M4 (adjustments and export): in progress.**
+- Step 1 done (the adjustment engine and the live preview):
+  - `adjust` crate (native and wasm32, no threads or I/O): normalise the stack's linear values
+    with the tiles' display stretch (`n = max(v − 0.9 bg, 0) / top`), apply the layers in
+    order through their masks in linear light, then the display curve `asinh(8n)/asinh(8)`
+    (as a 4096-entry table). With no layers it matches the viewer tiles. Settings per layer:
+    exposure (EV), black point, temperature and tint (stops, grey luminance kept), contrast
+    around a pivot (log space, on luminance, colour ratios kept), saturation, vibrance.
+  - Layers (`api::AdjustLayer`: region or whole image, on/off, settings) live in
+    `project.json`; `PUT …/adjust` replaces them.
+  - Preview proxy: `stack/proxy.bin` (2048 px long edge, f16 linear RGB and the stretch), written
+    after each stack or on first request; region masks at the same size in
+    `regions/<rid>/proxy.u8`, rewritten with every mask change.
+  - UI: an Adjustments section (add a layer for the whole image or a region; sliders, double-
+    click resets one; Reset, Remove, on/off; "Show edits" for before/after; saved half a second
+    after the last change). The preview is a canvas in the viewer over the tiles, rendered in
+    wasm: about 70 ms per change at 2048 x 1365 (245 ms before building `adjust` at opt-level 3
+    and tabling the curve).
+- Next: step 2 (per-region solo, layer order, the preview at full resolution when zoomed in),
+  step 3 (full-resolution export).
+
 **To do** (requested while testing the UI, 2026-12-01; milestone placement is tentative):
 - **Auto-resolve the stars.** Make stars come out crisp and small automatically (for example,
   deconvolution or star sharpening and size reduction on the sky layer). M4. The exact meaning
@@ -547,6 +568,10 @@ Desktop (8.3 GB VM, Linux), batch03b:
   can be applied again.
 - **Manual-changes marker** in the regions table (user, 2026-12-02): show whether a region has
   hand edits (strokes, fills, gradients, lines, combines) on top of its starting mask.
+- **Download all region masks in one bundle** (user, 2026-12-02): e.g. a ZIP of every
+  region's full-resolution `mask.png`, named after the regions.
+- **Reset button for the brush/fill Tolerance slider** (user, 2026-12-02): back to the default
+  0.10.
 - **Better water and tree detection** (user, 2026-12-02, after the M3 exit check): water
   takes in dark foreground (batch03b's bottom-left bushes) and misses rippled or darker
   reflections at some tolerances; trees aren't detected at all; the matte keys the far-left

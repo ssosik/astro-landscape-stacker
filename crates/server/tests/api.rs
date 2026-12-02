@@ -30,6 +30,40 @@ async fn call_json(app: &Router, method: &str, uri: &str, v: Option<Value>) -> (
     (s, serde_json::from_slice(&b).unwrap_or(Value::Null))
 }
 
+/// The preview proxy, region proxies and adjustment layers.
+async fn check_adjust(app: &Router, id: &str) {
+    let (s, body) = call(app, "GET", &format!("/api/projects/{id}/proxy"), Body::empty(), false).await;
+    assert_eq!(s, StatusCode::OK);
+    let n = u32::from_le_bytes(body[..4].try_into().unwrap()) as usize;
+    let info: api::ProxyInfo = serde_json::from_slice(&body[4..4 + n]).unwrap();
+    assert_eq!((info.width, info.height), (1600, 1600), "a 1600 px image is its own proxy");
+    assert_eq!(body.len(), 4 + n + 1600 * 1600 * 6);
+    assert!(info.stretch.top > 0.0);
+    let (_, p) = call_json(app, "GET", &format!("/api/projects/{id}"), None).await;
+    let rid = p["regions"][0]["id"].as_str().unwrap().to_string();
+    let (s, m) =
+        call(app, "GET", &format!("/api/projects/{id}/regions/{rid}/proxy"), Body::empty(), false).await;
+    assert_eq!((s, m.len()), (StatusCode::OK, 1600 * 1600));
+    let layers = json!([
+        {"id": "a", "params": {"exposure": 0.5}},
+        {"id": "b", "region": rid, "enabled": false, "params": {"saturation": 0.3}}
+    ]);
+    let (s, p) = call_json(app, "PUT", &format!("/api/projects/{id}/adjust"), Some(layers)).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    assert_eq!(p["adjust"][0]["params"]["exposure"], 0.5);
+    assert_eq!(p["adjust"][0]["enabled"], true, "enabled by default");
+    assert_eq!(p["adjust"][1]["params"]["contrast"], 0.0, "missing settings are no change");
+    let bad = json!([{"id": "c", "region": "nope", "params": {}}]);
+    assert_eq!(
+        call_json(app, "PUT", &format!("/api/projects/{id}/adjust"), Some(bad)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        call_json(app, "PUT", &format!("/api/projects/{id}/adjust"), Some(json!([]))).await.0,
+        StatusCode::OK
+    );
+}
+
 /// Regions on a finished stack: create from the matte, overlay tiles, rename, delete.
 async fn check_regions(app: &Router, id: &str) {
     let base = format!("/api/projects/{id}/regions");
@@ -412,6 +446,7 @@ async fn stacks_the_ci_batch_through_the_api() {
         assert_eq!(s, StatusCode::NOT_FOUND, "{bad}");
     }
     check_regions(&app, &id).await;
+    check_adjust(&app, &id).await;
 
     // a new stack rebuilds the detected regions (new version) and keeps the drawn one
     let before = call_json(&app, "GET", &format!("/api/projects/{id}"), None).await.1["regions"].clone();

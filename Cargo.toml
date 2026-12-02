@@ -12,6 +12,7 @@ publish = false
 license = "AGPL-3.0-or-later"
 
 [workspace.dependencies]
+adjust = { path = "crates/adjust" }
 api = { path = "crates/api" }
 engine = { path = "crates/engine" }
 imageio = { path = "crates/imageio" }
