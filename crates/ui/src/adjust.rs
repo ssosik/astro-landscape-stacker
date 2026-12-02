@@ -248,6 +248,7 @@ pub fn AdjustPanel(
 
     let regions =
         Memo::new(move |_| project.with(|p| p.as_ref().map(|p| p.regions.clone()).unwrap_or_default()));
+    let pid_export = pid.clone();
     let new_region = RwSignal::new(String::new());
     let add = move |_| {
         let region = Some(new_region.get_untracked()).filter(|r| !r.is_empty());
@@ -277,6 +278,11 @@ pub fn AdjustPanel(
                     {move || regions.get().into_iter().map(|r| view! { <option value=r.id.clone()>{r.name.clone()}</option> }).collect_view()}
                 </select>
                 <button class="primary" on:click=add>"Add layer"</button>
+                <span class="muted small">"Export:"</span>
+                <a class="button small" class:disabled=move || !saved.get() href=format!("/api/projects/{pid_export}/export/export.jpg") download=""
+                    title="Full resolution with the saved adjustments, as JPEG">"JPEG"</a>
+                <a class="button small" class:disabled=move || !saved.get() href=format!("/api/projects/{pid_export}/export/export.tif") download=""
+                    title="Full resolution with the saved adjustments, as a 16-bit TIFF">"16-bit TIFF"</a>
             </div>
             <Show when=move || layers.with(Vec::is_empty)>
                 <p class="muted small">"No adjustments yet. Add a layer for the whole image or for a region; layers apply in order, top first."</p>

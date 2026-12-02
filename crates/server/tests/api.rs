@@ -96,6 +96,41 @@ async fn check_adjust(app: &Router, id: &str) {
     assert!(mean(&bright) > mean(&plain) + 10.0, "{} vs {}", mean(&bright), mean(&plain));
     let solo_other = jpg(format!("/api/projects/{id}/adjusted/0/1_1.jpg?only=nope")).await;
     assert!((mean(&solo_other) - mean(&plain)).abs() < 2.0, "solo on another layer: no change");
+    // the export: full size, the same picture as the tiles, with the layers applied
+    let export = |file: &str| {
+        let (app, uri) = (app.clone(), format!("/api/projects/{id}/export/{file}"));
+        async move {
+            let resp = app.oneshot(Request::get(&uri).body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+            let cd = resp.headers()["content-disposition"].to_str().unwrap().to_string();
+            (cd, resp.into_body().collect().await.unwrap().to_bytes().to_vec())
+        }
+    };
+    let (cd, jpg_bright) = export("export.jpg").await; // exposure +1 is still set
+    assert!(cd.contains("attachment") && cd.contains("-edit.jpg"), "{cd}");
+    let bright_full =
+        zune_jpeg::JpegDecoder::new(zune_core::bytestream::ZCursor::new(jpg_bright)).decode().unwrap();
+    assert_eq!(bright_full.len(), 1600 * 1600 * 3);
+    assert_eq!(
+        call_json(app, "PUT", &format!("/api/projects/{id}/adjust"), Some(json!([]))).await.0,
+        StatusCode::OK
+    );
+    let (_, jpg_plain) = export("export.jpg").await;
+    let full = zune_jpeg::JpegDecoder::new(zune_core::bytestream::ZCursor::new(jpg_plain)).decode().unwrap();
+    // tile 1_1 of level 0 is pixels 512..1024 x 512..1024
+    let crop: Vec<u8> =
+        (512..1024).flat_map(|y| full[(y * 1600 + 512) * 3..(y * 1600 + 1024) * 3].to_vec()).collect();
+    let off = crop.iter().zip(&plain).map(|(a, b)| *a as f64 - *b as f64).sum::<f64>() / plain.len() as f64;
+    assert!(off.abs() < 1.0, "the export is the tiles' picture (offset {off:.2})");
+    assert!(mean(&bright_full) > mean(&full) + 10.0);
+    let (cd, tif) = export("export.tif").await;
+    assert!(cd.ends_with("-edit.tif\""), "{cd}");
+    assert_eq!(&tif[..4], b"II*\0", "a little-endian TIFF");
+    assert!(tif.len() > 1_000_000);
+    assert_eq!(
+        call(app, "GET", &format!("/api/projects/{id}/export/x.png"), Body::empty(), false).await.0,
+        StatusCode::NOT_FOUND
+    );
     for bad in ["adjusted/0/9_9.jpg", "adjusted/9/0_0.jpg", "adjusted/0/1_x.jpg"] {
         let s = call(app, "GET", &format!("/api/projects/{id}/{bad}"), Body::empty(), false).await.0;
         assert_eq!(s, StatusCode::NOT_FOUND, "{bad}");

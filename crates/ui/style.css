@@ -87,3 +87,6 @@ pre.log { background: #090b10; border: 1px solid var(--line); border-radius: 6px
 .adjust .sliders { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 4px 32px; margin-top: 6px; }
 .adjust .slider { display: grid; grid-template-columns: 90px 1fr 52px; align-items: center; gap: 8px; font-size: 0.85rem; }
 .adjust .slider .num { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted, #8a93a6); }
+a.button { display: inline-block; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; color: var(--fg); text-decoration: none; }
+a.button:hover { border-color: var(--accent); }
+a.button.disabled { pointer-events: none; opacity: 0.5; }

@@ -558,7 +558,18 @@ Desktop (8.3 GB VM, Linux), batch03b:
   - With no layers an adjusted tile matches the plain tile (offset 0.4 levels: rounding).
   - Per layer: ↑/↓ to reorder, Solo (this layer's effect alone, in the canvas and the tiles).
   - The display-only exposure/contrast boost now applies to the preview too.
-- Next: step 3 (full-resolution export).
+- Step 3 done (full-resolution export):
+  - `GET …/export/export.jpg` (quality 95) and `…/export/export.tif` (16-bit RGB, deflate):
+    the saved, enabled layers rendered at full resolution with the `adjust` code, in parallel
+    bands of 128 rows read from `linear.f16` and the raw masks; one export at a time. Downloads
+    as `<project>-edit.jpg|tif`. The values are what the viewer shows (display curve applied),
+    untagged (read as sRGB).
+  - With no layers the export matches the tiles (offset under 1 level); tested through the API.
+  - batch03b (7008 x 4672): JPEG 0.45 s (6.5 MB), TIFF 1.1 s (150 MB); server at 790 MB after.
+  - UI: "Export: JPEG | 16-bit TIFF" links in the Adjustments header, disabled while an edit is
+    unsaved.
+- Next: step 4 (tone curve, HSL by hue band, gentle denoise and sharpen), then step 5 (sky:
+  gradient removal, starless processing, colour stretch, star reduction).
 
 **To do** (requested while testing the UI, 2026-12-01; milestone placement is tentative):
 - **Auto-resolve the stars.** Make stars come out crisp and small automatically (for example,
@@ -599,6 +610,9 @@ Desktop (8.3 GB VM, Linux), batch03b:
   reduction: shrink and dim stars by an amount. Builds on the starless/star split above
   (the M1 star detection gives positions and sizes; a morphological or PSF-based shrink, then
   recombine).
+- **Colour management of the export**: the stack's working primaries come from its source (e.g.
+  the DxO export's profile), but the export is tagged as nothing (read as sRGB), like the
+  viewer. Convert to sRGB / Display P3 / the source profile and embed an ICC profile.
 - **Better water and tree detection** (user, 2026-12-02, after the M3 exit check): water
   takes in dark foreground (batch03b's bottom-left bushes) and misses rippled or darker
   reflections at some tolerances; trees aren't detected at all; the matte keys the far-left

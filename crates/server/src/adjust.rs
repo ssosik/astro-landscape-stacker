@@ -24,6 +24,9 @@ use engine::Image;
 use crate::AppState;
 use crate::api::{ApiError, ApiResult, conflict, internal, not_found};
 
+/// Serialises exports (each holds the whole output in memory).
+static EXPORTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Serialises writing files created on first request (proxy, linear stack, raw masks).
 static GENERATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -103,6 +106,50 @@ pub fn ensure_proxy(stack: &FsPath) -> Result<std::path::PathBuf> {
         write_proxy(stack, &img, &stretch)?;
     }
     Ok(path)
+}
+
+/// The full-resolution image with the saved adjustment layers: `export.jpg` or `export.tif`
+/// (16-bit), as a download named after the project. Display values, as the viewer shows them.
+async fn export(State(s): State<AppState>, Path((id, file)): Path<(String, String)>) -> ApiResult<Response> {
+    let p = s.store.get(&id).map_err(not_found)?;
+    if !p.job.as_ref().is_some_and(|j| j.state == api::JobState::Done) {
+        return Err(conflict("no finished stack"));
+    }
+    let tiff = match file.as_str() {
+        "export.jpg" => false,
+        "export.tif" => true,
+        _ => return Err(not_found("export.jpg or export.tif")),
+    };
+    let stack = s.store.stack_dir(&id).map_err(internal)?;
+    let regions = crate::regions::regions_dir(&s.store, &id).map_err(internal)?;
+    let layers: Vec<api::AdjustLayer> = p.adjust.into_iter().filter(|l| l.enabled).collect();
+    let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
+        let _g = EXPORTING.lock().unwrap_or_else(|e| e.into_inner());
+        let (w, h, out) = render_full(&stack, &regions, &layers)?;
+        let tmp = tempfile::Builder::new().prefix(".export").tempfile_in(&stack)?;
+        if tiff {
+            let data: Vec<u16> = out.iter().map(|&v| (v * 65535.0 + 0.5) as u16).collect();
+            drop(out);
+            imageio::out::save_tiff16_rgb(tmp.path(), w, h, &data)?;
+        } else {
+            let data: Vec<u8> = out.iter().map(|&v| (v * 255.0 + 0.5) as u8).collect();
+            drop(out);
+            imageio::out::save_jpeg(tmp.path(), w, h, &data, 95)?;
+        }
+        Ok(std::fs::read(tmp.path())?)
+    })
+    .await
+    .map_err(internal)?
+    .map_err(internal)?;
+    let stem: String = p
+        .name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let (mime, ext) = if tiff { ("image/tiff", "tif") } else { ("image/jpeg", "jpg") };
+    let disposition = format!("attachment; filename=\"{stem}-edit.{ext}\"");
+    Ok(([(header::CONTENT_TYPE, mime.to_string()), (header::CONTENT_DISPOSITION, disposition)], bytes)
+        .into_response())
 }
 
 async fn proxy(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
@@ -230,6 +277,49 @@ async fn region_proxy(
         .into_response())
 }
 
+/// The whole image with `layers` applied: `(width, height, display values interleaved)`,
+/// rendered in parallel bands of rows.
+pub fn render_full(
+    stack: &FsPath,
+    regions: &FsPath,
+    layers: &[api::AdjustLayer],
+) -> Result<(usize, usize, Vec<f32>)> {
+    use rayon::prelude::*;
+    let linear = ensure_linear(stack)?;
+    let (w, h) = {
+        use std::io::Read;
+        let mut head = [0u8; 16];
+        std::fs::File::open(&linear)?.read_exact(&mut head)?;
+        (
+            u32::from_le_bytes(head[4..8].try_into()?) as usize,
+            u32::from_le_bytes(head[8..12].try_into()?) as usize,
+        )
+    };
+    let stretch = read_proxy_info(stack)?.stretch;
+    let masks: Vec<Option<std::path::PathBuf>> = layers
+        .iter()
+        .map(|l| l.region.as_ref().map(|r| ensure_mask_u8(&regions.join(r))).transpose())
+        .collect::<Result<_>>()?;
+    const BAND: usize = 128;
+    let mut out = vec![0f32; w * h * 3];
+    out.par_chunks_mut(w * BAND * 3).enumerate().try_for_each(|(b, chunk)| -> Result<()> {
+        let (y0, y1) = (b * BAND, ((b + 1) * BAND).min(h));
+        let (_, rgb) = read_linear_block(&linear, 0, y0, w, y1)?;
+        let bands: Vec<Option<Vec<u8>>> = masks
+            .iter()
+            .map(|m| m.as_ref().map(|p| read_mask_block(p, w, 0, y0, w, y1)).transpose())
+            .collect::<Result<_>>()?;
+        let parts: Vec<adjust::Layer> = layers
+            .iter()
+            .zip(&bands)
+            .map(|(l, m)| adjust::Layer { params: l.params, mask: m.as_deref() })
+            .collect();
+        adjust::render(&rgb, 0, &stretch, &parts, chunk);
+        Ok(())
+    })?;
+    Ok((w, h, out))
+}
+
 /// Render one adjusted tile; `None` when the level or tile is outside the pyramid.
 fn render_tile(
     stack: &FsPath,
@@ -333,6 +423,7 @@ fn render_tile(
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/projects/{id}/adjusted/{level}/{tile}", get(adjusted_tile))
+        .route("/api/projects/{id}/export/{file}", get(export))
         .route("/api/projects/{id}/adjust", put(put_adjust))
         .route("/api/projects/{id}/proxy", get(proxy))
         .route("/api/projects/{id}/regions/{rid}/proxy", get(region_proxy))

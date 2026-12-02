@@ -137,6 +137,18 @@ pub fn read_png_gray(path: &Path) -> Result<Plane<f32>> {
     Ok(Plane::from_vec(w, h, vals[..w * h].to_vec()))
 }
 
+/// JPEG of interleaved 8-bit RGB.
+pub fn save_jpeg(path: &Path, w: usize, h: usize, data: &[u8], quality: u8) -> Result<()> {
+    anyhow::ensure!(w <= 65535 && h <= 65535, "JPEG is limited to 65535 px a side");
+    jpeg_encoder::Encoder::new_file(path, quality)?.encode(
+        data,
+        w as u16,
+        h as u16,
+        jpeg_encoder::ColorType::Rgb,
+    )?;
+    Ok(())
+}
+
 /// 8-bit greyscale PNG.
 pub fn save_png8(path: &Path, w: usize, h: usize, data: &[u8]) -> Result<()> {
     write_png(path, w, h, png::BitDepth::Eight, data, png::Compression::Balanced)
@@ -182,6 +194,16 @@ pub fn save_tiff(path: &Path, img: &Image, space: &OutSpace) -> Result<()> {
         im.encoder().write_tag(Tag::IccProfile, &profile[..])?;
     }
     im.write_data(&data).with_context(|| format!("writing {}", path.display()))?;
+    Ok(())
+}
+
+/// 16-bit RGB TIFF of interleaved samples (no colour profile: read as sRGB).
+pub fn save_tiff16_rgb(path: &Path, w: usize, h: usize, data: &[u16]) -> Result<()> {
+    let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
+    let mut enc =
+        TiffEncoder::new(BufWriter::new(file))?.with_compression(Compression::Deflate(DeflateLevel::Fast));
+    enc.write_image::<colortype::RGB16>(w as u32, h as u32, data)
+        .with_context(|| format!("writing {}", path.display()))?;
     Ok(())
 }
 

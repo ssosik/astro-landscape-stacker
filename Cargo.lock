@@ -1737,6 +1737,7 @@ dependencies = [
  "imageio",
  "jpeg-encoder",
  "png",
+ "rayon",
  "serde",
  "serde_json",
  "tempfile",
