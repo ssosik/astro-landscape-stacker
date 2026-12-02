@@ -622,7 +622,38 @@ Desktop (8.3 GB VM, Linux), batch03b:
   a 75 px margin; a full-resolution tile matches the export with these settings (API test).
   The preview caches the fields per star separation (first use ~0.4 s). Fine-scale noise and
   sharpening are below a preview pixel at fit: they show zoomed in and in the export.
-- Next: the M4 exit check (reproduce the batch03b PhotoLab edit, red horizon included).
+- Local contrast's radius raised to 100 px (Milky Way dust lanes): its base is now the fast
+  guided filter (He & Sun 2015), coefficients computed once on the proxy (`detail::Coarse`,
+  cached by the server per stack and star separation) and applied at full resolution, so the
+  radius needs no tile margin (the margin is now 3 × the colour blur, 8 px) and the preview,
+  tiles and export share it.
+- M4 exit check, first pass (2026-12-02), against `A7400472-processed_DxO.tif`, with slider
+  values fitted through the API (export, rotate the target back 3.2°, CIELAB per region):
+  - Sky exposure −1.52, black 0.028, contrast −0.10, saturation −0.14, vibrance +0.42, local
+    contrast 0.75, noise and colour noise 0.5; ground exposure +0.62, tint −0.30, contrast
+    −0.17, saturation +0.39, vibrance +0.21; water exposure +0.44, saturation +0.30; stars
+    separated at brightness −1.5 (else they come back 1.5 stops too bright against the sky).
+  - Mean ΔE over 32 px blocks: sky 1.6, ground 2.9, water 1.9. Sky structure (target / ours)
+    at 4–16, 16–64, 64–256 px: 0.85, 0.95, 1.06 (before the radius change local contrast
+    could not pass 0.77 at 64–256).
+  - Found: a bright rim along the treeline and the far ridge. Sky and ground masks share a
+    ~25 px soft ramp; with the layers 2 stops apart, sky-coloured pixels in the ramp took
+    much of the ground's exposure (L 117 between sky 95 and ground 50).
+- Edge-aware region masks for adjustments (`adjust::refine`): a fast guided filter (window
+  sigma 16 px, eps 0.02, statistics at 1/4 size) of the drawn mask, steered by the stack's
+  log brightness, weighted by how soft the drawn mask is (`√(4r(1−r))`: solid parts are kept,
+  else the sky's own gradient leaks the other region's settings in). Linear in the mask, so
+  sky and ground stay complementary. The server writes `refined.u8` and `refined-proxy.u8`
+  lazily (first mask 0.7 s with the guide, which is cached per stack) and rewrites them when
+  the mask or the stack is newer; tiles, export and the preview use them; overlays and
+  editing keep the drawn mask.
+  - batch03b with the exit-check settings: the skyline's bright rim, measured against
+    PhotoLab's own edge brightening (peak within 15 px of the edge minus the sky 30–40 px
+    above), drops from a median excess of 10 L (0–255) to 3 (p90 15.6 → 11.8). The rest is
+    mostly at the distant mountain on the right, about as bright as the sky there, which a
+    brightness guide cannot separate (a colour guide might).
+- Next: the red band above the right horizon (PhotoLab's sky file had a gradient at
+  saturation −100 and a red hue mask at +1.3 EV there), then repeat the exit check visually.
 - Earlier order after the survey (`docs/editor-survey.md`): sky background (done above), the
   starless/stars split (neutral background, gradient
   fit on the sky only), the starless/stars split from our own star detection (star

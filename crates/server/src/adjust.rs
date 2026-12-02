@@ -1,11 +1,16 @@
 //! Adjustment layers (milestone M4) and the preview proxy: a reduced copy of the stack in
-//! linear light (`stack/proxy.bin`) and of each region's mask (`regions/<rid>/proxy.u8`), so the
-//! browser can render adjustments live with the same code as the export (`adjust` crate).
+//! linear light (`stack/proxy.bin`) and of each region's mask as adjustments use it
+//! (`regions/<rid>/refined-proxy.u8`), so the browser can render adjustments live with the same
+//! code as the export (`adjust` crate).
+//!
+//! Adjustments use edge-aware masks (`adjust::refine`): `regions/<rid>/refined.u8`, made from
+//! the drawn mask (`mask.u8`) and the stack, rewritten when either is newer. Overlays and
+//! editing keep the drawn mask.
 //!
 //! When zoomed in past the proxy, the viewer asks for adjusted tiles (`…/adjusted/{level}/…`),
 //! rendered here from `stack/linear.f16` (the full stack, 16-byte header `ALF1`, width,
-//! height, then f16 linear RGB) and the regions' raw masks (`regions/<rid>/mask.u8`), reading
-//! only the rows and columns a tile covers.
+//! height, then f16 linear RGB) and the refined masks, reading only the rows and columns a
+//! tile covers.
 //!
 //! `proxy.bin` is a little-endian u32 header length, the header (`api::ProxyInfo` as JSON),
 //! then `width * height * 3` little-endian f16 linear values, interleaved RGB.
@@ -159,6 +164,39 @@ pub fn ensure_proxy(stack: &FsPath) -> Result<std::path::PathBuf> {
     Ok(path)
 }
 
+/// A region's mask as adjustments use it: edge-aware (`adjust::refine`), `refined.u8` at full
+/// resolution and `refined-proxy.u8` at the proxy's size, rewritten when the mask or the stack
+/// is newer.
+fn ensure_refined(stack: &FsPath, rd: &FsPath) -> Result<std::path::PathBuf> {
+    static REFINE: Mutex<()> = Mutex::new(());
+    let raw = ensure_mask_u8(rd)?;
+    let linear = ensure_linear(stack)?;
+    let _g = REFINE.lock().unwrap_or_else(|e| e.into_inner());
+    let path = rd.join("refined.u8");
+    let mtime = |p: &FsPath| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let fresh = match (mtime(&path), mtime(&rd.join("refined-proxy.u8"))) {
+        (Some(a), Some(b)) => {
+            let t = a.min(b);
+            mtime(&raw).is_some_and(|m| t >= m) && mtime(&linear).is_some_and(|m| t >= m)
+        }
+        _ => false,
+    };
+    if !fresh {
+        let g = guide(stack)?;
+        let (values, guide) = (&g.0, &g.1);
+        let mask = std::fs::read(&raw)?;
+        anyhow::ensure!(mask.len() == guide.w * guide.h, "mask size");
+        let refined = guide.refine(values, &mask);
+        let tmp = rd.join(".refined-proxy.u8.tmp");
+        std::fs::write(&tmp, mask_proxy(guide.w, guide.h, &refined))?;
+        std::fs::rename(&tmp, rd.join("refined-proxy.u8"))?;
+        let tmp = rd.join(".refined.u8.tmp");
+        std::fs::write(&tmp, refined)?;
+        std::fs::rename(&tmp, &path)?;
+    }
+    Ok(path)
+}
+
 /// The star layer of a stack, written from `stack.tif` and its matte if the stack predates it.
 pub fn ensure_stars(stack: &FsPath) -> Result<std::path::PathBuf> {
     let _g = GENERATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -216,6 +254,59 @@ async fn export(State(s): State<AppState>, Path((id, file)): Path<(String, Strin
     let disposition = format!("attachment; filename=\"{stem}-edit.{ext}\"");
     Ok(([(header::CONTENT_TYPE, mime.to_string()), (header::CONTENT_DISPOSITION, disposition)], bytes)
         .into_response())
+}
+
+/// The image's guide for edge-aware masks (`adjust::refine`): log normalised brightness at full
+/// resolution, and its statistics; the last stack's is kept.
+fn guide(stack: &FsPath) -> Result<Arc<(Vec<f32>, adjust::refine::Guide)>> {
+    type Entry = (std::path::PathBuf, std::time::SystemTime, Arc<(Vec<f32>, adjust::refine::Guide)>);
+    static CACHE: Mutex<Option<Entry>> = Mutex::new(None);
+    let linear = ensure_linear(stack)?;
+    let mtime = std::fs::metadata(&linear)?.modified()?;
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((p, t, g)) = cache.as_ref()
+        && *p == linear
+        && *t == mtime
+    {
+        return Ok(g.clone());
+    }
+    *cache = None; // free the old one first
+    let (w, h) = linear_size(&linear)?;
+    let st = read_proxy_info(stack)?.stretch;
+    let off = st.bg.map(|b| b * 0.9);
+    let inv = 1.0 / st.top.max(1e-12);
+    let mut values = Vec::with_capacity(w * h);
+    for y0 in (0..h).step_by(256) {
+        let (_, rgb) = read_linear_block(&linear, 0, y0, w, (y0 + 256).min(h))?;
+        values.extend(
+            rgb.as_chunks::<3>()
+                .0
+                .iter()
+                .map(|c| adjust::refine::guide_value([0, 1, 2].map(|k| (c[k] - off[k]).max(0.0) * inv))),
+        );
+    }
+    let g = adjust::refine::Guide::new(&values, w, h);
+    let entry = Arc::new((values, g));
+    *cache = Some((linear, mtime, entry.clone()));
+    Ok(entry)
+}
+
+/// The width and height in a linear file's header.
+fn linear_size(path: &FsPath) -> Result<(usize, usize)> {
+    use std::io::Read;
+    let mut head = [0u8; 16];
+    std::fs::File::open(path)?.read_exact(&mut head)?;
+    Ok((
+        u32::from_le_bytes(head[4..8].try_into()?) as usize,
+        u32::from_le_bytes(head[8..12].try_into()?) as usize,
+    ))
+}
+
+/// A mask area-averaged to the proxy size.
+fn mask_proxy(w: usize, h: usize, mask: &[u8]) -> Vec<u8> {
+    let (pw, ph) = proxy_size(w, h);
+    let small = engine::resize::area_by(w, h, pw, ph, |i| mask[i] as f32);
+    small.data.iter().map(|&v| (v + 0.5).clamp(0.0, 255.0) as u8).collect()
 }
 
 async fn proxy(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
@@ -402,14 +493,11 @@ async fn region_proxy(
         return Err(not_found(format!("no region {rid}")));
     }
     let rd = crate::regions::regions_dir(&s.store, &id).map_err(internal)?.join(&rid);
+    let stack = s.store.stack_dir(&id).map_err(internal)?;
+    // the edge-aware mask, as tiles and the export use it
     let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
-        let path = rd.join("proxy.u8");
-        if !path.is_file() {
-            let m = imageio::out::read_png_gray(&rd.join("mask.png"))?;
-            let bytes: Vec<u8> = m.data.iter().map(|&v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8).collect();
-            write_mask_proxy(&rd, m.width, m.height, &bytes)?;
-        }
-        Ok(std::fs::read(path)?)
+        ensure_refined(&stack, &rd)?;
+        Ok(std::fs::read(rd.join("refined-proxy.u8"))?)
     })
     .await
     .map_err(internal)?
@@ -425,19 +513,11 @@ pub fn render_full(stack: &FsPath, regions: &FsPath, edits: &Edits) -> Result<(u
     let layers = edits.layers.as_slice();
     let linear = ensure_linear(stack)?;
     let stars = if edits.stars.separate { Some(ensure_stars(stack)?) } else { None };
-    let (w, h) = {
-        use std::io::Read;
-        let mut head = [0u8; 16];
-        std::fs::File::open(&linear)?.read_exact(&mut head)?;
-        (
-            u32::from_le_bytes(head[4..8].try_into()?) as usize,
-            u32::from_le_bytes(head[8..12].try_into()?) as usize,
-        )
-    };
+    let (w, h) = linear_size(&linear)?;
     let stretch = read_proxy_info(stack)?.stretch;
     let masks: Vec<Option<std::path::PathBuf>> = layers
         .iter()
-        .map(|l| l.region.as_ref().map(|r| ensure_mask_u8(&regions.join(r))).transpose())
+        .map(|l| l.region.as_ref().map(|r| ensure_refined(stack, &regions.join(r))).transpose())
         .collect::<Result<_>>()?;
     // strips of rows, rendered with a margin when a layer looks at neighbours (detail)
     let parts0: Vec<adjust::Layer> =
@@ -576,7 +656,7 @@ fn render_tile(
             None => None,
             Some(rid) => {
                 let rd = regions.join(rid);
-                let m = read_mask_block(&ensure_mask_u8(&rd)?, info.width, x0, y0, x1, y1)?;
+                let m = read_mask_block(&ensure_refined(stack, &rd)?, info.width, x0, y0, x1, y1)?;
                 Some(
                     boxes
                         .iter()
@@ -716,9 +796,7 @@ pub fn write_linear(stack: &FsPath, img: &Image) -> Result<()> {
 
 /// `<dir>/proxy.u8`: a mask area-averaged to the proxy size.
 pub fn write_mask_proxy(dir: &FsPath, w: usize, h: usize, mask: &[u8]) -> Result<()> {
-    let (pw, ph) = proxy_size(w, h);
-    let small = engine::resize::area_by(w, h, pw, ph, |i| mask[i] as f32);
-    let bytes: Vec<u8> = small.data.iter().map(|&v| (v + 0.5).clamp(0.0, 255.0) as u8).collect();
+    let bytes = mask_proxy(w, h, mask);
     let tmp = dir.join(".proxy.u8.tmp");
     std::fs::write(&tmp, bytes)?;
     std::fs::rename(tmp, dir.join("proxy.u8"))?;
