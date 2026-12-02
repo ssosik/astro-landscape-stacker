@@ -94,3 +94,33 @@ a.button.disabled { pointer-events: none; opacity: 0.5; }
 .adjust .own { border-top: 1px dashed var(--line); margin-top: 6px; padding-top: 6px; }
 .adjust .background { margin-top: 6px; gap: 8px; align-items: center; }
 .adjust .slider.inline { display: inline-grid; grid-template-columns: auto 140px 40px; }
+
+/* collapsible sections */
+details.card > summary { cursor: pointer; list-style: none; }
+details.card > summary::-webkit-details-marker { display: none; }
+details.card > summary::before { content: "▸ "; color: var(--muted, #8a93a6); }
+details.card[open] > summary::before { content: "▾ "; }
+details.card[open] > summary { margin-bottom: 10px; }
+h2.inline, h3.inline { display: inline; margin: 0; }
+.settings-box { margin: 0 0 10px; }
+.settings-box > summary { cursor: pointer; color: var(--muted, #8a93a6); }
+.regions-box { margin-top: 12px; }
+.regions-box > summary { cursor: pointer; }
+
+/* result: viewer and regions on the left, adjustments on the right */
+.result-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
+.result-side { position: sticky; top: 8px; max-height: calc(100vh - 16px); overflow-y: auto; border-left: 1px solid var(--line); padding-left: 14px; }
+.result-side .adjust { margin-top: 0; border-top: none; padding-top: 0; }
+.result-side .sliders { grid-template-columns: 1fr; }
+.result-side .slider { grid-template-columns: 92px 1fr 50px; }
+.result-side .background { flex-wrap: wrap; }
+.result-side .slider.inline { display: grid; grid-template-columns: 92px 1fr 50px; width: 100%; }
+.result-side .layer .row { flex-wrap: wrap; }
+.tabs { display: flex; flex-wrap: wrap; gap: 4px; margin: 10px 0 6px; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+.tabs button { font-size: 0.85rem; padding: 3px 9px; }
+.tabs button.off { opacity: 0.5; text-decoration: line-through; }
+.add-layer { margin-bottom: 6px; }
+@media (max-width: 1000px) {
+  .result-grid { grid-template-columns: 1fr; }
+  .result-side { position: static; max-height: none; border-left: none; padding-left: 0; }
+}

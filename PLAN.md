@@ -606,7 +606,8 @@ Desktop (8.3 GB VM, Linux), batch03b:
   star layer, process the starless layer, then add the stars back. Gradient removal and colour
   stretching then don't bloat or tint the stars. M4; the star layer comes from the star
   detection that M1 already does.
-- **Remove the sky gradient.** Automatic background fit on the starless sky (light pollution,
+- ~~**Remove the sky gradient.**~~ Done (confirmed by the user, 2026-12-02): the Sky
+  background fit per layer (M4). Automatic background fit on the starless sky (light pollution,
   twilight glow), subtracted or divided out. This is the plan's "background flatten", made
   automatic. M4.
 - **Stretch the sky colours.** A colour-preserving stretch and saturation boost for the
@@ -623,7 +624,7 @@ Desktop (8.3 GB VM, Linux), batch03b:
   selection sliders for feathering, sensitivity, hue, colour, brightness and texture. Use
   case: the water has light and dark parts; clicking a bright part of the water should add the
   bright water.
-- **Collapsible Regions section** (user, 2026-12-02): put the regions panel in an expander that
+- ~~**Collapsible Regions section**~~ Done with the layout reorganisation (2026-12-02): put the regions panel in an expander that
   can be minimised, so the adjustment sliders sit right under the image.
 - ~~**Survey other astro editors' tools**~~ Done (2026-12-02): `docs/editor-survey.md`
   (Siril, PixInsight, GHS, GraXpert, Seti Astro Suite Pro, RC Astro, JR macros, AstroWizard,
@@ -645,7 +646,12 @@ Desktop (8.3 GB VM, Linux), batch03b:
   ticks or unticks every region's show checkbox.
 - **Halo between trees/horizon and sky** (user, 2026-12-02): improve the transition band where
   the treeline and horizon meet the sky (the soft matte edge shows as a halo after edits).
-- **Reorganise the project page layout** (user, 2026-12-02):
+- ~~**Reorganise the project page layout**~~ Done (2026-12-02): Frames and Stack (with Settings
+  inside) are collapsible and fold once a stack is finished (Stack opens again while one
+  runs); the result is two columns, the viewer and a collapsible Regions section on the left,
+  the adjustments in a sticky side panel on the right with tabs (Stretch, then one per layer
+  in the order they apply) and the sliders stacked vertically; one column below 1000 px. The
+  request was:
   1. Move Settings into the Stack section, and make that section collapsible.
   2. Make the Frames section collapsible.
   3. Once a stack is complete, collapse the Stack and Frames sections.

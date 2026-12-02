@@ -192,6 +192,24 @@ pub fn ProjectPage() -> impl IntoView {
         })
     });
 
+    // Frames and Stack fold away once there is a finished stack (on opening the project or when a
+    // stack finishes); Stack opens again while a stack runs
+    let frames_open = RwSignal::new(true);
+    let stack_open = RwSignal::new(true);
+    Effect::new(move |prev: Option<Option<f64>>| {
+        let finished = done.with(|d| d.as_ref().map(|d| d.1));
+        if finished.is_some() && prev.flatten() != finished {
+            frames_open.set(false);
+            stack_open.set(false);
+        }
+        finished
+    });
+    Effect::new(move |_| {
+        if project.with(|p| p.as_ref().is_some_and(|p| p.busy())) {
+            stack_open.set(true);
+        }
+    });
+
     // regions drawn over the viewer (set by the regions panel)
     let overlays = RwSignal::new(Vec::<Overlay>::new());
     // the region tool (chosen in the regions panel) and the gestures made with it in the viewer
@@ -366,8 +384,16 @@ pub fn ProjectPage() -> impl IntoView {
         })}
 
         // ---- frames
-        <section class="card" on:dragover=|ev: leptos::ev::DragEvent| ev.prevent_default() on:drop=on_drop>
-            <h2>"Frames"</h2>
+        <details class="card" prop:open=move || frames_open.get()
+            on:toggle=move |ev| frames_open.set(event_target::<web_sys::HtmlDetailsElement>(&ev).open())
+            on:dragover=|ev: leptos::ev::DragEvent| ev.prevent_default() on:drop=on_drop>
+            <summary>
+                <h2 class="inline">"Frames"</h2>
+                <span class="muted small">{move || frames.with(|f| {
+                    let n = f.iter().filter(|x| x.complete).count();
+                    format!(" {n} frame{} · {}", if n == 1 { "" } else { "s" }, fmt::bytes(f.iter().map(|x| x.size).sum()))
+                })}</span>
+            </summary>
             <div class="row">
                 <label class="button">
                     "Add files…"
@@ -386,12 +412,16 @@ pub fn ProjectPage() -> impl IntoView {
                 </div>
             })}
             <FrameTable frames project save_settings delete_frame busy/>
-        </section>
+        </details>
 
         // ---- settings and stacking
-        {move || project.get().map(|p| view! { <SettingsForm settings=p.settings.clone() save_settings busy/> })}
-        <section class="card">
-            <h2>"Stack"</h2>
+        <details class="card" prop:open=move || stack_open.get()
+            on:toggle=move |ev| stack_open.set(event_target::<web_sys::HtmlDetailsElement>(&ev).open())>
+            <summary>
+                <h2 class="inline">"Stack"</h2>
+                <span class="muted small">{move || project.get().map(|p| format!(" {}", job_label(&p).1))}</span>
+            </summary>
+            {move || project.get().map(|p| view! { <SettingsForm settings=p.settings.clone() save_settings busy/> })}
             <div class="row">
                 <button class="primary" on:click=stack disabled=busy>"Stack"</button>
                 {move || project.get().and_then(|p| p.job).map(|j| {
@@ -409,7 +439,7 @@ pub fn ProjectPage() -> impl IntoView {
                 <summary>{move || format!("Log ({} lines)", log.with(Vec::len))}</summary>
                 <pre class="log">{move || log.get().join("\n")}</pre>
             </details>
-        </section>
+        </details>
 
         // ---- result
         // rebuilt only when a new stack finishes, not on every project refresh (which would reset
@@ -417,19 +447,28 @@ pub fn ProjectPage() -> impl IntoView {
         {move || done.get().map(|(pid, version)| {
             let pid2 = pid.clone();
             view! {
-            <section class="card">
+            <section class="card result">
                 <h2>"Result"</h2>
-                <Viewer pid=pid.clone() version overlays tool on_gesture canvas preview adjusted/>
-                <div class="row small">
-                    "Download: "
-                    {move || outputs.get().into_iter().map(|o| view! {
-                        <a href=format!("/api/projects/{}/outputs/{}", pid, o.name) download="">
-                            {format!("{} ({})", o.name, fmt::bytes(o.size))}
-                        </a>
-                    }).collect_view()}
+                <div class="result-grid">
+                    <div class="result-main">
+                        <Viewer pid=pid.clone() version overlays tool on_gesture canvas preview adjusted/>
+                        <div class="row small">
+                            "Download: "
+                            {move || outputs.get().into_iter().map(|o| view! {
+                                <a href=format!("/api/projects/{}/outputs/{}", pid, o.name) download="">
+                                    {format!("{} ({})", o.name, fmt::bytes(o.size))}
+                                </a>
+                            }).collect_view()}
+                        </div>
+                        <details class="regions-box" open>
+                            <summary><h3 class="inline">"Regions"</h3><span class="muted small">" and the tools to edit them"</span></summary>
+                            <RegionsPanel pid=pid2.clone() project error overlays tool gestures/>
+                        </details>
+                    </div>
+                    <aside class="result-side">
+                        <AdjustPanel pid=pid2 project error canvas preview adjusted/>
+                    </aside>
                 </div>
-                <RegionsPanel pid=pid2.clone() project error overlays tool gestures/>
-                <AdjustPanel pid=pid2 project error canvas preview adjusted/>
             </section>
         }})}
     }
@@ -443,9 +482,8 @@ fn SettingsForm(
 ) -> impl IntoView {
     let s = settings;
     view! {
-        <section class="card">
-            <details>
-                <summary><h2 class="inline">"Settings"</h2></summary>
+        <details class="settings-box">
+                <summary>"Settings"</summary>
                 <div class="settings">
                     {number_input("Rejection (σ)", "Samples further than this many robust sigmas from the median are rejected (planes, satellites)",
                         s.kappa as f64, "0.1", busy, move |v| save_settings(Box::new(move |s| s.kappa = v as f32)))}
@@ -466,8 +504,7 @@ fn SettingsForm(
                         "Hard mask (1.5 px feather)"
                     </label>
                 </div>
-            </details>
-        </section>
+        </details>
     }
 }
 

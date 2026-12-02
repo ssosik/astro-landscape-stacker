@@ -302,9 +302,12 @@ pub fn AdjustPanel(
         Memo::new(move |_| project.with(|p| p.as_ref().map(|p| p.regions.clone()).unwrap_or_default()));
     let pid_export = pid.clone();
     let new_region = RwSignal::new(String::new());
+    // the open tab: a layer's id, or `None` for the stretch
+    let tab = RwSignal::new(None::<String>);
     let add = move |_| {
         let region = Some(new_region.get_untracked()).filter(|r| !r.is_empty());
         let id = format!("{:x}", (js_sys::Math::random() * 1e12) as u64);
+        tab.set(Some(id.clone()));
         layers.update(|ls| {
             ls.push(AdjustLayer { id, region, enabled: true, params: Params::default(), tone: None })
         });
@@ -366,25 +369,43 @@ pub fn AdjustPanel(
                     " Show edits"
                 </label>
                 <span class="muted small">{move || if proxy.with_value(Option::is_none) && loaded.get() == 0 { "loading the preview…" } else if saved.get() && saved_tone.get() { "" } else { "saving…" }}</span>
-                <span class="spacer"></span>
-                <select on:change=move |ev| new_region.set(event_target_value(&ev))>
-                    <option value="">"Whole image"</option>
-                    {move || regions.get().into_iter().map(|r| view! { <option value=r.id.clone()>{r.name.clone()}</option> }).collect_view()}
-                </select>
-                <button class="primary" on:click=add>"Add layer"</button>
-                <span class="muted small">"Export:"</span>
+            </div>
+            <div class="row small">
+                <span class="muted">"Export:"</span>
                 <a class="button small" class:disabled=move || !(saved.get() && saved_tone.get()) href=format!("/api/projects/{pid_export}/export/export.jpg") download=""
                     title="Full resolution with the saved adjustments, as JPEG">"JPEG"</a>
                 <a class="button small" class:disabled=move || !(saved.get() && saved_tone.get()) href=format!("/api/projects/{pid_export}/export/export.tif") download=""
                     title="Full resolution with the saved adjustments, as a 16-bit TIFF">"16-bit TIFF"</a>
             </div>
-            <div class="layer stretch">
+            // one tab for the stretch and one per layer (in the order they apply)
+            <div class="tabs">
+                <button class:active=move || tab.get().is_none() on:click=move |_| tab.set(None)
+                    title="The stretch to display values, for the whole image">"Stretch"</button>
+                <For each=move || layers.get() key=|l| (l.id.clone(), l.region.clone(), l.enabled) let:l>
+                    {
+                        let id = l.id.clone();
+                        let id2 = id.clone();
+                        view! {
+                            <button class:active=move || tab.get().as_ref() == Some(&id) class:off=!l.enabled
+                                on:click=move |_| tab.set(Some(id2.clone()))>{region_name(&l.region)}</button>
+                        }
+                    }
+                </For>
+            </div>
+            <div class="row small add-layer">
+                <select on:change=move |ev| new_region.set(event_target_value(&ev)) title="The region the new layer adjusts">
+                    <option value="">"Whole image"</option>
+                    {move || regions.get().into_iter().map(|r| view! { <option value=r.id.clone()>{r.name.clone()}</option> }).collect_view()}
+                </select>
+                <button class="primary small" on:click=add>"+ Layer"</button>
+            </div>
+            <div class="layer stretch" style:display=move || if tab.get().is_none() { "block" } else { "none" }>
                 <StretchControls tone=tone set=Callback::new(move |t| tone.set(t)) key="global".to_string()
                     title="Stretch" help="From linear light to display values, after the layers; a layer can have its own"/>
+                <Show when=move || layers.with(Vec::is_empty)>
+                    <p class="muted small">"No layers yet. Add one for the whole image or for a region; layers apply in order, first tab first."</p>
+                </Show>
             </div>
-            <Show when=move || layers.with(Vec::is_empty)>
-                <p class="muted small">"No adjustments yet. Add a layer for the whole image or for a region; layers apply in order, top first."</p>
-            </Show>
             <For each=move || layers.get() key=|l| l.id.clone() let:l>
                 {
                     let id = l.id.clone();
@@ -403,8 +424,12 @@ pub fn AdjustPanel(
                     let (w1, w2, w3) = (with.clone(), with.clone(), with.clone());
                     let (g1, g2) = (get.clone(), get.clone());
                     let rm = l.id.clone();
+                    let shown = {
+                        let id = l.id.clone();
+                        move || if tab.get().as_ref() == Some(&id) { "block" } else { "none" }
+                    };
                     view! {
-                        <div class="layer">
+                        <div class="layer" style:display=shown>
                             <div class="row">
                                 <input type="checkbox" title="On / off" prop:checked=move || g1().is_some_and(|x| x.enabled)
                                     on:change=move |ev| { let on = event_target_checked(&ev); w1(&|x| x.enabled = on) }/>
@@ -420,7 +445,7 @@ pub fn AdjustPanel(
                                     title="Show only this layer's effect"
                                     on:click={let id = l.id.clone(); move |_| solo.update(|s| *s = if s.as_ref() == Some(&id) { None } else { Some(id.clone()) })}>"Solo"</button>
                                 <button class="small" title="Reset every setting" on:click=move |_| w2(&|x| x.params = Params::default())>"Reset"</button>
-                                <button class="small" on:click=move |_| layers.update(|ls| ls.retain(|x| x.id != rm))>"Remove"</button>
+                                <button class="small" on:click=move |_| { layers.update(|ls| ls.retain(|x| x.id != rm)); tab.set(None) }>"Remove"</button>
                             </div>
                             <div class="sliders">
                                 {FIELDS.iter().map(|&(label, field, lo, hi, step, help)| {
