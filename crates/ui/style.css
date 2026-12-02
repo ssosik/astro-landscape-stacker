@@ -9,7 +9,7 @@ a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
 header.top { padding: 10px 16px; border-bottom: 1px solid var(--line); display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .brand { color: var(--fg); font-weight: 600; letter-spacing: 0.01em; }
-main { max-width: 1300px; margin: 0 auto; padding: 16px; }
+main { max-width: 1600px; margin: 0 auto; padding: 16px; }
 h1 { font-size: 1.4rem; margin: 0 0 6px; font-weight: 600; }
 h2 { font-size: 1.1rem; margin: 0 0 10px; font-weight: 600; }
 h2.inline { display: inline; }
@@ -131,3 +131,17 @@ h2.inline, h3.inline { display: inline; margin: 0; }
 .result-grid.side-closed .result-side { padding-left: 0; overflow: visible; }
 .result-grid.side-closed .result-side .adjust { display: none; }
 .result-grid.side-closed .side-toggle { float: none; writing-mode: vertical-rl; padding: 10px 4px; margin: 0; width: 30px; }
+
+/* tone curve editor and hue bands */
+svg.curve { width: 100%; max-width: 240px; aspect-ratio: 1; display: block; margin: 6px 0; touch-action: none; cursor: crosshair; }
+svg.curve .bg { fill: #0e1118; }
+svg.curve .grid { stroke: #222836; stroke-width: 1; }
+svg.curve .diag { stroke: #39414f; stroke-width: 1; stroke-dasharray: 4 4; }
+svg.curve .line { fill: none; stroke: #e8ecf3; stroke-width: 1.8; }
+svg.curve .pt { fill: var(--accent, #7aa2ff); stroke: #0e1118; stroke-width: 1.5; }
+.adjust details.sub { margin: 6px 0; }
+.adjust details.sub > summary { cursor: pointer; font-size: 0.9rem; }
+.band::before { content: "●"; margin-right: 5px; }
+.band-0::before { color: #e5484d; } .band-1::before { color: #f76b15; } .band-2::before { color: #f5d90a; }
+.band-3::before { color: #46a758; } .band-4::before { color: #12a594; } .band-5::before { color: #3e63dd; }
+.band-6::before { color: #8e4ec6; } .band-7::before { color: #d6409f; }

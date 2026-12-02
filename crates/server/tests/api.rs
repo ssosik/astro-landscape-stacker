@@ -187,6 +187,27 @@ async fn check_adjust(app: &Router, id: &str) {
         call_json(app, "PUT", &format!("/api/projects/{id}/adjust"), Some(json!([]))).await.0,
         StatusCode::OK
     );
+    // a tone curve lifting the mid-tones brightens the export; a point outside 0..1 is refused
+    let mut pts = vec![[0.0, 0.0]; 8];
+    (pts[0], pts[1], pts[2]) = ([0.0, 0.0], [0.4, 0.6], [1.0, 1.0]);
+    let layer = json!([{"id": "c", "params": {"curve": {"n": 3, "pts": pts}, "hsl": {"bands": vec![[0.0, 0.5, 0.0]; 8]}, "scnr": 0.5}}]);
+    let (s, p) = call_json(app, "PUT", &format!("/api/projects/{id}/adjust"), Some(layer)).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    let (_, jpg_curve) = export("export.jpg").await;
+    let curved =
+        zune_jpeg::JpegDecoder::new(zune_core::bytestream::ZCursor::new(jpg_curve)).decode().unwrap();
+    assert!(mean(&curved) > mean(&full) + 5.0, "{} vs {}", mean(&curved), mean(&full));
+    pts[1] = [0.4, 1.5];
+    let bad = json!([{"id": "c", "params": {"curve": {"n": 3, "pts": pts}}}]);
+    assert_eq!(
+        call_json(app, "PUT", &format!("/api/projects/{id}/adjust"), Some(bad)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        call_json(app, "PUT", &format!("/api/projects/{id}/adjust"), Some(json!([]))).await.0,
+        StatusCode::OK
+    );
+
     // stars on their own: separating changes nothing by itself; reducing them darkens the sky
     let stars_uri = format!("/api/projects/{id}/stars");
     let (s, b) = call(app, "GET", &format!("/api/projects/{id}/stars-proxy"), Body::empty(), false).await;

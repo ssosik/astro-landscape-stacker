@@ -4,6 +4,7 @@
 
 mod adjust;
 mod api;
+mod curve;
 mod fmt;
 mod project;
 mod projects;

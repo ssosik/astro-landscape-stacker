@@ -15,10 +15,12 @@
 //! With no layers and the default stretch the result is exactly what the viewer tiles show.
 
 pub mod background;
+pub mod color;
 pub mod stars;
 pub mod tone;
 
 pub use background::Background;
+pub use color::{Hsl, ToneCurve};
 use serde::{Deserialize, Serialize};
 pub use stars::{StarView, Stars};
 pub use tone::{Curve, Ghs, Tone, ToneLut};
@@ -95,6 +97,12 @@ pub struct Params {
     pub vibrance: f32,
     /// A fitted sky background to remove (first, before the other settings).
     pub background: Option<Background>,
+    /// A tone curve on the brightness (after contrast).
+    pub curve: ToneCurve,
+    /// Hue, saturation and luminance per hue band.
+    pub hsl: Hsl,
+    /// Green-cast removal (SCNR, average neutral), 0..1.
+    pub scnr: f32,
 }
 
 impl Params {
@@ -104,8 +112,10 @@ impl Params {
 }
 
 /// A layer's settings, precomputed for a pixel loop.
-#[derive(Clone, Copy, Debug)]
 pub struct Prepared {
+    curve: Option<color::CurveLut>,
+    hsl: Option<Hsl>,
+    scnr: f32,
     gain: [f32; 3],
     black: f32,
     white_scale: f32,
@@ -136,12 +146,21 @@ impl Prepared {
                 c = c.map(|v| v * k);
             }
         }
+        if let Some(curve) = &self.curve {
+            c = curve.apply(c);
+        }
+        if let Some(hsl) = &self.hsl {
+            c = color::apply_hsl(hsl, c);
+        }
         if self.saturation != 0.0 || self.vibrance != 0.0 {
             let y = luma(c);
             let (mx, mn) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
             let sat = if mx > 0.0 { (mx - mn) / mx } else { 0.0 };
             let f = (1.0 + self.saturation) * (1.0 + self.vibrance * (1.0 - sat)).max(0.0);
             c = c.map(|v| (y + (v - y) * f).max(0.0));
+        }
+        if self.scnr > 0.0 {
+            c = color::scnr(c, self.scnr);
         }
         c
     }
@@ -170,6 +189,9 @@ impl Prepared {
             saturation: p.saturation.max(-1.0),
             vibrance: p.vibrance,
             background: p.background,
+            curve: color::CurveLut::new(&p.curve),
+            hsl: (!p.hsl.is_identity()).then_some(p.hsl),
+            scnr: p.scnr,
             identity: p.is_identity(),
         }
     }

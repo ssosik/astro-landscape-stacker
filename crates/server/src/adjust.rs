@@ -208,6 +208,10 @@ async fn put_adjust(
             || l.id.len() > 64
             || vals.iter().any(|v| !v.is_finite() || v.abs() > 100.0)
             || l.tone.as_ref().is_some_and(|t| !valid_tone(t))
+            || l.params.curve.n > 8
+            || l.params.curve.pts.iter().flatten().any(|v| !(0.0..=1.0).contains(v))
+            || l.params.hsl.bands.iter().flatten().any(|v| !(-1.0..=1.0).contains(v))
+            || !(0.0..=1.0).contains(&l.params.scnr)
             || l.params.background.as_ref().is_some_and(|b| {
                 !(1..=4).contains(&b.degree)
                     || !(0.0..=1.0).contains(&b.strength)

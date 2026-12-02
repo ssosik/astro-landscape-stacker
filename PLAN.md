@@ -606,8 +606,14 @@ Desktop (8.3 GB VM, Linux), batch03b:
     starless, stars only (canvas only, not saved).
   - UI: a Stars tab next to Stretch. Known limits: a few faint dark specks at the largest stars
     (bigger than the window); a faint trace along the skyline in the star layer.
-- Next: tone curve and HSL by hue (with SCNR), noise reduction, sharpening and local contrast;
-  then the M4 exit check.
+- Tone curve, colour by hue and SCNR done (`adjust::color`), per layer, after contrast: a
+  monotone cubic (Fritsch–Carlson) through up to 8 points on the brightness (largest channel,
+  colour ratios kept), on a gamma-2.2-encoded scale; eight hue bands (0, 30, 60, 120, 180, 240,
+  270, 300°, linear weights between neighbours) with hue shift (±30°), saturation and
+  luminance (±1 stop at full saturation; greys untouched); SCNR average neutral. UI: a curve
+  editor (drag, click to add, double-click to remove, drawn with the engine's interpolation),
+  Hue / Saturation / Luminance band sliders, a Remove green slider.
+- Next: noise reduction, sharpening and local contrast; then the M4 exit check.
 - Earlier order after the survey (`docs/editor-survey.md`): sky background (done above), the
   starless/stars split (neutral background, gradient
   fit on the sky only), the starless/stars split from our own star detection (star
@@ -675,7 +681,7 @@ Desktop (8.3 GB VM, Linux), batch03b:
      with each layer's sliders as a vertical stack in that side panel.
 - ~~**Collapsible adjustments panel**~~ Done (2026-12-02): "▶" folds it into a "◀ Adjustments" strip; a fitted image refits to the new width. (user, 2026-12-02): the side panel folds horizontally into
   the right edge, and the image widens to use the space.
-- ~~**Wider page**~~ Done (2026-12-02): 1300 px. (user, 2026-12-02): allow the main container up to 1300 px wide (now 1000).
+- ~~**Wider page**~~ Done (2026-12-02): 1600 px (asked for 1300, then 1600). (user, 2026-12-02): allow the main container up to 1300 px wide (now 1000).
 - **Better water and tree detection** (user, 2026-12-02, after the M3 exit check): water
   takes in dark foreground (batch03b's bottom-left bushes) and misses rippled or darker
   reflections at some tolerances; trees aren't detected at all; the matte keys the far-left

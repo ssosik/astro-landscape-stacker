@@ -11,6 +11,7 @@ use leptos::task::spawn_local;
 use wasm_bindgen::{Clamped, JsCast};
 
 use crate::api as http;
+use crate::curve::CurveEditor;
 use crate::stretch::StretchControls;
 
 const FIELDS: [Field; 8] = [
@@ -597,6 +598,55 @@ pub fn AdjustPanel(
                                     }
                                 }).collect_view()}
                             </div>
+                            {
+                                let (g, w) = (get.clone(), w3.clone());
+                                let curve = Signal::derive({let g = g.clone(); move || g().map(|x| x.params.curve).unwrap_or_default()});
+                                let set_curve = Callback::new({let w = w.clone(); move |c: api::ToneCurve| w(&|x| x.params.curve = c)});
+                                let hsl_mode = RwSignal::new(1usize); // 0 hue, 1 saturation, 2 luminance
+                                let (w_r, w_h, w_s) = (w.clone(), w.clone(), w.clone());
+                                let (g_h, g_s) = (g.clone(), g.clone());
+                                view! {
+                                    <details class="sub" open=move || false>
+                                        <summary title="A curve on the brightness (colours kept): drag points, click to add, double-click to remove">"Tone curve"</summary>
+                                        <CurveEditor curve set=set_curve/>
+                                        <button class="small" on:click=move |_| w_r(&|x| x.params.curve = Default::default())>"Straight"</button>
+                                    </details>
+                                    <details class="sub">
+                                        <summary title="Hue, saturation and luminance per colour band">"Colour by hue"</summary>
+                                        <div class="row small">
+                                            {["Hue", "Saturation", "Luminance"].into_iter().enumerate().map(|(k, l)| view! {
+                                                <button class="small" class:active=move || hsl_mode.get() == k on:click=move |_| hsl_mode.set(k)>{l}</button>
+                                            }).collect_view()}
+                                        </div>
+                                        <div class="sliders">
+                                            {adjust::color::BAND_NAMES.iter().enumerate().map(|(b, name)| {
+                                                let (w, g) = (w_h.clone(), g_h.clone());
+                                                let value = move || g().map_or(0.0, |x| x.params.hsl.bands[b][hsl_mode.get()]);
+                                                let value2 = value.clone();
+                                                let wr = w.clone();
+                                                view! {
+                                                    <label class="slider" title="Double-click to reset">
+                                                        <span class=format!("band band-{b}")>{*name}</span>
+                                                        <input type="range" min="-1" max="1" step="0.01" list="adjust-default"
+                                                            prop:value=move || value().to_string()
+                                                            on:input=move |ev| { let v: f32 = event_target_value(&ev).parse().unwrap_or(0.0); let k = hsl_mode.get_untracked(); w(&|x| x.params.hsl.bands[b][k] = v) }
+                                                            on:dblclick=move |_| { let k = hsl_mode.get_untracked(); wr(&|x| x.params.hsl.bands[b][k] = 0.0) }/>
+                                                        <span class="num">{move || format!("{:+.2}", value2())}</span>
+                                                    </label>
+                                                }
+                                            }).collect_view()}
+                                        </div>
+                                    </details>
+                                    <label class="slider" title="Green-cast removal (SCNR, average neutral): green capped at the mean of red and blue (double-click to reset)">
+                                        <span>"Remove green"</span>
+                                        <input type="range" min="0" max="1" step="0.01" list="adjust-default"
+                                            prop:value={let g = g_s.clone(); move || g().map_or(0.0, |x| x.params.scnr).to_string()}
+                                            on:input={let w = w_s.clone(); move |ev| { let v: f32 = event_target_value(&ev).parse().unwrap_or(0.0); w(&|x| x.params.scnr = v) }}
+                                            on:dblclick={let w = w_s.clone(); move |_| w(&|x| x.params.scnr = 0.0)}/>
+                                        <span class="num">{let g = g_s.clone(); move || format!("{:.2}", g().map_or(0.0, |x| x.params.scnr))}</span>
+                                    </label>
+                                }
+                            }
                             {
                                 let (g, w) = (get.clone(), w3.clone());
                                 let id = l.id.clone();
