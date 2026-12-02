@@ -7,13 +7,13 @@
 # trixie: the wasm-bindgen release binary trunk downloads needs glibc >= 2.38
 FROM rust:1.100-trixie AS ui
 RUN rustup target add wasm32-unknown-unknown
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     cargo install trunk --locked --version 0.22.2
 WORKDIR /src
 COPY . .
 WORKDIR /src/crates/ui
 # trunk downloads the matching wasm-bindgen and wasm-opt on first use (cached in /root/.cache)
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/crates/ui/target \
     --mount=type=cache,target=/root/.cache/trunk \
     trunk build --release --locked \
@@ -24,7 +24,7 @@ FROM rust:1.100-bookworm AS build
 WORKDIR /src
 COPY . .
 # cache the registry and target dir across builds (BuildKit)
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target \
     cargo build --release --locked -p server -p cli \
  && mkdir -p /out \
