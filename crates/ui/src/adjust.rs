@@ -262,6 +262,8 @@ pub fn AdjustPanel(
 
     view! {
         <div class="adjust">
+            // a tick on every slider's track at its default (0 for all settings)
+            <datalist id="adjust-default"><option value="0"></option></datalist>
             <div class="row">
                 <h3>"Adjustments"</h3>
                 <label class="small" title="Before / after">
@@ -325,7 +327,7 @@ pub fn AdjustPanel(
                                     view! {
                                         <label class="slider" title=format!("{help} (double-click to reset)")>
                                             <span>{label}</span>
-                                            <input type="range" min=lo max=hi step=step prop:value=move || value().to_string()
+                                            <input type="range" min=lo max=hi step=step list="adjust-default" prop:value=move || value().to_string()
                                                 on:input=move |ev| { let v: f32 = event_target_value(&ev).parse().unwrap_or(0.0); w(&|x| *field(&mut x.params) = v) }
                                                 on:dblclick=move |_| wreset(&|x| *field(&mut x.params) = 0.0)/>
                                             <span class="num">{move || format!("{:+.2}", value2())}</span>

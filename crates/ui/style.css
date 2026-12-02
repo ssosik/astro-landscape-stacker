@@ -84,6 +84,6 @@ pre.log { background: #090b10; border: 1px solid var(--line); border-radius: 6px
 .adjust { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 12px; }
 .adjust h3 { margin: 0; font-size: 1rem; }
 .adjust .layer { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin: 8px 0; }
-.adjust .sliders { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 4px 18px; margin-top: 6px; }
-.adjust .slider { display: grid; grid-template-columns: 90px 1fr 48px; align-items: center; gap: 6px; font-size: 0.85rem; }
+.adjust .sliders { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 4px 32px; margin-top: 6px; }
+.adjust .slider { display: grid; grid-template-columns: 90px 1fr 52px; align-items: center; gap: 8px; font-size: 0.85rem; }
 .adjust .slider .num { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted, #8a93a6); }

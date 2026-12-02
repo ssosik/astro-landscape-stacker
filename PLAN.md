@@ -592,9 +592,9 @@ Desktop (8.3 GB VM, Linux), batch03b:
   tools (StarXTerminator, NoiseXTerminator, BlurXTerminator) provide; look for their source or
   scripts (Siril and PixInsight's PJSR scripts are open; check licences before borrowing ideas
   or code into this AGPL project). Feeds M4's controls and the sky items above.
-- **Per-slider reset buttons and a default tick** (user, 2026-12-02): each adjustment slider
-  gets its own reset button (double-click already resets), and a tick mark on the track at
-  the default value (e.g. an HTML `<datalist>` tick, or a drawn marker).
+- **Per-slider reset buttons** (user, 2026-12-02): deferred; double-click (in the tooltip)
+  resets a slider for now. The default tick is done: a `<datalist>` tick at 0 on every
+  adjustment slider.
 - **Better water and tree detection** (user, 2026-12-02, after the M3 exit check): water
   takes in dark foreground (batch03b's bottom-left bushes) and misses rippled or darker
   reflections at some tolerances; trees aren't detected at all; the matte keys the far-left
