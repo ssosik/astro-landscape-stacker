@@ -123,6 +123,29 @@ async fn check_adjust(app: &Router, id: &str) {
     let off = crop.iter().zip(&plain).map(|(a, b)| *a as f64 - *b as f64).sum::<f64>() / plain.len() as f64;
     assert!(off.abs() < 1.0, "the export is the tiles' picture (offset {off:.2})");
     assert!(mean(&bright_full) > mean(&full) + 10.0);
+    // the stretch: a stronger asinh brightens the faint sky; bad settings are refused
+    let tone_uri = format!("/api/projects/{id}/tone");
+    let (s, p) = call_json(app, "PUT", &tone_uri, Some(json!({"factor": 40.0}))).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    assert_eq!((p["tone"]["factor"].as_f64(), p["tone"]["white"].as_f64()), (Some(40.0), Some(1.0)));
+    let (_, jpg_stretched) = export("export.jpg").await;
+    let stretched =
+        zune_jpeg::JpegDecoder::new(zune_core::bytestream::ZCursor::new(jpg_stretched)).decode().unwrap();
+    assert!(mean(&stretched) > mean(&full) + 10.0, "{} vs {}", mean(&stretched), mean(&full));
+    let ghs = json!({"curve": "ghs", "ghs": {"d": 3.0, "b": 2.0, "sp": 0.05, "lp": 0.0, "hp": 1.0}});
+    assert_eq!(call_json(app, "PUT", &tone_uri, Some(ghs)).await.0, StatusCode::OK);
+    for bad in [json!({"black": 0.5, "white": 0.4}), json!({"factor": 0.0}), json!({"ghs": {"sp": 2.0}})] {
+        assert_eq!(
+            call_json(app, "PUT", &tone_uri, Some(bad.clone())).await.0,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        call_json(app, "PUT", &tone_uri, Some(json!({}))).await.0,
+        StatusCode::OK,
+        "back to the default"
+    );
     let (cd, tif) = export("export.tif").await;
     assert!(cd.ends_with("-edit.tif\""), "{cd}");
     assert_eq!(&tif[..4], b"II*\0", "a little-endian TIFF");

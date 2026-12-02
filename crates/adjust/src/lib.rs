@@ -9,34 +9,15 @@
 //!    1 is the reference white, the 99.8th percentile), with `bg` and `top` the display
 //!    stretch the viewer tiles use;
 //! 2. apply the adjustment layers in order, each blended through its region's mask;
-//! 3. the display curve, `asinh(8 n) / asinh(8)`, to 0..1.
+//! 3. the stretch (`tone`): black and white points, then a curve (asinh, by default
+//!    `asinh(8 n) / asinh(8)`, or GHS), to 0..1.
 //!
-//! With no layers the result is exactly what the viewer tiles show.
+//! With no layers and the default stretch the result is exactly what the viewer tiles show.
+
+pub mod tone;
 
 use serde::{Deserialize, Serialize};
-
-/// `display` as a table over 0..1 (it is 1 from n = 1 on), linearly interpolated: the same to
-/// about 1e-7, several times faster than `asinh` per channel.
-struct DisplayLut(Vec<f32>);
-
-impl DisplayLut {
-    const N: usize = 4096;
-
-    #[inline]
-    fn get(&self, n: f32) -> f32 {
-        if n >= 1.0 {
-            return 1.0;
-        }
-        let x = n.max(0.0) * Self::N as f32;
-        let i = x as usize;
-        let f = x - i as f32;
-        self.0[i] + (self.0[i + 1] - self.0[i]) * f
-    }
-
-    fn new() -> Self {
-        Self((0..=Self::N).map(|i| display(i as f32 / Self::N as f32)).collect())
-    }
-}
+pub use tone::{Curve, Ghs, Tone, ToneLut};
 
 /// One layer to apply: its settings and its region's mask (`None`: the whole image), the same
 /// size as the image, 255 = full strength.
@@ -158,7 +139,7 @@ fn luma(c: [f32; 3]) -> f32 {
 /// Render rows of an image: `rgb` holds interleaved linear RGB of `count` pixels starting at
 /// pixel index `start` of the image; masks are indexed by image pixel. Writes interleaved
 /// display values 0..1 into `out`.
-pub fn render(rgb: &[f32], start: usize, stretch: &Stretch, layers: &[Layer], out: &mut [f32]) {
+pub fn render(rgb: &[f32], start: usize, stretch: &Stretch, tone: &Tone, layers: &[Layer], out: &mut [f32]) {
     let prepared: Vec<(Prepared, Option<&[u8]>)> = layers
         .iter()
         .filter(|l| !l.params.is_identity())
@@ -166,7 +147,7 @@ pub fn render(rgb: &[f32], start: usize, stretch: &Stretch, layers: &[Layer], ou
         .collect();
     let off = [stretch.bg[0] * 0.9, stretch.bg[1] * 0.9, stretch.bg[2] * 0.9];
     let inv_top = 1.0 / stretch.top.max(1e-12);
-    let lut = DisplayLut::new();
+    let lut = ToneLut::new(tone);
     for (k, (px, o)) in rgb.as_chunks::<3>().0.iter().zip(out.as_chunks_mut::<3>().0.iter_mut()).enumerate() {
         let i = start + k;
         let mut c: [f32; 3] = std::array::from_fn(|ch| (px[ch] - off[ch]).max(0.0) * inv_top);
@@ -178,9 +159,7 @@ pub fn render(rgb: &[f32], start: usize, stretch: &Stretch, layers: &[Layer], ou
             let adj = p.apply(c);
             c = if a >= 1.0 { adj } else { std::array::from_fn(|ch| c[ch] + (adj[ch] - c[ch]) * a) };
         }
-        for ch in 0..3 {
-            o[ch] = lut.get(c[ch]);
-        }
+        *o = lut.apply(c);
     }
 }
 
@@ -226,13 +205,13 @@ mod tests {
         let l = [Layer { params: Params { exposure: 1.0, ..Default::default() }, mask: Some(&mask) }];
         let px = [0.05f32; 9];
         let mut out = [0f32; 9];
-        render(&px, 0, &ST, &l, &mut out);
+        render(&px, 0, &ST, &Tone::default(), &l, &mut out);
         let base = one([0.05; 3], &[]);
         assert_eq!(out[0], base[0], "outside the region");
         assert!(out[3] > base[0] && out[3] < out[6], "half way at the soft edge");
         // `start` offsets into the mask
         let mut o1 = [0f32; 3];
-        render(&px[..3], 2, &ST, &l, &mut o1);
+        render(&px[..3], 2, &ST, &Tone::default(), &l, &mut o1);
         assert_eq!(o1[0], out[6]);
     }
 
@@ -242,19 +221,13 @@ mod tests {
         let v = 0.05f32;
         let want = ((((v - 0.009) / 0.2) * 8.0).asinh() / 8f32.asinh()).clamp(0.0, 1.0);
         assert!((one([v; 3], &[])[0] - want).abs() < 1e-5);
-        // the table against the curve, across the range
-        let lut = DisplayLut::new();
-        for k in 0..=1000 {
-            let n = k as f32 / 900.0;
-            assert!((lut.get(n) - display(n)).abs() < 2e-5, "{n}");
-        }
         let id = Layer { params: Params::default(), mask: None };
         assert_eq!(one([v; 3], &[id]), one([v; 3], &[]));
     }
 
     fn one(px: [f32; 3], layers: &[Layer]) -> [f32; 3] {
         let mut out = [0f32; 3];
-        render(&px, 0, &ST, layers, &mut out);
+        render(&px, 0, &ST, &Tone::default(), layers, &mut out);
         out
     }
 

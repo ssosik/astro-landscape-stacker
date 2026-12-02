@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use api::{AdjustLayer, Params, Project, ProxyInfo};
+use api::{AdjustLayer, Curve, Params, Project, ProxyInfo, Tone};
 use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -46,6 +46,8 @@ pub fn AdjustPanel(
 ) -> impl IntoView {
     let layers =
         RwSignal::new(project.with_untracked(|p| p.as_ref().map(|p| p.adjust.clone()).unwrap_or_default()));
+    let tone = RwSignal::new(project.with_untracked(|p| p.as_ref().map(|p| p.tone).unwrap_or_default()));
+    let saved_tone = RwSignal::new(true);
     let show = RwSignal::new(true);
     // a layer shown on its own (not saved)
     let solo = RwSignal::new(None::<String>);
@@ -144,7 +146,7 @@ pub fn AdjustPanel(
                     return; // a mask is still on its way
                 }
                 let mut out = vec![0f32; w * h * 3];
-                adjust::render(&px.rgb, 0, &px.info.stretch, &parts, &mut out);
+                adjust::render(&px.rgb, 0, &px.info.stretch, &tone.get_untracked(), &parts, &mut out);
                 let mut rgba = vec![255u8; w * h * 4];
                 for (o, p) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(out.as_chunks::<3>().0) {
                     for k in 0..3 {
@@ -169,6 +171,7 @@ pub fn AdjustPanel(
     };
     Effect::new(move |_| {
         layers.track();
+        tone.track();
         loaded.track();
         solo.track();
         let on = show.get() && proxy.with_value(Option::is_some);
@@ -188,7 +191,7 @@ pub fn AdjustPanel(
     });
     // the adjusted tiles' query: a hash of what they show (layers, solo, mask versions)
     Effect::new(move |_| {
-        let key = (saved.get() && show.get()).then(|| {
+        let key = (saved.get() && saved_tone.get() && show.get()).then(|| {
             let ls = layers.get();
             let versions: Vec<f64> = project.with(|p| {
                 let rs = p.as_ref().map(|p| p.regions.as_slice()).unwrap_or(&[]);
@@ -198,7 +201,11 @@ pub fn AdjustPanel(
                     .collect()
             });
             let only = solo.get();
-            let text = format!("{}{versions:?}{only:?}", serde_json::to_string(&ls).unwrap_or_default());
+            let text = format!(
+                "{}{}{versions:?}{only:?}",
+                serde_json::to_string(&ls).unwrap_or_default(),
+                serde_json::to_string(&tone.get()).unwrap_or_default()
+            );
             // FNV-1a
             let h =
                 text.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
@@ -246,9 +253,66 @@ pub fn AdjustPanel(
         });
     }
 
+    // save the stretch the same way
+    let tone_gen = StoredValue::new(0u64);
+    {
+        let pid = pid.clone();
+        Effect::new(move |prev: Option<()>| {
+            let t = tone.get();
+            if prev.is_none() {
+                return;
+            }
+            saved_tone.set(false);
+            tone_gen.update_value(|g| *g += 1);
+            let generation = tone_gen.get_value();
+            let url = format!("/api/projects/{pid}/tone");
+            spawn_local(async move {
+                gloo_timers::future::TimeoutFuture::new(500).await;
+                if tone_gen.try_get_value() != Some(generation) {
+                    return;
+                }
+                match http::put_json::<_, Project>(&url, &t).await {
+                    Ok(p) => {
+                        project.try_update(|x| {
+                            if let Some(x) = x {
+                                x.tone = p.tone;
+                            }
+                        });
+                        saved_tone.try_set(true);
+                    }
+                    Err(e) => {
+                        error.try_set(Some(e));
+                    }
+                }
+            });
+        });
+    }
+
     let regions =
         Memo::new(move |_| project.with(|p| p.as_ref().map(|p| p.regions.clone()).unwrap_or_default()));
     let pid_export = pid.clone();
+    // one slider of the stretch: label, getter/setter, range, step, default, help
+    let tone_slider = move |label: &'static str,
+                            field: fn(&mut Tone) -> &mut f32,
+                            (lo, hi, step, default): (f32, f32, f32, f32),
+                            help: &'static str| {
+        let value = move || {
+            let mut t = tone.get();
+            *field(&mut t)
+        };
+        let list = format!("tone-default-{}", label.to_lowercase().replace(' ', "-"));
+        view! {
+            <label class="slider" title=format!("{help} (double-click to reset)")>
+                <span>{label}</span>
+                <input type="range" min=lo max=hi step=step list=list.clone() prop:value=move || value().to_string()
+                    on:input=move |ev| { let v: f32 = event_target_value(&ev).parse().unwrap_or(default); tone.update(|t| *field(t) = v) }
+                    on:dblclick=move |_| tone.update(|t| *field(t) = default)/>
+                <span class="num">{move || format!("{:.3}", value())}</span>
+                <datalist id=list><option value=default.to_string()></option></datalist>
+            </label>
+        }
+    };
+    let curve_is = move |c: Curve| tone.with(|t| t.curve == c);
     let new_region = RwSignal::new(String::new());
     let add = move |_| {
         let region = Some(new_region.get_untracked()).filter(|r| !r.is_empty());
@@ -271,7 +335,7 @@ pub fn AdjustPanel(
                     <input type="checkbox" prop:checked=move || show.get() on:change=move |ev| show.set(event_target_checked(&ev))/>
                     " Show edits"
                 </label>
-                <span class="muted small">{move || if proxy.with_value(Option::is_none) && loaded.get() == 0 { "loading the preview…" } else if saved.get() { "" } else { "saving…" }}</span>
+                <span class="muted small">{move || if proxy.with_value(Option::is_none) && loaded.get() == 0 { "loading the preview…" } else if saved.get() && saved_tone.get() { "" } else { "saving…" }}</span>
                 <span class="spacer"></span>
                 <select on:change=move |ev| new_region.set(event_target_value(&ev))>
                     <option value="">"Whole image"</option>
@@ -279,10 +343,48 @@ pub fn AdjustPanel(
                 </select>
                 <button class="primary" on:click=add>"Add layer"</button>
                 <span class="muted small">"Export:"</span>
-                <a class="button small" class:disabled=move || !saved.get() href=format!("/api/projects/{pid_export}/export/export.jpg") download=""
+                <a class="button small" class:disabled=move || !(saved.get() && saved_tone.get()) href=format!("/api/projects/{pid_export}/export/export.jpg") download=""
                     title="Full resolution with the saved adjustments, as JPEG">"JPEG"</a>
-                <a class="button small" class:disabled=move || !saved.get() href=format!("/api/projects/{pid_export}/export/export.tif") download=""
+                <a class="button small" class:disabled=move || !(saved.get() && saved_tone.get()) href=format!("/api/projects/{pid_export}/export/export.tif") download=""
                     title="Full resolution with the saved adjustments, as a 16-bit TIFF">"16-bit TIFF"</a>
+            </div>
+            <div class="layer stretch">
+                <div class="row">
+                    <strong title="From linear light to display values, after the layers">"Stretch"</strong>
+                    <button class="small" class:active=move || curve_is(Curve::Asinh) on:click=move |_| tone.update(|t| t.curve = Curve::Asinh)
+                        title="Arcsinh: lifts faint light, compresses bright; one strength">"Asinh"</button>
+                    <button class="small" class:active=move || curve_is(Curve::Ghs) on:click=move |_| tone.update(|t| t.curve = Curve::Ghs)
+                        title="Generalized Hyperbolic Stretch: puts contrast where you choose (SP), with shadow and highlight protection">"GHS"</button>
+                    <label class="small" title="Stretch the brightness and keep each pixel's colour ratios (no washed-out colours)">
+                        <input type="checkbox" prop:checked=move || tone.with(|t| t.preserve_color)
+                            on:change=move |ev| { let on = event_target_checked(&ev); tone.update(|t| t.preserve_color = on) }/>
+                        " Preserve colour"
+                    </label>
+                    <span class="spacer"></span>
+                    <button class="small" on:click=move |_| tone.set(Tone::default()) title="Back to the default stretch">"Reset"</button>
+                </div>
+                <div class="sliders">
+                    {tone_slider("Black point", |t| &mut t.black, (0.0, 0.5, 0.002, 0.0), "Set to black (fraction of the reference white)")}
+                    {tone_slider("White point", |t| &mut t.white, (0.2, 3.0, 0.01, 1.0), "Set to white (1 = the 99.8th percentile)")}
+                    <Show when=move || curve_is(Curve::Asinh)>
+                        <label class="slider" title="Stretch strength k (logarithmic slider; double-click to reset to 8)">
+                            <span>"Strength"</span>
+                            <input type="range" min="-0.7" max="6.2" step="0.01" list="tone-default-strength"
+                                prop:value=move || tone.with(|t| t.factor.ln()).to_string()
+                                on:input=move |ev| { let v: f32 = event_target_value(&ev).parse().unwrap_or(8f32.ln()); tone.update(|t| t.factor = v.exp()) }
+                                on:dblclick=move |_| tone.update(|t| t.factor = 8.0)/>
+                            <span class="num">{move || format!("{:.1}", tone.with(|t| t.factor))}</span>
+                            <datalist id="tone-default-strength"><option value=8f32.ln().to_string()></option></datalist>
+                        </label>
+                    </Show>
+                    <Show when=move || curve_is(Curve::Ghs)>
+                        {tone_slider("Stretch D", |t| &mut t.ghs.d, (0.0, 10.0, 0.05, 0.0), "Stretch factor ln(D + 1); 0 = none")}
+                        {tone_slider("Intensity b", |t| &mut t.ghs.b, (-5.0, 15.0, 0.1, 0.0), "Local intensity: how tightly contrast concentrates at SP")}
+                        {tone_slider("Symmetry SP", |t| &mut t.ghs.sp, (0.0, 1.0, 0.001, 0.0), "The level that gets the most contrast (put it in the histogram peak)")}
+                        {tone_slider("Shadows LP", |t| &mut t.ghs.lp, (0.0, 1.0, 0.001, 0.0), "Shadow protection: linear below (≤ SP)")}
+                        {tone_slider("Highlights HP", |t| &mut t.ghs.hp, (0.0, 1.0, 0.001, 1.0), "Highlight protection: linear above (≥ SP)")}
+                    </Show>
+                </div>
             </div>
             <Show when=move || layers.with(Vec::is_empty)>
                 <p class="muted small">"No adjustments yet. Add a layer for the whole image or for a region; layers apply in order, top first."</p>

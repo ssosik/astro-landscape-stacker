@@ -49,6 +49,7 @@ impl Store {
             frame_meta: Default::default(),
             regions: Vec::new(),
             adjust: Vec::new(),
+            tone: Default::default(),
         };
         self.write(&p)?;
         Ok(p)

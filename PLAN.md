@@ -568,8 +568,14 @@ Desktop (8.3 GB VM, Linux), batch03b:
   - batch03b (7008 x 4672): JPEG 0.45 s (6.5 MB), TIFF 1.1 s (150 MB); server at 790 MB after.
   - UI: "Export: JPEG | 16-bit TIFF" links in the Adjustments header, disabled while an edit is
     unsaved.
-- Next, reordered after the survey (`docs/editor-survey.md`): stretch controls (asinh black
-  point and factor, then GHS; colour-preserving), sky background (neutral background, gradient
+- Stretch controls done (`adjust::tone`, `Project::tone`, `PUT …/tone`): black and white
+  points, then asinh (strength k, 8 by default = the old fixed curve) or GHS (Cranfield and
+  Payne: D as ln(D + 1), b with the logarithmic, exponential and hyperbolic cases, SP, LP, HP,
+  normalised to 0..1), and "preserve colour" (stretch the luminance, keep RGB ratios, scale
+  back instead of clipping). Used by the preview, the adjusted tiles and the export. UI: a
+  Stretch block above the layers (Asinh | GHS, sliders with default ticks, a logarithmic
+  strength slider, Reset).
+- Next, reordered after the survey (`docs/editor-survey.md`): sky background (neutral background, gradient
   fit on the sky only), the starless/stars split from our own star detection (star
   reduction, star colour, screen recombination), then tone curve and HSL by hue (with SCNR),
   noise reduction (luminance/colour, fine/coarse), sharpening and local contrast.

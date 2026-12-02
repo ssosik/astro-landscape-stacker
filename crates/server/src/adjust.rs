@@ -57,7 +57,8 @@ async fn adjusted_tile(
     let regions = crate::regions::regions_dir(&s.store, &id).map_err(internal)?;
     let layers: Vec<api::AdjustLayer> =
         p.adjust.into_iter().filter(|l| l.enabled && q.only.as_ref().is_none_or(|o| *o == l.id)).collect();
-    let jpg = tokio::task::spawn_blocking(move || render_tile(&stack, &regions, &layers, level, c, r))
+    let tone = p.tone;
+    let jpg = tokio::task::spawn_blocking(move || render_tile(&stack, &regions, &layers, &tone, level, c, r))
         .await
         .map_err(internal)?
         .map_err(internal)?
@@ -123,9 +124,10 @@ async fn export(State(s): State<AppState>, Path((id, file)): Path<(String, Strin
     let stack = s.store.stack_dir(&id).map_err(internal)?;
     let regions = crate::regions::regions_dir(&s.store, &id).map_err(internal)?;
     let layers: Vec<api::AdjustLayer> = p.adjust.into_iter().filter(|l| l.enabled).collect();
+    let tone = p.tone;
     let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
         let _g = EXPORTING.lock().unwrap_or_else(|e| e.into_inner());
-        let (w, h, out) = render_full(&stack, &regions, &layers)?;
+        let (w, h, out) = render_full(&stack, &regions, &layers, &tone)?;
         let tmp = tempfile::Builder::new().prefix(".export").tempfile_in(&stack)?;
         if tiff {
             let data: Vec<u16> = out.iter().map(|&v| (v * 65535.0 + 0.5) as u16).collect();
@@ -199,6 +201,36 @@ async fn put_adjust(
             Ok(())
         })
         .map_err(|e| bad(&e.to_string()))?;
+    Ok(Json(p))
+}
+
+/// Replace the stretch.
+async fn put_tone(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(tone): Json<api::Tone>,
+) -> ApiResult<impl IntoResponse> {
+    let g = &tone.ghs;
+    let vals = [tone.black, tone.white, tone.factor, g.d, g.b, g.sp, g.lp, g.hp];
+    let ok = vals.iter().all(|v| v.is_finite() && v.abs() <= 1000.0)
+        && tone.white > tone.black
+        && tone.factor > 0.0
+        && (0.0..=1.0).contains(&g.sp)
+        && (0.0..=1.0).contains(&g.lp)
+        && (0.0..=1.0).contains(&g.hp);
+    if !ok {
+        return Err(ApiError(
+            axum::http::StatusCode::BAD_REQUEST,
+            "white above black, a positive factor, GHS points within 0..1".into(),
+        ));
+    }
+    let (p, ()) = s
+        .store
+        .update(&id, |p| {
+            p.tone = tone;
+            Ok(())
+        })
+        .map_err(not_found)?;
     Ok(Json(p))
 }
 
@@ -283,6 +315,7 @@ pub fn render_full(
     stack: &FsPath,
     regions: &FsPath,
     layers: &[api::AdjustLayer],
+    tone: &api::Tone,
 ) -> Result<(usize, usize, Vec<f32>)> {
     use rayon::prelude::*;
     let linear = ensure_linear(stack)?;
@@ -314,7 +347,7 @@ pub fn render_full(
             .zip(&bands)
             .map(|(l, m)| adjust::Layer { params: l.params, mask: m.as_deref() })
             .collect();
-        adjust::render(&rgb, 0, &stretch, &parts, chunk);
+        adjust::render(&rgb, 0, &stretch, tone, &parts, chunk);
         Ok(())
     })?;
     Ok((w, h, out))
@@ -325,6 +358,7 @@ fn render_tile(
     stack: &FsPath,
     regions: &FsPath,
     layers: &[api::AdjustLayer],
+    tone: &api::Tone,
     level: usize,
     c: usize,
     r: usize,
@@ -408,7 +442,7 @@ fn render_tile(
         .collect();
     let info_p = read_proxy_info(stack)?;
     let mut out = vec![0f32; tw * th * 3];
-    adjust::render(&rgb, 0, &info_p.stretch, &parts, &mut out);
+    adjust::render(&rgb, 0, &info_p.stretch, tone, &parts, &mut out);
     let bytes: Vec<u8> = out.iter().map(|&v| (v * 255.0 + 0.5) as u8).collect();
     let mut jpg = Vec::new();
     jpeg_encoder::Encoder::new(&mut jpg, 88).encode(
@@ -425,6 +459,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/projects/{id}/adjusted/{level}/{tile}", get(adjusted_tile))
         .route("/api/projects/{id}/export/{file}", get(export))
         .route("/api/projects/{id}/adjust", put(put_adjust))
+        .route("/api/projects/{id}/tone", put(put_tone))
         .route("/api/projects/{id}/proxy", get(proxy))
         .route("/api/projects/{id}/regions/{rid}/proxy", get(region_proxy))
 }

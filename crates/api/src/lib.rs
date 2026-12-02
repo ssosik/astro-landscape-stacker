@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-pub use adjust::Params;
+pub use adjust::{Curve, Ghs, Params, Tone};
 
 /// The viewer's layers, by name.
 pub const LAYERS: &[&str] = &["result", "sky", "ground", "matte", "skycount"];
@@ -215,6 +215,9 @@ pub struct Project {
     /// Adjustment layers, applied in order (M4).
     #[serde(default)]
     pub adjust: Vec<AdjustLayer>,
+    /// The stretch to display values, after the layers (M4).
+    #[serde(default)]
+    pub tone: Tone,
 }
 
 impl Project {
