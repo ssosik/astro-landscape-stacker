@@ -403,7 +403,7 @@ Desktop (8.3 GB VM, Linux), batch03b:
   temporaries (combine/matte is where 3 GB runs out).
 - `astro-stack stack` logs current/peak resident memory on every line.
 
-**M2 (server + upload + stack UI): in progress.**
+**M2 (server + upload + stack UI): done** (2026-12-01).
 - Step 1 done (server core):
   - `server::store`: projects in `/data/projects/<id>/` (`project.json` rewritten atomically;
     `frames/`, `cache/` with the running job's memory-mapped frames and stacks, `stack/` with
@@ -447,8 +447,9 @@ Desktop (8.3 GB VM, Linux), batch03b:
   - Fixed after the first browser test: the page rebuilt the viewer on every project refresh
     (resetting the view, and a late tile-info answer then panicked on disposed state); async
     updates after leaving a page, and the window resize listener, also touched disposed state.
-- Next: rebuild the Docker image and repeat the M2 exit check on it (upload batch03b, stack,
-  pan and zoom), then M3.
+- Exit check passed (2026-12-01): batch03b uploaded and stacked in the browser on the Docker
+  image; pan and zoom work. The UI header links to the source (AGPL section 13).
+- Next: M3, the region editor.
 
 **To do** (requested while testing the UI, 2026-12-01; milestone placement is tentative):
 - **Auto-resolve the stars.** Make stars come out crisp and small automatically (for example,
@@ -490,8 +491,8 @@ Desktop (8.3 GB VM, Linux), batch03b:
 - Licence: **AGPL-3.0-or-later** (2026-12-01), so nobody can host a closed fork as a
   service. Dependencies are compatible: all permissive except `rawler` (LGPL-2.1); later
   candidates LibRaw (LGPL-2.1 or CDDL), lensfun (LGPL-3; database CC BY-SA 3.0) and Segment
-  Anything (Apache-2.0) are compatible too. Once the repository is public, the UI must link
-  to the source (AGPL section 13); add the link in M2.
+  Anything (Apache-2.0) are compatible too. The UI header links to the source, as AGPL section 13
+  requires for a hosted copy.
 
 - Uploads: at most **20 GB** per batch; the original raws are **kept for 2 hours after the stack
   job finishes** (so a re-stack with other settings needs no re-upload), then deleted

@@ -19,6 +19,9 @@ fn App() -> impl IntoView {
         <Router>
             <header class="top">
                 <a href="/" class="brand">"astro-stacker"</a>
+                // AGPL-3.0 section 13: users of the hosted app get a link to its source
+                <a class="source muted small" href="https://github.com/ssosik/astro-landscape-stacker"
+                    target="_blank" rel="noopener">"Source (AGPL-3.0)"</a>
             </header>
             <main>
                 <Routes fallback=|| view! { <p class="muted">"Page not found."</p> }>
