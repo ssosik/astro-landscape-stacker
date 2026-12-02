@@ -587,6 +587,11 @@ Desktop (8.3 GB VM, Linux), batch03b:
   bright water.
 - **Collapsible Regions section** (user, 2026-12-02): put the regions panel in an expander that
   can be minimised, so the adjustment sliders sit right under the image.
+- **Survey other astro editors' tools** (user, 2026-12-02): what editing tools and controls
+  Siril, PixInsight, AstroWizard, the JR Astro scripts for Affinity Photo and the RC Astro
+  tools (StarXTerminator, NoiseXTerminator, BlurXTerminator) provide; look for their source or
+  scripts (Siril and PixInsight's PJSR scripts are open; check licences before borrowing ideas
+  or code into this AGPL project). Feeds M4's controls and the sky items above.
 - **Better water and tree detection** (user, 2026-12-02, after the M3 exit check): water
   takes in dark foreground (batch03b's bottom-left bushes) and misses rippled or darker
   reflections at some tolerances; trees aren't detected at all; the matte keys the far-left
