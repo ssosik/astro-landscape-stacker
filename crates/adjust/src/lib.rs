@@ -17,6 +17,7 @@
 pub mod background;
 pub mod color;
 pub mod detail;
+pub mod framing;
 pub mod refine;
 pub mod stars;
 pub mod tone;

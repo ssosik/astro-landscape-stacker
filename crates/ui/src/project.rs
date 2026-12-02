@@ -14,6 +14,7 @@ use wasm_bindgen::JsCast;
 
 use crate::adjust::AdjustPanel;
 use crate::api::{self as http, Output};
+use crate::framing::FramingPanel;
 use crate::regions::RegionsPanel;
 use crate::upload::{is_frame, upload_file};
 use crate::viewer::{Gesture, Overlay, Tool, Viewer};
@@ -227,7 +228,24 @@ pub fn ProjectPage() -> impl IntoView {
     // the region tool (chosen in the regions panel) and the gestures made with it in the viewer
     let tool = RwSignal::new(None::<Tool>);
     let gestures = RwSignal::new(None::<Gesture>);
-    let on_gesture = Callback::new(move |g: Gesture| gestures.set(Some(g)));
+    // straighten and crop take the viewer over while one of their tools is on
+    let frame_tool = RwSignal::new(None::<Tool>);
+    let frame_gestures = RwSignal::new(None::<Gesture>);
+    let frame = RwSignal::new(None::<[[f32; 2]; 4]>);
+    let viewer_tool = Signal::derive(move || frame_tool.get().or(tool.get()));
+    let on_gesture = Callback::new(move |g: Gesture| {
+        if frame_tool.get_untracked().is_some() {
+            frame_gestures.set(Some(g));
+        } else {
+            gestures.set(Some(g));
+        }
+    });
+    // a region tool chosen ends straightening or cropping
+    Effect::new(move |prev: Option<()>| {
+        if tool.get().is_some() && prev.is_some() {
+            frame_tool.set(None);
+        }
+    });
     // the adjustments preview (drawn by the adjust panel, shown by the viewer)
     let canvas = NodeRef::<leptos::html::Canvas>::new();
     let preview = RwSignal::new(None::<(usize, usize)>);
@@ -463,7 +481,7 @@ pub fn ProjectPage() -> impl IntoView {
                 <h2>"Result"</h2>
                 <div class="result-grid" class:side-closed=move || !side_open.get()>
                     <div class="result-main">
-                        <Viewer pid=pid.clone() version overlays tool on_gesture canvas preview adjusted/>
+                        <Viewer pid=pid.clone() version overlays tool=viewer_tool on_gesture canvas preview adjusted crop_frame=frame/>
                         <div class="row small">
                             "Download: "
                             {move || outputs.get().into_iter().map(|o| view! {
@@ -483,6 +501,7 @@ pub fn ProjectPage() -> impl IntoView {
                             on:click=move |_| toggle_side()>
                             {move || if side_open.get() { "▶" } else { "◀ Adjustments" }}
                         </button>
+                        <FramingPanel pid=pid2.clone() project error tool=frame_tool gestures=frame_gestures frame/>
                         <AdjustPanel pid=pid2 project error canvas preview adjusted/>
                     </aside>
                 </div>

@@ -717,7 +717,13 @@ Desktop (8.3 GB VM, Linux), batch03b:
 - **Colour management of the export**: the stack's working primaries come from its source (e.g.
   the DxO export's profile), but the export is tagged as nothing (read as sRGB), like the
   viewer. Convert to sRGB / Display P3 / the source profile and embed an ICC profile.
-- **Crop and rotate before exporting** (user, 2026-12-02): straighten (small-angle rotation)
+- ~~**Crop and rotate before exporting**~~ Done (2026-12-02): `adjust::framing` (angle, crop
+  on the straightened canvas, the largest centred crop of the image's shape by default, crops
+  pulled inside the turned image), `PUT /api/projects/{id}/framing`, applied last by the export
+  (Catmull-Rom; a plain crop is copied). "Straighten & crop" panel: angle slider and field,
+  Straighten (drag along the horizon; near-vertical lines are made plumb), Draw crop with an
+  aspect ratio, the frame with thirds in the viewer. batch03b at 3.2°: 6476 × 4318 (PhotoLab's
+  6474 × 4316); export 1.25 s. (user, 2026-12-02): straighten (small-angle rotation)
   and crop, applied by the export (and shown in the viewer as a frame); PLAN's "Export: global
   finishing (crop, straighten, final curve)" step.
 - ~~**Show/hide all regions**~~ Done (2026-12-02): "Show all" header row, half-ticked when some show. (user, 2026-12-02): a checkbox in the regions table header that

@@ -211,8 +211,9 @@ pub fn ensure_stars(stack: &FsPath) -> Result<std::path::PathBuf> {
     Ok(path)
 }
 
-/// The full-resolution image with the saved adjustment layers: `export.jpg` or `export.tif`
-/// (16-bit), as a download named after the project. Display values, as the viewer shows them.
+/// The full-resolution image with the saved adjustment layers, straightened and cropped:
+/// `export.jpg` or `export.tif` (16-bit), as a download named after the project. Display
+/// values, as the viewer shows them.
 async fn export(State(s): State<AppState>, Path((id, file)): Path<(String, String)>) -> ApiResult<Response> {
     let p = s.store.get(&id).map_err(not_found)?;
     if !p.job.as_ref().is_some_and(|j| j.state == api::JobState::Done) {
@@ -227,9 +228,11 @@ async fn export(State(s): State<AppState>, Path((id, file)): Path<(String, Strin
     let regions = crate::regions::regions_dir(&s.store, &id).map_err(internal)?;
     let layers: Vec<api::AdjustLayer> = p.adjust.into_iter().filter(|l| l.enabled).collect();
     let edits = Edits { layers, tone: p.tone, stars: p.stars };
+    let framing = p.framing;
     let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
         let _g = EXPORTING.lock().unwrap_or_else(|e| e.into_inner());
         let (w, h, out) = render_full(&stack, &regions, &edits)?;
+        let (w, h, out) = if framing.is_identity() { (w, h, out) } else { frame(w, h, &out, &framing) };
         let tmp = tempfile::Builder::new().prefix(".export").tempfile_in(&stack)?;
         if tiff {
             let data: Vec<u16> = out.iter().map(|&v| (v * 65535.0 + 0.5) as u16).collect();
@@ -254,6 +257,56 @@ async fn export(State(s): State<AppState>, Path((id, file)): Path<(String, Strin
     let disposition = format!("attachment; filename=\"{stem}-edit.{ext}\"");
     Ok(([(header::CONTENT_TYPE, mime.to_string()), (header::CONTENT_DISPOSITION, disposition)], bytes)
         .into_response())
+}
+
+/// Straighten and crop `rgb` (`w x h`, interleaved display values): the output rectangle of the
+/// straightened canvas, sampled bicubically (Catmull-Rom) from the stack, or copied when the
+/// image isn't turned.
+pub fn frame(w: usize, h: usize, rgb: &[f32], f: &api::Framing) -> (usize, usize, Vec<f32>) {
+    use rayon::prelude::*;
+    let (x0, y0, ow, oh) = f.output_rect(w, h);
+    let mut out = vec![0f32; ow * oh * 3];
+    if f.angle == 0.0 {
+        out.par_chunks_mut(ow * 3).enumerate().for_each(|(j, row)| {
+            let k = ((y0 + j) * w + x0) * 3;
+            row.copy_from_slice(&rgb[k..k + ow * 3]);
+        });
+        return (ow, oh, out);
+    }
+    let weights = |t: f32| {
+        // Catmull-Rom for the 4 taps around t in 0..1
+        let (t2, t3) = (t * t, t * t * t);
+        [
+            0.5 * (-t3 + 2.0 * t2 - t),
+            0.5 * (3.0 * t3 - 5.0 * t2 + 2.0),
+            0.5 * (-3.0 * t3 + 4.0 * t2 + t),
+            0.5 * (t3 - t2),
+        ]
+    };
+    out.par_chunks_mut(ow * 3).enumerate().for_each(|(j, row)| {
+        for i in 0..ow {
+            // the pixel's centre on the canvas, to the stack's pixel grid
+            let p = [(x0 + i) as f32 + 0.5, (y0 + j) as f32 + 0.5];
+            let s = adjust::framing::to_source(w, h, f.angle, p);
+            let (sx, sy) = (s[0] - 0.5, s[1] - 0.5);
+            let (fx, fy) = (sx.floor(), sy.floor());
+            let (wx, wy) = (weights(sx - fx), weights(sy - fy));
+            let mut acc = [0f32; 3];
+            for (b, wyb) in wy.iter().enumerate() {
+                let y = (fy as isize - 1 + b as isize).clamp(0, h as isize - 1) as usize;
+                for (a, wxa) in wx.iter().enumerate() {
+                    let x = (fx as isize - 1 + a as isize).clamp(0, w as isize - 1) as usize;
+                    let k = (y * w + x) * 3;
+                    let wt = wxa * wyb;
+                    acc[0] += wt * rgb[k];
+                    acc[1] += wt * rgb[k + 1];
+                    acc[2] += wt * rgb[k + 2];
+                }
+            }
+            row[i * 3..i * 3 + 3].copy_from_slice(&acc.map(|v| v.clamp(0.0, 1.0)));
+        }
+    });
+    (ow, oh, out)
 }
 
 /// The image's guide for edge-aware masks (`adjust::refine`): log normalised brightness at full
@@ -373,6 +426,31 @@ async fn put_adjust(
             Ok(())
         })
         .map_err(|e| bad(&e.to_string()))?;
+    Ok(Json(p))
+}
+
+/// Replace the straighten and crop.
+async fn put_framing(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(framing): Json<api::Framing>,
+) -> ApiResult<impl IntoResponse> {
+    if !framing.valid() {
+        return Err(ApiError(
+            axum::http::StatusCode::BAD_REQUEST,
+            format!(
+                "an angle within ±{}°, and a crop of 0..1 fractions with left < right, top < bottom",
+                adjust::framing::MAX_ANGLE
+            ),
+        ));
+    }
+    let (p, ()) = s
+        .store
+        .update(&id, |p| {
+            p.framing = framing;
+            Ok(())
+        })
+        .map_err(not_found)?;
     Ok(Json(p))
 }
 
@@ -727,6 +805,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/projects/{id}/export/{file}", get(export))
         .route("/api/projects/{id}/adjust", put(put_adjust))
         .route("/api/projects/{id}/tone", put(put_tone))
+        .route("/api/projects/{id}/framing", put(put_framing))
         .route("/api/projects/{id}/stars", put(put_stars))
         .route("/api/projects/{id}/stars-proxy", get(stars_proxy))
         .route("/api/projects/{id}/proxy", get(proxy))

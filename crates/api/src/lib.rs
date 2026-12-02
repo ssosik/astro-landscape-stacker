@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub use adjust::framing::Framing;
 pub use adjust::{Curve, Detail, Ghs, Hsl, Params, StarView, Stars, Tone, ToneCurve};
 
 /// The viewer's layers, by name.
@@ -225,6 +226,9 @@ pub struct Project {
     /// Stars handled on their own (M4).
     #[serde(default)]
     pub stars: Stars,
+    /// Straighten and crop, applied last by the export (M4).
+    #[serde(default)]
+    pub framing: Framing,
 }
 
 impl Project {

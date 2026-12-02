@@ -6,6 +6,7 @@ mod adjust;
 mod api;
 mod curve;
 mod fmt;
+mod framing;
 mod project;
 mod projects;
 mod regions;

@@ -123,6 +123,39 @@ async fn check_adjust(app: &Router, id: &str) {
     let off = crop.iter().zip(&plain).map(|(a, b)| *a as f64 - *b as f64).sum::<f64>() / plain.len() as f64;
     assert!(off.abs() < 1.0, "the export is the tiles' picture (offset {off:.2})");
     assert!(mean(&bright_full) > mean(&full) + 10.0);
+    // straighten and crop: a plain crop is the same pixels; a turn keeps the auto crop's size
+    let framing_uri = format!("/api/projects/{id}/framing");
+    let (s, p) =
+        call_json(app, "PUT", &framing_uri, Some(json!({"angle": 0.0, "crop": [0.25, 0.5, 0.75, 1.0]})))
+            .await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    assert_eq!(p["framing"]["crop"], json!([0.25, 0.5, 0.75, 1.0]));
+    let (_, jpg_crop) = export("export.jpg").await;
+    let cropped =
+        zune_jpeg::JpegDecoder::new(zune_core::bytestream::ZCursor::new(jpg_crop)).decode().unwrap();
+    assert_eq!(cropped.len(), 800 * 800 * 3);
+    let same: Vec<u8> =
+        (800..1600).flat_map(|y| full[(y * 1600 + 400) * 3..(y * 1600 + 1200) * 3].to_vec()).collect();
+    let off = cropped.iter().zip(&same).map(|(a, b)| (*a as f64 - *b as f64).abs()).sum::<f64>()
+        / same.len() as f64;
+    assert!(off < 1.5, "the crop is the same picture (mean difference {off:.2})");
+    assert_eq!(call_json(app, "PUT", &framing_uri, Some(json!({"angle": 5.0}))).await.0, StatusCode::OK);
+    let (_, jpg_turned) = export("export.jpg").await;
+    let turned =
+        zune_jpeg::JpegDecoder::new(zune_core::bytestream::ZCursor::new(jpg_turned)).decode().unwrap();
+    // 5 degrees on a square keeps 1 / (cos 5° + sin 5°) of each side
+    let side = (1600.0 / (5f64.to_radians().cos() + 5f64.to_radians().sin())).round() as usize;
+    assert!((turned.len() / 3).abs_diff(side * side) <= 2 * side + 1, "{} vs {side}²", turned.len() / 3);
+    for bad in
+        [json!({"angle": 60.0}), json!({"crop": [0.5, 0.0, 0.4, 1.0]}), json!({"crop": [0.0, 0.0, 1.0, 2.0]})]
+    {
+        assert_eq!(
+            call_json(app, "PUT", &framing_uri, Some(bad.clone())).await.0,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+    assert_eq!(call_json(app, "PUT", &framing_uri, Some(json!({}))).await.0, StatusCode::OK);
     // the stretch: a stronger asinh brightens the faint sky; bad settings are refused
     let tone_uri = format!("/api/projects/{id}/tone");
     let (s, p) = call_json(app, "PUT", &tone_uri, Some(json!({"factor": 40.0}))).await;

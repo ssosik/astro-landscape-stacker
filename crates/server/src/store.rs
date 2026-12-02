@@ -51,6 +51,7 @@ impl Store {
             adjust: Vec::new(),
             tone: Default::default(),
             stars: Default::default(),
+            framing: Default::default(),
         };
         self.write(&p)?;
         Ok(p)

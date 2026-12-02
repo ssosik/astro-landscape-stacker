@@ -88,6 +88,9 @@ pub fn Viewer(
     /// finer than the preview (`None` while edits are unsaved: the canvas shows them).
     #[prop(into)]
     adjusted: Signal<Option<String>>,
+    /// The export's crop, as corners in image pixels: drawn as a frame, the outside darkened.
+    #[prop(into)]
+    crop_frame: Signal<Option<[[f32; 2]; 4]>>,
 ) -> impl IntoView {
     let layer = RwSignal::new("result".to_string());
     let info = RwSignal::new(None::<PyramidInfo>);
@@ -360,6 +363,28 @@ pub fn Viewer(
         });
         (line, polyline)
     };
+    // the crop frame: the outside darkened, the edges, and thirds
+    let frame_svg = move || {
+        let (c, i) = (crop_frame.get()?, info.get()?);
+        let (w, h) = (i.width as f32, i.height as f32);
+        let p = |k: usize| format!("{},{}", c[k][0], c[k][1]);
+        let shade = format!("M0,0 H{w} V{h} H0 Z M{} L{} L{} L{} Z", p(0), p(1), p(2), p(3));
+        let lerp = |a: [f32; 2], b: [f32; 2], t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+        let thirds: String = [1.0 / 3.0, 2.0 / 3.0]
+            .iter()
+            .flat_map(|&t| {
+                [(lerp(c[0], c[1], t), lerp(c[3], c[2], t)), (lerp(c[0], c[3], t), lerp(c[1], c[2], t))]
+            })
+            .map(|(a, b)| format!("M{},{} L{},{} ", a[0], a[1], b[0], b[1]))
+            .collect();
+        Some(view! {
+            <g>
+                <path d=shade class="frame-shade" fill-rule="evenodd"/>
+                <path d=thirds class="frame-thirds"/>
+                <polygon points=format!("{} {} {} {}", p(0), p(1), p(2), p(3)) class="frame-edge"/>
+            </g>
+        })
+    };
     // strokes as SVG in image coordinates (inside the transformed layer)
     let stroke_svg = move || {
         let color = paint().map_or("#ffffff", |p| p.2);
@@ -517,7 +542,7 @@ pub fn Viewer(
                         </For>
                     </div>
                 </For>
-                <svg class="strokes" width="1" height="1">{stroke_svg}{guides_svg}</svg>
+                <svg class="strokes" width="1" height="1">{frame_svg}{stroke_svg}{guides_svg}</svg>
             </div>
             // the brush outline under the pointer
             {move || match (paint(), pointer.get()) {
