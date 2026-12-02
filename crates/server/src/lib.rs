@@ -82,7 +82,10 @@ async fn index() -> Html<&'static str> {
 
 /// Delete each project's raws once their retention after the last stack has passed.
 async fn janitor(s: AppState) {
-    let mut tick = tokio::time::interval(s.cfg.janitor_every);
+    // the first sweep one period after start (an interval's first tick is immediate, which
+    // raced tests that set up overdue raws by hand)
+    let every = s.cfg.janitor_every;
+    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
     loop {
         tick.tick().await;
         let st = s.store.clone();

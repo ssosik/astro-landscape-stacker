@@ -462,6 +462,8 @@ fn setup(max_upload: u64) -> (tempfile::TempDir, server::AppState, Router) {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = server::Config::new(dir.path().to_path_buf());
     cfg.max_upload_bytes = max_upload;
+    // the tests sweep by hand; the background janitor stays out of their way
+    cfg.janitor_every = Duration::from_secs(3600);
     let state = server::start(cfg).unwrap();
     let app = server::app(state.clone());
     (dir, state, app)
