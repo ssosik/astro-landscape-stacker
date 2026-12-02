@@ -14,6 +14,9 @@
 //! | GET | `/api/projects/{id}/tiles/{layer}/info.json` | tile pyramid (`imageio::tiles::PyramidInfo`) |
 //! | GET | `/api/projects/{id}/tiles/{layer}/{level}/{col}_{row}.jpg` | a tile (`.png` for matte, skycount) |
 //!
+//! Regions (`regions.rs`): `…/regions` (GET list, POST create), `…/regions/{rid}` (PATCH,
+//! DELETE), `…/regions/{rid}/mask.png`, `…/regions/{rid}/tiles/{level}/{col}_{row}.png?as=`.
+//!
 //! Tile layers: result, sky, ground, matte, skycount. With `?v=<anything>` (the UI passes the
 //! stack's finish time) tiles are cached by the browser indefinitely.
 
@@ -34,7 +37,7 @@ use crate::jobs::Event;
 use crate::store::{Settings, valid_frame_name};
 
 /// An error with an HTTP status, rendered as `{"error": …}`.
-pub struct ApiError(StatusCode, String);
+pub struct ApiError(pub StatusCode, pub String);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -42,7 +45,7 @@ impl IntoResponse for ApiError {
     }
 }
 
-type ApiResult<T> = Result<T, ApiError>;
+pub(crate) type ApiResult<T> = Result<T, ApiError>;
 
 #[derive(Deserialize)]
 struct Chunk {
@@ -58,11 +61,11 @@ struct NewProject {
 }
 
 #[derive(Deserialize)]
-struct Version {
-    v: Option<String>,
+pub(crate) struct Version {
+    pub v: Option<String>,
 }
 
-fn conflict(e: impl std::fmt::Display) -> ApiError {
+pub(crate) fn conflict(e: impl std::fmt::Display) -> ApiError {
     ApiError(StatusCode::CONFLICT, e.to_string())
 }
 
@@ -175,7 +178,7 @@ async fn get_tile(
     Ok(([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, cache)], bytes).into_response())
 }
 
-fn internal(e: impl std::fmt::Display) -> ApiError {
+pub(crate) fn internal(e: impl std::fmt::Display) -> ApiError {
     ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
 }
 
@@ -204,7 +207,7 @@ async fn list_projects(State(s): State<AppState>) -> ApiResult<impl IntoResponse
     Ok(Json(s.store.list().map_err(internal)?))
 }
 
-fn not_found(e: impl std::fmt::Display) -> ApiError {
+pub(crate) fn not_found(e: impl std::fmt::Display) -> ApiError {
     ApiError(StatusCode::NOT_FOUND, e.to_string())
 }
 

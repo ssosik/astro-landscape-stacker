@@ -47,6 +47,7 @@ impl Store {
             raws_delete_after: None,
             raws_deleted_at: None,
             frame_meta: Default::default(),
+            regions: Vec::new(),
         };
         self.write(&p)?;
         Ok(p)

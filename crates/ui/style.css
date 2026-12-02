@@ -21,7 +21,7 @@ h2.inline { display: inline; }
 .small { font-size: 0.85rem; }
 .error { color: var(--bad); }
 .banner { background: #2a1416; border: 1px solid #5c2629; border-radius: 6px; padding: 8px 12px; margin-bottom: 14px; cursor: pointer; }
-input[type=text], input[type=number] { background: #0e1118; color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; }
+select, input[type=text], input[type=number] { background: #0e1118; color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; }
 input[type=text] { min-width: 280px; }
 input[type=number] { width: 7em; }
 button, .button { background: #1d2330; color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; font: inherit; cursor: pointer; }
@@ -57,4 +57,13 @@ pre.log { background: #090b10; border: 1px solid var(--line); border-radius: 6px
 .viewer.dragging { cursor: grabbing; }
 .viewer .tiles { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 .viewer .tiles img { position: absolute; display: block; }
+.viewer .tiles .overlay { position: absolute; pointer-events: none; mask-size: 100% 100%; -webkit-mask-size: 100% 100%; mask-repeat: no-repeat; -webkit-mask-repeat: no-repeat; }
 @media (max-width: 700px) { input[type=text] { min-width: 0; width: 100%; } table.frames { display: block; overflow-x: auto; } }
+.regions { margin-top: 14px; }
+.regions h3 { margin: 0; font-size: 1rem; }
+.regions-table { border-collapse: collapse; margin: 8px 0; }
+.regions-table td { padding: 3px 8px 3px 0; vertical-align: middle; }
+.regions-table tr { cursor: pointer; }
+.regions-table tr.selected td { background: rgba(120, 160, 255, 0.10); }
+.regions-table input[type=color] { width: 32px; height: 24px; padding: 0; border: none; background: none; cursor: pointer; }
+.regions-table input.name { min-width: 12em; }

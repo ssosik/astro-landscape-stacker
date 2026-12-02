@@ -30,6 +30,83 @@ async fn call_json(app: &Router, method: &str, uri: &str, v: Option<Value>) -> (
     (s, serde_json::from_slice(&b).unwrap_or(Value::Null))
 }
 
+/// Regions on a finished stack: create from the matte, overlay tiles, rename, delete.
+async fn check_regions(app: &Router, id: &str) {
+    let base = format!("/api/projects/{id}/regions");
+    let (s, p) =
+        call_json(app, "POST", &base, Some(json!({"name": "Sky", "kind": "sky", "from": "sky"}))).await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let sky = p["regions"][0].clone();
+    assert_eq!(sky["color"], "#4ea1ff", "the kind's colour");
+    let rid = sky["id"].as_str().unwrap().to_string();
+    let (s, p) =
+        call_json(app, "POST", &base, Some(json!({"name": "Ground", "kind": "ground", "from": "ground"})))
+            .await;
+    assert_eq!(s, StatusCode::CREATED);
+    let gid = p["regions"][1]["id"].as_str().unwrap().to_string();
+
+    // the masks: sky + ground = 255 everywhere, the sky above the ground at the top
+    let read = |b: Vec<u8>| {
+        let mut r = png::Decoder::new(std::io::Cursor::new(b)).read_info().unwrap();
+        let mut buf = vec![0u8; r.output_buffer_size().unwrap()];
+        let info = r.next_frame(&mut buf).unwrap();
+        assert_eq!((info.width, info.height), (1600, 1600));
+        buf
+    };
+    let m_sky = read(call(app, "GET", &format!("{base}/{rid}/mask.png"), Body::empty(), false).await.1);
+    let m_ground = read(call(app, "GET", &format!("{base}/{gid}/mask.png"), Body::empty(), false).await.1);
+    assert!(m_sky.iter().zip(&m_ground).all(|(a, b)| *a as u16 + *b as u16 == 255));
+    assert_eq!(m_sky[10], 255, "top-left is sky");
+    assert_eq!(m_ground[1599 * 1600 + 10], 255, "bottom-left is ground");
+
+    // overlay tiles in each view, cached with ?v=
+    for view in ["inside", "outside", "edge"] {
+        let uri = format!("{base}/{rid}/tiles/0/0_1.png?as={view}&v=1");
+        let resp = app.clone().oneshot(Request::get(&uri).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+        assert!(resp.headers()["cache-control"].to_str().unwrap().contains("immutable"));
+    }
+    for bad in [
+        format!("{base}/{rid}/tiles/0/9_9.png"),
+        format!("{base}/nope/tiles/0/0_0.png"),
+        format!("{base}/{rid}/tiles/0/0_0.jpg"),
+    ] {
+        assert_eq!(call(app, "GET", &bad, Body::empty(), false).await.0, StatusCode::NOT_FOUND, "{bad}");
+    }
+
+    // rename and recolour; bad input is refused
+    let (s, p) = call_json(
+        app,
+        "PATCH",
+        &format!("{base}/{rid}"),
+        Some(json!({"name": " Sky above ", "color": "#ABCDEF"})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        (p["regions"][0]["name"].as_str(), p["regions"][0]["color"].as_str()),
+        (Some("Sky above"), Some("#abcdef"))
+    );
+    assert_eq!(
+        call_json(app, "PATCH", &format!("{base}/{rid}"), Some(json!({"color": "red"}))).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        call_json(app, "POST", &base, Some(json!({"name": " ", "kind": "sky", "from": "sky"}))).await.0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // delete removes the entry and the files
+    let (s, p) = call_json(app, "DELETE", &format!("{base}/{gid}"), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(p["regions"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        call(app, "GET", &format!("{base}/{gid}/mask.png"), Body::empty(), false).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(call_json(app, "DELETE", &format!("{base}/{gid}"), None).await.0, StatusCode::NOT_FOUND);
+}
+
 fn ci_frames() -> Option<Vec<PathBuf>> {
     let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/ci/frames");
     if !d.is_dir() {
@@ -185,6 +262,7 @@ async fn stacks_the_ci_batch_through_the_api() {
         let (s, _) = call(&app, "GET", &format!("/api/projects/{id}/{bad}"), Body::empty(), false).await;
         assert_eq!(s, StatusCode::NOT_FOUND, "{bad}");
     }
+    check_regions(&app, &id).await;
     let log = std::fs::read_to_string(state.store.stack_dir(&id).unwrap().join("log.jsonl")).unwrap();
     assert!(log.lines().count() > 20);
     assert!(
@@ -197,6 +275,14 @@ async fn stacks_the_ci_batch_through_the_api() {
 async fn uploads_resume_and_respect_limits() {
     let (_d, _s, app) = setup(1000);
     let id = new_project(&app).await;
+    let (s, e) = call_json(
+        &app,
+        "POST",
+        &format!("/api/projects/{id}/regions"),
+        Some(json!({"name": "Sky", "kind": "sky", "from": "sky"})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT, "regions need a finished stack: {e}");
     let up = |name: &str, q: &str, bytes: Vec<u8>| {
         let uri = format!("/api/projects/{id}/frames/{name}?{q}");
         let app = app.clone();

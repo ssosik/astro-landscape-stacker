@@ -85,6 +85,38 @@ pub struct Level {
     pub rows: usize,
 }
 
+/// How a region's mask tile is rendered for the overlay (`?as=` on the tile URL): an 8-bit
+/// grey+alpha PNG whose alpha is the region, its inverse, or its outline.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum MaskView {
+    #[default]
+    Inside,
+    Outside,
+    Edge,
+}
+
+impl MaskView {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Inside => "inside",
+            Self::Outside => "outside",
+            Self::Edge => "edge",
+        }
+    }
+}
+
+/// `POST …/regions`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct NewRegion {
+    pub name: String,
+    pub kind: RegionKind,
+    /// Defaults to the kind's colour.
+    #[serde(default)]
+    pub color: Option<String>,
+    pub from: RegionSource,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Project {
     pub id: String,
@@ -103,6 +135,9 @@ pub struct Project {
     /// Metadata of each uploaded frame, by file name.
     #[serde(default)]
     pub frame_meta: BTreeMap<String, FrameMeta>,
+    /// Regions of the stacked image, for per-region adjustments (M3).
+    #[serde(default)]
+    pub regions: Vec<Region>,
 }
 
 impl Project {
@@ -121,6 +156,81 @@ pub struct PyramidInfo {
     /// "jpg" or "png".
     pub format: String,
     pub levels: Vec<Level>,
+}
+
+/// A region of the stacked image: a full-resolution 8-bit mask (255 = inside) stored by the
+/// server, with a tile pyramid on the same grid as the result's.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Region {
+    pub id: String,
+    pub name: String,
+    pub kind: RegionKind,
+    /// Overlay colour, `#rrggbb`.
+    pub color: String,
+    /// When the mask last changed (tile URLs carry it, so cached tiles are replaced).
+    pub version: f64,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum RegionKind {
+    Sky,
+    Ground,
+    Water,
+    Horizon,
+    Trees,
+    Custom,
+}
+
+impl RegionKind {
+    pub const ALL: [RegionKind; 6] =
+        [Self::Sky, Self::Ground, Self::Water, Self::Horizon, Self::Trees, Self::Custom];
+
+    /// The default overlay colour.
+    pub fn color(self) -> &'static str {
+        match self {
+            Self::Sky => "#4ea1ff",
+            Self::Ground => "#e0a040",
+            Self::Water => "#40d0c0",
+            Self::Horizon => "#ff6080",
+            Self::Trees => "#60d060",
+            Self::Custom => "#c080ff",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Sky => "Sky",
+            Self::Ground => "Ground",
+            Self::Water => "Water",
+            Self::Horizon => "Horizon band",
+            Self::Trees => "Trees",
+            Self::Custom => "Custom",
+        }
+    }
+}
+
+/// `PATCH …/regions/{rid}`: fields to change.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct RegionPatch {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+/// What a new region's mask starts from.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum RegionSource {
+    /// Nothing selected.
+    Empty,
+    /// The whole image.
+    Full,
+    /// The stack's sky matte.
+    Sky,
+    /// The inverse of the sky matte.
+    Ground,
 }
 
 /// Stack settings: the options of `astro-stack stack`.

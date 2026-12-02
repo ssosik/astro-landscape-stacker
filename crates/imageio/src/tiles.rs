@@ -9,7 +9,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-pub use api::{Level, PyramidInfo};
+pub use api::{Level, MaskView, PyramidInfo};
 use engine::{Image, Plane};
 use rayon::prelude::*;
 
@@ -35,6 +35,50 @@ fn levels(w: usize, h: usize) -> Vec<Level> {
         }
         (lw, lh) = ((lw / 2).max(1), (lh / 2).max(1));
     }
+}
+
+/// A region's mask tile (8-bit grey PNG) as an overlay tile: a grey+alpha PNG, white, whose
+/// alpha is the region (`Inside`), everything else (`Outside`), or the region's boundary
+/// (`Edge`: pixels on either side of the 50% line, so about 2 px wide at the tile's level).
+pub fn overlay_tile(mask_png: &[u8], view: MaskView) -> Result<Vec<u8>> {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(mask_png)).read_info()?;
+    let mut buf = vec![0u8; reader.output_buffer_size().context("PNG too large")?];
+    let info = reader.next_frame(&mut buf)?;
+    anyhow::ensure!(
+        info.color_type == png::ColorType::Grayscale && info.bit_depth == png::BitDepth::Eight,
+        "mask tiles are 8-bit grey"
+    );
+    let (w, h) = (info.width as usize, info.height as usize);
+    let m = &buf[..w * h];
+    let alpha: Vec<u8> = match view {
+        MaskView::Inside => m.to_vec(),
+        MaskView::Outside => m.iter().map(|&v| 255 - v).collect(),
+        MaskView::Edge => {
+            let inside = |x: usize, y: usize| m[y * w + x] >= 128;
+            (0..h)
+                .flat_map(|y| (0..w).map(move |x| (x, y)))
+                .map(|(x, y)| {
+                    let c = inside(x, y);
+                    // neighbours outside the tile count as equal to the pixel: no false edges
+                    let differs = (x > 0 && inside(x - 1, y) != c)
+                        || (x + 1 < w && inside(x + 1, y) != c)
+                        || (y > 0 && inside(x, y - 1) != c)
+                        || (y + 1 < h && inside(x, y + 1) != c);
+                    if differs { 255 } else { 0 }
+                })
+                .collect()
+        }
+    };
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, w as u32, h as u32);
+        enc.set_color(png::ColorType::GrayscaleAlpha);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_compression(png::Compression::Fast);
+        let data: Vec<u8> = alpha.iter().flat_map(|&a| [255, a]).collect();
+        enc.write_header()?.write_image_data(&data)?;
+    }
+    Ok(out)
 }
 
 /// Pyramid of one plane, `v * scale` as grey.
@@ -130,6 +174,31 @@ mod tests {
         assert_eq!(l.last().unwrap().width.max(l.last().unwrap().height), 438);
         assert_eq!(l.len(), 5);
         assert_eq!(levels(300, 200).len(), 1);
+    }
+
+    #[test]
+    fn overlay_tiles() {
+        let t = tempfile::tempdir().unwrap();
+        // left half inside
+        let g: Vec<u8> = (0..8 * 4).map(|i| if i % 8 < 4 { 255 } else { 0 }).collect();
+        let path = t.path().join("m.png");
+        crate::out::save_png8(&path, 8, 4, &g).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let alpha = |view| {
+            let png = overlay_tile(&bytes, view).unwrap();
+            let mut r = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
+            let mut buf = vec![0u8; r.output_buffer_size().unwrap()];
+            let info = r.next_frame(&mut buf).unwrap();
+            assert_eq!(info.color_type, png::ColorType::GrayscaleAlpha);
+            buf.chunks(2).map(|p| p[1]).collect::<Vec<u8>>()
+        };
+        assert_eq!(alpha(MaskView::Inside), g);
+        assert_eq!(alpha(MaskView::Outside), g.iter().map(|v| 255 - v).collect::<Vec<_>>());
+        let edge = alpha(MaskView::Edge);
+        for y in 0..4 {
+            let row: Vec<u8> = edge[y * 8..y * 8 + 8].to_vec();
+            assert_eq!(row, [0, 0, 0, 255, 255, 0, 0, 0]);
+        }
     }
 
     #[test]

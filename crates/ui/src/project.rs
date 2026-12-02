@@ -13,8 +13,9 @@ use leptos_router::hooks::{use_navigate, use_params_map};
 use wasm_bindgen::JsCast;
 
 use crate::api::{self as http, Output};
+use crate::regions::RegionsPanel;
 use crate::upload::{is_frame, upload_file};
-use crate::viewer::Viewer;
+use crate::viewer::{Overlay, Viewer};
 use crate::{fmt, projects::job_label};
 
 /// Upload progress of a batch of files.
@@ -189,6 +190,9 @@ pub fn ProjectPage() -> impl IntoView {
             Some((p.id.clone(), j.finished_at.unwrap_or(0.0)))
         })
     });
+
+    // regions drawn over the viewer (set by the regions panel)
+    let overlays = RwSignal::new(Vec::<Overlay>::new());
 
     let busy =
         move || project.with(|p| p.as_ref().is_some_and(|p| p.busy())) || uploading.with(Option::is_some);
@@ -401,10 +405,12 @@ pub fn ProjectPage() -> impl IntoView {
         // ---- result
         // rebuilt only when a new stack finishes, not on every project refresh (which would reset
         // the view and drop the viewer's pending requests)
-        {move || done.get().map(|(pid, version)| view! {
+        {move || done.get().map(|(pid, version)| {
+            let pid2 = pid.clone();
+            view! {
             <section class="card">
                 <h2>"Result"</h2>
-                <Viewer pid=pid.clone() version/>
+                <Viewer pid=pid.clone() version overlays/>
                 <div class="row small">
                     "Download: "
                     {move || outputs.get().into_iter().map(|o| view! {
@@ -413,8 +419,9 @@ pub fn ProjectPage() -> impl IntoView {
                         </a>
                     }).collect_view()}
                 </div>
+                <RegionsPanel pid=pid2 project error overlays/>
             </section>
-        })}
+        }})}
     }
 }
 

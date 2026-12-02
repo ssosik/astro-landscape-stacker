@@ -449,7 +449,20 @@ Desktop (8.3 GB VM, Linux), batch03b:
     updates after leaving a page, and the window resize listener, also touched disposed state.
 - Exit check passed (2026-12-01): batch03b uploaded and stacked in the browser on the Docker
   image; pan and zoom work. The UI header links to the source (AGPL section 13).
-- Next: M3, the region editor.
+
+**M3 (region editor): in progress.**
+- Step 1 done (region storage and overlays):
+  - A region is a full-resolution 8-bit mask, `regions/<rid>/mask.png`, with a tile pyramid on
+    the result's grid; the list (name, kind, colour, mask version) is in `project.json`.
+  - API: `…/regions` (list, create from the sky matte, its inverse, empty or the whole image),
+    `…/regions/{rid}` (rename, recolour, delete), `…/regions/{rid}/mask.png`, and overlay tiles
+    `…/regions/{rid}/tiles/{level}/{col}_{row}.png?as=inside|outside|edge`: the mask tile turned
+    into grey+alpha on request, which the browser colours through a CSS mask.
+  - UI: a regions panel under the viewer (show or hide each, colour, name, mask download,
+    remove, add) and overlay modes: tint, outline, solo (everything else darkened).
+  - Not handled yet: a new stack keeps the regions even if the image size changed.
+- Next: step 2, automatic regions (sky, ground, horizon band, water; trees maybe later), then
+  the edge-snapping brush, click-select, horizon line and gradients.
 
 **To do** (requested while testing the UI, 2026-12-01; milestone placement is tentative):
 - **Auto-resolve the stars.** Make stars come out crisp and small automatically (for example,

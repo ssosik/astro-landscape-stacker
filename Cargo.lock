@@ -1729,6 +1729,7 @@ dependencies = [
  "futures-util",
  "http-body-util",
  "imageio",
+ "png",
  "serde",
  "serde_json",
  "tempfile",

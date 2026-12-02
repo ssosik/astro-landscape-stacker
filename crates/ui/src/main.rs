@@ -6,6 +6,7 @@ mod api;
 mod fmt;
 mod project;
 mod projects;
+mod regions;
 mod upload;
 mod viewer;
 

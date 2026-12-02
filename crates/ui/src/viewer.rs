@@ -1,12 +1,24 @@
 //! A pan-and-zoom viewer of tile pyramids (`…/tiles/{layer}/…`): the coarsest level is always
 //! drawn underneath, and the tiles of the level matching the zoom over the visible area.
 
-use api::{LAYERS, PyramidInfo};
+use api::{LAYERS, MaskView, PyramidInfo};
 use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::api as http;
+
+/// A region drawn over the image: `color` at `opacity` through the region's mask tiles
+/// rendered as `view`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Overlay {
+    pub rid: String,
+    pub color: String,
+    pub opacity: f64,
+    pub view: MaskView,
+    /// The mask's version (cache key of its tiles).
+    pub version: f64,
+}
 
 /// One tile to draw: its URL and rectangle in image pixels.
 #[derive(Clone, Debug, PartialEq)]
@@ -27,7 +39,13 @@ struct View {
 }
 
 #[component]
-pub fn Viewer(pid: String, version: f64) -> impl IntoView {
+pub fn Viewer(
+    pid: String,
+    version: f64,
+    /// Regions to draw over the image, in order.
+    #[prop(into)]
+    overlays: Signal<Vec<Overlay>>,
+) -> impl IntoView {
     let layer = RwSignal::new("result".to_string());
     let info = RwSignal::new(None::<PyramidInfo>);
     let view = RwSignal::new(None::<View>);
@@ -116,17 +134,43 @@ pub fn Viewer(pid: String, version: f64) -> impl IntoView {
     };
     let on_up = move |_| drag.set(None);
 
+    let level = move |i: &PyramidInfo, v: View| {
+        // the level whose pixels are closest to (at least) one screen pixel
+        ((1.0 / v.scale).log2().floor().max(0.0) as usize).min(i.levels.len() - 1)
+    };
+    // region tiles share the result's grid; only the current level is drawn
+    let overlay_tiles = {
+        let pid = pid.clone();
+        move || {
+            let (Some(i), Some(v)) = (info.get(), view.get()) else { return Vec::new() };
+            let (vw, vh) = size.get();
+            let k = level(&i, v);
+            let mut out = Vec::new();
+            for o in overlays.get() {
+                let base = format!("/api/projects/{pid}/regions/{}/tiles", o.rid);
+                for p in tiles(&i, &base, "png", k, v, vw, vh, false) {
+                    let url = format!("{}?as={}&v={}", p.url, o.view.as_str(), o.version);
+                    let style = format!(
+                        "left:{}px;top:{}px;width:{}px;height:{}px;background:{};opacity:{};\
+                         mask-image:url({url});-webkit-mask-image:url({url})",
+                        p.left, p.top, p.width, p.height, o.color, o.opacity
+                    );
+                    out.push((format!("{url} {} {}", o.color, o.opacity), style));
+                }
+            }
+            out
+        }
+    };
     let base = move || format!("/api/projects/{pid}/tiles/{}", layer.get());
     let placed = move || {
         let (Some(i), Some(v)) = (info.get(), view.get()) else { return Vec::new() };
         let (vw, vh) = size.get();
         let last = i.levels.len() - 1;
-        // the level whose pixels are closest to (at least) one screen pixel
-        let k = ((1.0 / v.scale).log2().floor().max(0.0) as usize).min(last);
+        let k = level(&i, v);
         let b = base();
-        let mut t = tiles(&i, &b, last, v, vw, vh, true);
+        let mut t = tiles(&i, &b, &i.format, last, v, vw, vh, true);
         if k != last {
-            t.extend(tiles(&i, &b, k, v, vw, vh, false));
+            t.extend(tiles(&i, &b, &i.format, k, v, vw, vh, false));
         }
         for p in &mut t {
             p.url = format!("{}?v={version}", p.url);
@@ -157,6 +201,9 @@ pub fn Viewer(pid: String, version: f64) -> impl IntoView {
                     <img src=p.url.clone() draggable="false" alt=""
                         style=format!("left:{}px;top:{}px;width:{}px;height:{}px", p.left, p.top, p.width, p.height)/>
                 </For>
+                <For each=overlay_tiles key=|t| t.0.clone() let:t>
+                    <div class="overlay" style=t.1></div>
+                </For>
             </div>
         </div>
     }
@@ -173,8 +220,19 @@ fn layer_label(l: &str) -> &'static str {
     }
 }
 
-/// Tiles of level `k` covering the viewport (or all of them with `all`).
-fn tiles(info: &PyramidInfo, base: &str, k: usize, v: View, vw: f64, vh: f64, all: bool) -> Vec<Placed> {
+/// Tiles (`<base>/<k>/<col>_<row>.<ext>`) of level `k` covering the viewport, or all of them
+/// with `all`.
+#[allow(clippy::too_many_arguments)]
+fn tiles(
+    info: &PyramidInfo,
+    base: &str,
+    ext: &str,
+    k: usize,
+    v: View,
+    vw: f64,
+    vh: f64,
+    all: bool,
+) -> Vec<Placed> {
     let l = &info.levels[k];
     // image px per level px along each axis
     let (fx, fy) = (info.width as f64 / l.width as f64, info.height as f64 / l.height as f64);
@@ -195,7 +253,7 @@ fn tiles(info: &PyramidInfo, base: &str, k: usize, v: View, vw: f64, vh: f64, al
             let (lx0, ly0) = (c as f64 * t, r as f64 * t);
             let (lx1, ly1) = ((lx0 + t).min(l.width as f64), (ly0 + t).min(l.height as f64));
             out.push(Placed {
-                url: format!("{base}/{k}/{c}_{r}.{}", info.format),
+                url: format!("{base}/{k}/{c}_{r}.{ext}"),
                 left: lx0 * fx,
                 top: ly0 * fy,
                 width: (lx1 - lx0) * fx,

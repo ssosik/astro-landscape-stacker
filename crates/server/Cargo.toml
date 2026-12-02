@@ -31,5 +31,6 @@ uuid.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
+png.workspace = true
 tempfile.workspace = true
 tower.workspace = true

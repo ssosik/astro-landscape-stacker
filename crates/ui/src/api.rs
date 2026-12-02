@@ -32,6 +32,12 @@ pub async fn delete(url: &str) -> Res<()> {
     check(r).await.map(|_| ())
 }
 
+/// `DELETE` that answers with JSON.
+pub async fn delete_json<T: DeserializeOwned>(url: &str) -> Res<T> {
+    let r = Request::delete(url).send().await.map_err(net)?;
+    check(r).await?.json().await.map_err(net)
+}
+
 pub async fn get<T: DeserializeOwned>(url: &str) -> Res<T> {
     let r = Request::get(url).send().await.map_err(net)?;
     check(r).await?.json().await.map_err(net)
@@ -39,6 +45,11 @@ pub async fn get<T: DeserializeOwned>(url: &str) -> Res<T> {
 
 fn net(e: impl std::fmt::Display) -> String {
     format!("network error: {e}")
+}
+
+pub async fn patch_json<B: Serialize, T: DeserializeOwned>(url: &str, body: &B) -> Res<T> {
+    let r = Request::patch(url).json(body).map_err(net)?.send().await.map_err(net)?;
+    check(r).await?.json().await.map_err(net)
 }
 
 pub async fn post_empty<T: DeserializeOwned>(url: &str) -> Res<T> {
