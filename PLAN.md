@@ -613,7 +613,16 @@ Desktop (8.3 GB VM, Linux), batch03b:
   luminance (±1 stop at full saturation; greys untouched); SCNR average neutral. UI: a curve
   editor (drag, click to add, double-click to remove, drawn with the engine's interpolation),
   Hue / Saturation / Luminance band sliders, a Remove green slider.
-- Next: noise reduction, sharpening and local contrast; then the M4 exit check.
+- Noise reduction, sharpening and local contrast done (`adjust::detail`), per layer: computed
+  from `Fields` of the block (log brightness, a fine Gaussian (1 px), an edge-preserving
+  guided-filter base (25 px, eps 0.1: no halo at the treeline), blurred colour (2.5 px)); radii in
+  image pixels scaled to the block (proxy, tile level, export). Noise: smoothing of small
+  log differences only (stars and edges kept); colour noise: colour toward its blur; sharpen
+  and local contrast in log space, colour kept. The server renders tiles and export strips with
+  a 75 px margin; a full-resolution tile matches the export with these settings (API test).
+  The preview caches the fields per star separation (first use ~0.4 s). Fine-scale noise and
+  sharpening are below a preview pixel at fit: they show zoomed in and in the export.
+- Next: the M4 exit check (reproduce the batch03b PhotoLab edit, red horizon included).
 - Earlier order after the survey (`docs/editor-survey.md`): sky background (done above), the
   starless/stars split (neutral background, gradient
   fit on the sky only), the starless/stars split from our own star detection (star

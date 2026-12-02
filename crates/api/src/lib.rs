@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-pub use adjust::{Curve, Ghs, Hsl, Params, StarView, Stars, Tone, ToneCurve};
+pub use adjust::{Curve, Detail, Ghs, Hsl, Params, StarView, Stars, Tone, ToneCurve};
 
 /// The viewer's layers, by name.
 pub const LAYERS: &[&str] = &["result", "sky", "ground", "matte", "skycount"];

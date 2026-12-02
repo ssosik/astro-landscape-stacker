@@ -16,11 +16,13 @@
 
 pub mod background;
 pub mod color;
+pub mod detail;
 pub mod stars;
 pub mod tone;
 
 pub use background::Background;
 pub use color::{Hsl, ToneCurve};
+pub use detail::{Detail, Fields};
 use serde::{Deserialize, Serialize};
 pub use stars::{StarView, Stars};
 pub use tone::{Curve, Ghs, Tone, ToneLut};
@@ -71,6 +73,8 @@ pub struct Look<'a> {
     /// The star layer (interleaved linear RGB, aligned with the pixels) and the star settings;
     /// used when `separate` is set.
     pub stars: Option<(&'a [f32], Stars)>,
+    /// The block's neighbourhood fields (`block_fields`), when a layer has detail settings.
+    pub fields: Option<&'a Fields>,
 }
 
 /// One layer's settings. All default to "no change".
@@ -103,6 +107,8 @@ pub struct Params {
     pub hsl: Hsl,
     /// Green-cast removal (SCNR, average neutral), 0..1.
     pub scnr: f32,
+    /// Noise reduction, sharpening and local contrast (need the block's `Fields`).
+    pub detail: Detail,
 }
 
 impl Params {
@@ -116,6 +122,7 @@ pub struct Prepared {
     curve: Option<color::CurveLut>,
     hsl: Option<Hsl>,
     scnr: f32,
+    detail: Option<Detail>,
     gain: [f32; 3],
     black: f32,
     white_scale: f32,
@@ -174,6 +181,21 @@ impl Prepared {
         }
     }
 
+    /// Everything, at pixel `k` of a block with its `fields` (detail first, after the
+    /// background).
+    #[inline]
+    pub fn apply_full(&self, c: [f32; 3], u: f32, v: f32, k: usize, fields: Option<&Fields>) -> [f32; 3] {
+        let c = match &self.background {
+            Some(bg) => bg.apply(c, u, v),
+            None => c,
+        };
+        let c = match (&self.detail, fields) {
+            (Some(d), Some(f)) => detail::apply(d, f, k, c),
+            _ => c,
+        };
+        self.apply(c)
+    }
+
     pub fn new(p: &Params) -> Self {
         let e = 2f32.powf(p.exposure);
         // white balance as channel gains, normalised to keep the luminance of grey
@@ -192,6 +214,7 @@ impl Prepared {
             curve: color::CurveLut::new(&p.curve),
             hsl: (!p.hsl.is_identity()).then_some(p.hsl),
             scnr: p.scnr,
+            detail: (!p.detail.is_none()).then_some(p.detail),
             identity: p.is_identity(),
         }
     }
@@ -204,6 +227,33 @@ pub struct Stretch {
     pub top: f32,
 }
 
+/// The fields of a `w x h` block (raw linear RGB, and the star layer when stars are
+/// separated), `scale` image pixels per block pixel: computed from the normalised (starless)
+/// input the layers see.
+pub fn block_fields(
+    rgb: &[f32],
+    stars: Option<&[f32]>,
+    stretch: &Stretch,
+    w: usize,
+    h: usize,
+    scale: f32,
+) -> Fields {
+    let off = [stretch.bg[0] * 0.9, stretch.bg[1] * 0.9, stretch.bg[2] * 0.9];
+    let inv_top = 1.0 / stretch.top.max(1e-12);
+    let norm: Vec<f32> = rgb
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| {
+            let n = (v - off[i % 3]).max(0.0) * inv_top;
+            match stars {
+                Some(s) => (n - s[i].max(0.0) * inv_top).max(0.0),
+                None => n,
+            }
+        })
+        .collect();
+    detail::fields(&norm, w, h, scale)
+}
+
 /// The display curve: normalised linear → 0..1.
 #[inline]
 pub fn display(n: f32) -> f32 {
@@ -214,6 +264,11 @@ pub fn display(n: f32) -> f32 {
 #[inline]
 fn luma(c: [f32; 3]) -> f32 {
     0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+}
+
+/// Whether any layer needs `Fields`.
+pub fn needs_fields(layers: &[Layer]) -> bool {
+    layers.iter().any(|l| !l.params.detail.is_none())
 }
 
 pub fn render(look: &Look, rgb: &[f32], start: usize, grid: &Grid, out: &mut [f32]) {
@@ -246,7 +301,7 @@ pub fn render(look: &Look, rgb: &[f32], start: usize, grid: &Grid, out: &mut [f3
             if a <= 0.0 {
                 continue;
             }
-            let adj = p.apply_at(c, u, v);
+            let adj = p.apply_full(c, u, v, k, look.fields);
             c = if a >= 1.0 { adj } else { std::array::from_fn(|ch| c[ch] + (adj[ch] - c[ch]) * a) };
         }
         // and back, processed (or shown alone)
@@ -285,7 +340,7 @@ mod tests {
         let px = [0.05f32; 9];
         let mut out = [0f32; 9];
         render(
-            &Look { stretch: ST, tone: Tone::default(), layers: &l, stars: None },
+            &Look { stretch: ST, tone: Tone::default(), layers: &l, stars: None, fields: None },
             &px,
             0,
             &Grid::image(3, 1, 0),
@@ -343,7 +398,7 @@ mod tests {
         let px = [0.05f32; 9];
         let mut out = [0f32; 9];
         render(
-            &Look { stretch: ST, tone: Tone::default(), layers: &l, stars: None },
+            &Look { stretch: ST, tone: Tone::default(), layers: &l, stars: None, fields: None },
             &px,
             0,
             &Grid::image(3, 1, 0),
@@ -355,7 +410,7 @@ mod tests {
         // `start` offsets into the mask
         let mut o1 = [0f32; 3];
         render(
-            &Look { stretch: ST, tone: Tone::default(), layers: &l, stars: None },
+            &Look { stretch: ST, tone: Tone::default(), layers: &l, stars: None, fields: None },
             &px[..3],
             2,
             &Grid::image(3, 1, 0),
@@ -377,7 +432,7 @@ mod tests {
     fn one(px: [f32; 3], layers: &[Layer]) -> [f32; 3] {
         let mut out = [0f32; 3];
         render(
-            &Look { stretch: ST, tone: Tone::default(), layers, stars: None },
+            &Look { stretch: ST, tone: Tone::default(), layers, stars: None, fields: None },
             &px,
             0,
             &Grid::image(3, 1, 0),
@@ -395,7 +450,13 @@ mod tests {
             [Layer { params: Params { exposure: -2.0, ..Default::default() }, mask: None, tone: None }];
         let go = |stars: Stars, layers: &[Layer]| {
             let mut out = [0f32; 9];
-            let look = Look { stretch: ST, tone: Tone::default(), layers, stars: Some((&star, stars)) };
+            let look = Look {
+                stretch: ST,
+                tone: Tone::default(),
+                layers,
+                stars: Some((&star, stars)),
+                fields: None,
+            };
             render(&look, &px, 0, &Grid::image(3, 1, 0), &mut out);
             out
         };

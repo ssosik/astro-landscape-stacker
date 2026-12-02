@@ -57,6 +57,10 @@ pub fn AdjustPanel(
     let saved_stars = RwSignal::new(true);
     // the star layer at the proxy's size, fetched when separation is first on
     let star_proxy = StoredValue::new_local(None::<Vec<f32>>);
+    // the preview's neighbourhood fields (for detail settings), keyed by star separation
+    let fields = StoredValue::new_local(None::<(bool, adjust::Fields)>);
+    // the full image's width (the fields' radii are in its pixels)
+    let image_width = RwSignal::new(0usize);
     let star_loading = RwSignal::new(false);
     let show = RwSignal::new(true);
     // a layer shown on its own (not saved)
@@ -67,6 +71,14 @@ pub fn AdjustPanel(
     let loaded = RwSignal::new(0u32);
     let saved = RwSignal::new(true);
 
+    {
+        let url = format!("/api/projects/{pid}/tiles/result/info.json");
+        spawn_local(async move {
+            if let Ok(i) = http::get::<api::PyramidInfo>(&url).await {
+                image_width.try_set(i.width);
+            }
+        });
+    }
     // the proxy, once
     {
         let url = format!("/api/projects/{pid}/proxy");
@@ -158,16 +170,28 @@ pub fn AdjustPanel(
                 }
                 let mut out = vec![0f32; w * h * 3];
                 star_proxy.with_value(|sp| {
-                    let look = adjust::Look {
-                        stretch: px.info.stretch,
-                        tone: tone.get_untracked(),
-                        layers: &parts,
-                        stars: sp
-                            .as_deref()
-                            .filter(|s| s.len() == w * h * 3)
-                            .map(|s| (s, stars.get_untracked())),
-                    };
-                    adjust::render(&look, &px.rgb, 0, &adjust::Grid::image(w, h, 0), &mut out);
+                    let star_layer = sp.as_deref().filter(|s| s.len() == w * h * 3);
+                    let st = stars.get_untracked();
+                    // neighbourhood fields (detail settings): cached per star separation
+                    if adjust::needs_fields(&parts) {
+                        let key = st.separate && star_layer.is_some();
+                        if fields.with_value(|f| f.as_ref().map(|(k, _)| *k) != Some(key)) {
+                            let scale = image_width.get_untracked().max(w) as f32 / w as f32;
+                            let sep = star_layer.filter(|_| key);
+                            let f = adjust::block_fields(&px.rgb, sep, &px.info.stretch, w, h, scale);
+                            fields.set_value(Some((key, f)));
+                        }
+                    }
+                    fields.with_value(|f| {
+                        let look = adjust::Look {
+                            stretch: px.info.stretch,
+                            tone: tone.get_untracked(),
+                            layers: &parts,
+                            stars: star_layer.map(|s| (s, st)),
+                            fields: f.as_ref().map(|(_, f)| f).filter(|_| adjust::needs_fields(&parts)),
+                        };
+                        adjust::render(&look, &px.rgb, 0, &adjust::Grid::image(w, h, 0), &mut out);
+                    });
                 });
                 let mut rgba = vec![255u8; w * h * 4];
                 for (o, p) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(out.as_chunks::<3>().0) {
@@ -605,6 +629,7 @@ pub fn AdjustPanel(
                                 let hsl_mode = RwSignal::new(1usize); // 0 hue, 1 saturation, 2 luminance
                                 let (w_r, w_h, w_s) = (w.clone(), w.clone(), w.clone());
                                 let (g_h, g_s) = (g.clone(), g.clone());
+                                let (w_d, g_d) = (w.clone(), g.clone());
                                 view! {
                                     <details class="sub" open=move || false>
                                         <summary title="A curve on the brightness (colours kept): drag points, click to add, double-click to remove">"Tone curve"</summary>
@@ -635,6 +660,32 @@ pub fn AdjustPanel(
                                                     </label>
                                                 }
                                             }).collect_view()}
+                                        </div>
+                                    </details>
+                                    <details class="sub">
+                                        <summary title="Noise reduction, sharpening and local contrast (fine effects show when zoomed in)">"Detail"</summary>
+                                        <div class="sliders">
+                                            {[("Noise", (|d| &mut d.denoise) as fn(&mut api::Detail) -> &mut f32, 0.0f32, 1.0f32,
+                                                "Smooth fine grain in the brightness (stars and edges kept)"),
+                                              ("Colour noise", |d| &mut d.color_denoise, 0.0, 1.0, "Smooth colour blotches (brightness kept)"),
+                                              ("Sharpen", |d| &mut d.sharpen, 0.0, 2.0, "Fine-scale sharpening (1 px); see it at 1:1"),
+                                              ("Local contrast", |d| &mut d.clarity, -1.0, 1.0, "Large-scale contrast (25 px): structure in the Milky Way")]
+                                                .into_iter().map(|(label, field, lo, hi, help)| {
+                                                    let (w, g) = (w_d.clone(), g_d.clone());
+                                                    let value = move || g().map_or(0.0, |mut x| *field(&mut x.params.detail));
+                                                    let value2 = value.clone();
+                                                    let wr = w.clone();
+                                                    view! {
+                                                        <label class="slider" title=format!("{help} (double-click to reset)")>
+                                                            <span>{label}</span>
+                                                            <input type="range" min=lo max=hi step="0.01" list="adjust-default"
+                                                                prop:value=move || value().to_string()
+                                                                on:input=move |ev| { let v: f32 = event_target_value(&ev).parse().unwrap_or(0.0); w(&|x| *field(&mut x.params.detail) = v) }
+                                                                on:dblclick=move |_| wr(&|x| *field(&mut x.params.detail) = 0.0)/>
+                                                            <span class="num">{move || format!("{:+.2}", value2())}</span>
+                                                        </label>
+                                                    }
+                                                }).collect_view()}
                                         </div>
                                     </details>
                                     <label class="slider" title="Green-cast removal (SCNR, average neutral): green capped at the mean of red and blue (double-click to reset)">

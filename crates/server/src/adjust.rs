@@ -212,6 +212,10 @@ async fn put_adjust(
             || l.params.curve.pts.iter().flatten().any(|v| !(0.0..=1.0).contains(v))
             || l.params.hsl.bands.iter().flatten().any(|v| !(-1.0..=1.0).contains(v))
             || !(0.0..=1.0).contains(&l.params.scnr)
+            || !(0.0..=1.0).contains(&l.params.detail.denoise)
+            || !(0.0..=1.0).contains(&l.params.detail.color_denoise)
+            || !(0.0..=2.0).contains(&l.params.detail.sharpen)
+            || !(-1.0..=1.0).contains(&l.params.detail.clarity)
             || l.params.background.as_ref().is_some_and(|b| {
                 !(1..=4).contains(&b.degree)
                     || !(0.0..=1.0).contains(&b.strength)
@@ -382,28 +386,46 @@ pub fn render_full(stack: &FsPath, regions: &FsPath, edits: &Edits) -> Result<(u
         .iter()
         .map(|l| l.region.as_ref().map(|r| ensure_mask_u8(&regions.join(r))).transpose())
         .collect::<Result<_>>()?;
-    const BAND: usize = 128;
+    // strips of rows, rendered with a margin when a layer looks at neighbours (detail)
+    let parts0: Vec<adjust::Layer> =
+        layers.iter().map(|l| adjust::Layer { params: l.params, mask: None, tone: None }).collect();
+    let needs = adjust::needs_fields(&parts0);
+    let pad = if needs { adjust::detail::MARGIN.ceil() as usize } else { 0 };
+    let band = if needs { 256 } else { 128 };
     let mut out = vec![0f32; w * h * 3];
-    out.par_chunks_mut(w * BAND * 3).enumerate().try_for_each(|(b, chunk)| -> Result<()> {
-        let (y0, y1) = (b * BAND, ((b + 1) * BAND).min(h));
-        let (_, rgb) = read_linear_block(&linear, 0, y0, w, y1)?;
+    out.par_chunks_mut(w * band * 3).enumerate().try_for_each(|(b, chunk)| -> Result<()> {
+        let (y0, y1) = (b * band, ((b + 1) * band).min(h));
+        let (py0, py1) = (y0.saturating_sub(pad), (y1 + pad).min(h));
+        let (_, rgb) = read_linear_block(&linear, 0, py0, w, py1)?;
         let bands: Vec<Option<Vec<u8>>> = masks
             .iter()
-            .map(|m| m.as_ref().map(|p| read_mask_block(p, w, 0, y0, w, y1)).transpose())
+            .map(|m| m.as_ref().map(|p| read_mask_block(p, w, 0, py0, w, py1)).transpose())
             .collect::<Result<_>>()?;
         let parts: Vec<adjust::Layer> = layers
             .iter()
             .zip(&bands)
             .map(|(l, m)| adjust::Layer { params: l.params, mask: m.as_deref(), tone: l.tone })
             .collect();
-        let star = stars.as_ref().map(|p| read_linear_block(p, 0, y0, w, y1)).transpose()?.map(|b| b.1);
+        let star = stars.as_ref().map(|p| read_linear_block(p, 0, py0, w, py1)).transpose()?.map(|b| b.1);
+        let fields = needs.then(|| {
+            let sep = star.as_deref().filter(|_| edits.stars.separate);
+            adjust::block_fields(&rgb, sep, &stretch, w, py1 - py0, 1.0)
+        });
         let look = adjust::Look {
             stretch,
             tone: edits.tone,
             layers: &parts,
             stars: star.as_deref().map(|s| (s, edits.stars)),
+            fields: fields.as_ref(),
         };
-        adjust::render(&look, &rgb, 0, &adjust::Grid::image(w, h, y0), chunk);
+        if pad == 0 {
+            adjust::render(&look, &rgb, 0, &adjust::Grid::image(w, h, y0), chunk);
+        } else {
+            let mut padded = vec![0f32; w * (py1 - py0) * 3];
+            adjust::render(&look, &rgb, 0, &adjust::Grid::image(w, h, py0), &mut padded);
+            let from = (y0 - py0) * w * 3;
+            chunk.copy_from_slice(&padded[from..from + chunk.len()]);
+        }
         Ok(())
     })?;
     Ok((w, h, out))
@@ -425,10 +447,17 @@ fn render_tile(
         return Ok(None);
     }
     let t = info.tile;
-    let (lx0, ly0) = (c * t, r * t);
-    let (tw, th) = ((l.width - lx0).min(t), (l.height - ly0).min(t));
+    let (tx0, ty0) = (c * t, r * t);
+    let (out_w, out_h) = ((l.width - tx0).min(t), (l.height - ty0).min(t));
     // full-resolution pixels per level pixel, and the source block of the tile
     let (fx, fy) = (info.width as f64 / l.width as f64, info.height as f64 / l.height as f64);
+    // the block rendered: the tile plus a margin for neighbourhood settings (detail)
+    let parts0: Vec<adjust::Layer> =
+        edits.layers.iter().map(|l| adjust::Layer { params: l.params, mask: None, tone: None }).collect();
+    let pad =
+        if adjust::needs_fields(&parts0) { (adjust::detail::MARGIN as f64 / fx).ceil() as usize } else { 0 };
+    let (lx0, ly0) = (tx0.saturating_sub(pad), ty0.saturating_sub(pad));
+    let (tw, th) = ((tx0 + out_w + pad).min(l.width) - lx0, (ty0 + out_h + pad).min(l.height) - ly0);
     let sx = |x: usize| ((x as f64 * fx) as usize).min(info.width);
     let sy = |y: usize| ((y as f64 * fy) as usize).min(info.height);
     let (x0, x1, y0, y1) = (sx(lx0), sx(lx0 + tw), sy(ly0), sy(ly0 + th));
@@ -525,19 +554,30 @@ fn render_tile(
         du: 1.0 / l.width as f32,
         dv: 1.0 / l.height as f32,
     };
+    let star_layer = star_rgb.as_deref().filter(|_| edits.stars.separate);
+    let fields = adjust::needs_fields(&parts)
+        .then(|| adjust::block_fields(&rgb, star_layer, &info_p.stretch, tw, th, fx as f32));
     let look = adjust::Look {
         stretch: info_p.stretch,
         tone: edits.tone,
         layers: &parts,
         stars: star_rgb.as_deref().map(|s| (s, edits.stars)),
+        fields: fields.as_ref(),
     };
     adjust::render(&look, &rgb, 0, &grid, &mut out);
-    let bytes: Vec<u8> = out.iter().map(|&v| (v * 255.0 + 0.5) as u8).collect();
+    // the tile out of the padded block
+    let (ox, oy) = (tx0 - lx0, ty0 - ly0);
+    let bytes: Vec<u8> = (0..out_h)
+        .flat_map(|y| {
+            let row = (oy + y) * tw + ox;
+            out[row * 3..(row + out_w) * 3].iter().map(|&v| (v * 255.0 + 0.5) as u8).collect::<Vec<u8>>()
+        })
+        .collect();
     let mut jpg = Vec::new();
     jpeg_encoder::Encoder::new(&mut jpg, 88).encode(
         &bytes,
-        tw as u16,
-        th as u16,
+        out_w as u16,
+        out_h as u16,
         jpeg_encoder::ColorType::Rgb,
     )?;
     Ok(Some(jpg))

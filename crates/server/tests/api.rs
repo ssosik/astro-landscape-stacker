@@ -208,6 +208,34 @@ async fn check_adjust(app: &Router, id: &str) {
         StatusCode::OK
     );
 
+    // detail (neighbourhood settings): a full-resolution tile is the same as that area of the
+    // export (both rendered with margins), and the settings change the picture
+    let layer = json!([{"id": "d", "params": {"detail": {"clarity": 0.8, "denoise": 0.6, "sharpen": 0.5, "color_denoise": 0.5}}}]);
+    let (s, p) = call_json(app, "PUT", &format!("/api/projects/{id}/adjust"), Some(layer)).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    let tile = jpg(format!("/api/projects/{id}/adjusted/0/1_1.jpg?h=detail")).await;
+    let (_, jpg_detail) = export("export.jpg").await;
+    let detailed =
+        zune_jpeg::JpegDecoder::new(zune_core::bytestream::ZCursor::new(jpg_detail)).decode().unwrap();
+    let crop: Vec<u8> =
+        (512..1024).flat_map(|y| detailed[(y * 1600 + 512) * 3..(y * 1600 + 1024) * 3].to_vec()).collect();
+    let off = tile.iter().zip(&crop).map(|(a, b)| *a as f64 - *b as f64).sum::<f64>() / crop.len() as f64;
+    let noise =
+        tile.iter().zip(&crop).map(|(a, b)| (*a as f64 - *b as f64).abs()).sum::<f64>() / crop.len() as f64;
+    assert!(off.abs() < 1.0 && noise < 4.0, "tile vs export: offset {off:.2}, difference {noise:.2}");
+    let changed =
+        crop.iter().zip(&plain).map(|(a, b)| (*a as f64 - *b as f64).abs()).sum::<f64>() / plain.len() as f64;
+    assert!(changed > 2.0, "the detail settings change the picture ({changed:.2})");
+    let bad = json!([{"id": "d", "params": {"detail": {"sharpen": 5.0}}}]);
+    assert_eq!(
+        call_json(app, "PUT", &format!("/api/projects/{id}/adjust"), Some(bad)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        call_json(app, "PUT", &format!("/api/projects/{id}/adjust"), Some(json!([]))).await.0,
+        StatusCode::OK
+    );
+
     // stars on their own: separating changes nothing by itself; reducing them darkens the sky
     let stars_uri = format!("/api/projects/{id}/stars");
     let (s, b) = call(app, "GET", &format!("/api/projects/{id}/stars-proxy"), Body::empty(), false).await;
