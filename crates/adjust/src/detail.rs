@@ -151,12 +151,12 @@ fn bright(c: &[f32]) -> f32 {
 /// Fields for a `w x h` block of normalised linear RGB (interleaved), `scale` image pixels per
 /// block pixel.
 pub fn fields(norm: &[f32], w: usize, h: usize, scale: f32) -> Fields {
-    let y: Vec<f32> = norm.chunks_exact(3).map(bright).collect();
+    let y: Vec<f32> = norm.as_chunks::<3>().0.iter().map(|c| bright(c)).collect();
     let l: Vec<f32> = y.iter().map(|v| (v.max(0.0) + EPS).ln()).collect();
     let l_fine = blur(&l, w, h, FINE / scale);
     let l_large = guided(&l, w, h, LARGE / scale, GUIDE_EPS);
     let chroma: Vec<f32> =
-        norm.chunks_exact(3).zip(&y).flat_map(|(c, yy)| [c[0] - yy, c[1] - yy, c[2] - yy]).collect();
+        norm.as_chunks::<3>().0.iter().zip(&y).flat_map(|(c, yy)| [c[0] - yy, c[1] - yy, c[2] - yy]).collect();
     let mut chroma_blur = vec![0f32; chroma.len()];
     for ch in 0..3 {
         let plane: Vec<f32> = chroma.iter().skip(ch).step_by(3).copied().collect();
@@ -228,16 +228,16 @@ mod tests {
         let (w, h) = (60, 60);
         let mut v = vec![0.2f32; w * h * 3];
         let mut seed = 1u32;
-        for px in v.chunks_exact_mut(3) {
+        for px in v.as_chunks_mut::<3>().0.iter_mut() {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
             let n = ((seed >> 9) as f32 / (1u32 << 23) as f32 - 0.5) * 0.05;
             px[0] += n;
             px[2] -= n;
         }
         let out = run(Detail { color_denoise: 1.0, ..Default::default() }, &v, w, h, 1.0);
-        let spread = |o: &[f32]| o.chunks_exact(3).map(|c| (c[0] - c[2]).abs()).sum::<f32>() / (w * h) as f32;
+        let spread = |o: &[f32]| o.as_chunks::<3>().0.iter().map(|c| (c[0] - c[2]).abs()).sum::<f32>() / (w * h) as f32;
         assert!(spread(&out) < 0.5 * spread(&v));
-        let mean = |o: &[f32]| o.chunks_exact(3).map(bright).sum::<f32>() / (w * h) as f32;
+        let mean = |o: &[f32]| o.as_chunks::<3>().0.iter().map(|c| bright(c)).sum::<f32>() / (w * h) as f32;
         assert!((mean(&out) - mean(&v)).abs() < 0.005);
     }
 
@@ -288,7 +288,7 @@ mod tests {
 
     fn run(d: Detail, v: &[f32], w: usize, h: usize, scale: f32) -> Vec<f32> {
         let f = fields(v, w, h, scale);
-        v.chunks_exact(3).enumerate().flat_map(|(k, c)| apply(&d, &f, k, [c[0], c[1], c[2]])).collect()
+        v.as_chunks::<3>().0.iter().enumerate().flat_map(|(k, c)| apply(&d, &f, k, *c)).collect()
     }
 
     #[test]
