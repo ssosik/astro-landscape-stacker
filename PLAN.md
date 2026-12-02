@@ -530,7 +530,7 @@ Desktop (8.3 GB VM, Linux), batch03b:
   ground − sky − water.
 - Next: M4, adjustments and export.
 
-**M4 (adjustments and export): in progress.**
+**M4 (adjustments and export): done.**
 - Step 1 done (the adjustment engine and the live preview):
   - `adjust` crate (native and wasm32, no threads or I/O): normalise the stack's linear values
     with the tiles' display stretch (`n = max(v − 0.9 bg, 0) / top`), apply the layers in
@@ -663,7 +663,10 @@ Desktop (8.3 GB VM, Linux), batch03b:
   ground layer's +0.6 EV and saturation reach it), with a faint outline (brightness can't
   separate it from the sky there). A separate region for it, or a colour guide for the
   edge-aware masks, would cover it.
-- Next: the visual exit check by the user (the four layers are on the batch03b test project).
+- Exit check passed (2026-12-02, by the user on the local test server): the batch03b final
+  edit reproduced with Sky, Ground, Water and Horizon band layers, the red horizon included.
+  The distant mountain's colour is the known difference (see above).
+- Next: M5, raw development without DxO.
 - Earlier order after the survey (`docs/editor-survey.md`): sky background (done above), the
   starless/stars split (neutral background, gradient
   fit on the sky only), the starless/stars split from our own star detection (star
