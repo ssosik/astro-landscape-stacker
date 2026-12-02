@@ -8,6 +8,19 @@ use serde::{Deserialize, Serialize};
 /// The viewer's layers, by name.
 pub const LAYERS: &[&str] = &["result", "sky", "ground", "matte", "skycount"];
 
+/// `POST …/regions/{rid}/edits`: one edit of a region's mask. Coordinates are full-resolution
+/// image pixels.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "op", rename_all = "lowercase")]
+pub enum Edit {
+    Stroke(Stroke),
+    /// Click-select: the connected pixels around `point` within `tolerance` of its colour.
+    Fill(Fill),
+    Gradient(Gradient),
+    /// A band along a polyline, feathered above and below it (the horizon line tool).
+    Line(Line),
+}
+
 /// What a client receives over a project's event stream (`GET …/events`, WebSocket).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -18,6 +31,14 @@ pub enum Event {
     Progress { stage: String, fraction: f32 },
     /// The job's state changed.
     Status { state: JobState, error: Option<String> },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Fill {
+    pub add: bool,
+    pub point: [f32; 2],
+    #[serde(default = "default_tolerance")]
+    pub tolerance: f32,
 }
 
 /// An uploaded frame (or a partial upload).
@@ -45,6 +66,15 @@ pub struct FrameMeta {
     pub focal_mm: Option<f64>,
     /// Capture time, `YYYY-MM-DDTHH:MM:SS[.fff][±HH:MM]` (local time as the camera recorded it).
     pub taken: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Gradient {
+    #[serde(default)]
+    pub mode: Mode,
+    pub shape: Shape,
+    pub from: [f32; 2],
+    pub to: [f32; 2],
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -85,6 +115,17 @@ pub struct Level {
     pub rows: usize,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Line {
+    #[serde(default)]
+    pub mode: Mode,
+    /// At least two points; the line is extended flat beyond its ends.
+    pub points: Vec<[f32; 2]>,
+    /// Feather distances in pixels: full strength on the line, none this far above / below.
+    pub above: f32,
+    pub below: f32,
+}
+
 /// How a region's mask tile is rendered for the overlay (`?as=` on the tile URL): an 8-bit
 /// grey+alpha PNG whose alpha is the region, its inverse, or its outline.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -104,6 +145,19 @@ impl MaskView {
             Self::Edge => "edge",
         }
     }
+}
+
+/// How an edit's values `a` (0..1) combine with the mask `v`.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// `max(v, a)`
+    #[default]
+    Add,
+    /// `min(v, 1 - a)`
+    Subtract,
+    /// `v * a`: keep only the part of the region where the edit is
+    Intersect,
 }
 
 /// `POST …/regions`.
@@ -172,10 +226,10 @@ pub struct Region {
     /// Detected automatically (`RegionSource::Detect`): rebuilt after every new stack.
     #[serde(default)]
     pub auto: bool,
-    /// Brush strokes applied on top of the starting mask (they can be undone one by one, and
-    /// are applied again when a detected region is rebuilt).
-    #[serde(default)]
-    pub strokes: usize,
+    /// Edits (brush strokes, fills, gradients, lines) applied on top of the starting mask; they
+    /// can be undone one by one, and are applied again when a detected region is rebuilt.
+    #[serde(default, alias = "strokes")]
+    pub edits: usize,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -280,7 +334,16 @@ impl Default for Settings {
     }
 }
 
-/// `POST …/regions/{rid}/strokes`: a brush stroke, in full-resolution image pixels.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Shape {
+    /// Full strength at `from`, fading to none at `to`.
+    Linear,
+    /// Full strength around `from`, fading to none at the distance of `to`.
+    Radial,
+}
+
+/// A brush stroke.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Stroke {
     /// Add to the region (true) or subtract from it.

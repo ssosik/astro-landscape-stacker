@@ -493,9 +493,19 @@ Desktop (8.3 GB VM, Linux), batch03b:
     preview of the stroke until the region's tiles update.
   - Limits seen on batch03b: snapping can't separate dark bushes from water reflecting dark
     trees (same colour); the brush still fixes them by hand.
-- Next: step 4, click-select (connected areas or superpixels), then the horizon line and
-  gradient tools; then the M3 exit check (rebuild the batch03b regions and fix the far-left
-  tree in the UI alone).
+- Step 4 done (fill, gradient, line; `engine::edits`, the brush module renamed):
+  - Region edits are now `api::Edit`: stroke, fill (click-select: the 4-connected pixels within
+    a colour tolerance of the clicked one, 3x3 median colours, one-pixel soft edge), gradient
+    (linear, or radial with a flat core of half the radius) and line (a polyline extended flat
+    beyond its ends, feathered separately above and below). Gradients and lines combine by
+    add, subtract or intersect (`v * a`: "the lower part of the sky"). Posted to
+    `…/regions/{rid}/edits`; `strokes.json` from step 3 still reads (strokes without `op`).
+  - Timing on batch03b: fill 0.35 s, gradient and line 0.14 s, undo 0.3 to 0.5 s.
+  - UI: tools Pan, Paint ±, Fill ±, Gradient (linear/radial), Line (click points, double-click
+    or Enter, Escape cancels), with their options in a second row; previews of the drag and
+    the polyline in the viewer.
+- Next: the M3 exit check (rebuild the batch03b regions and fix the far-left tree in the UI
+  alone).
 
 **To do** (requested while testing the UI, 2026-12-01; milestone placement is tentative):
 - **Auto-resolve the stars.** Make stars come out crisp and small automatically (for example,

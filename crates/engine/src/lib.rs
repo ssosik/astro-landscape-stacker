@@ -5,9 +5,9 @@
 //! stage-by-stage mapping.
 
 pub mod blur;
-pub mod brush;
 pub mod combine;
 pub mod ecc;
+pub mod edits;
 pub mod filters;
 pub mod ground;
 pub mod homography;

@@ -8,6 +8,15 @@ use leptos::task::spawn_local;
 
 use crate::api as http;
 
+/// A finished gesture, in full-resolution image pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Gesture {
+    Stroke(StrokeDone),
+    Click([f32; 2]),
+    Drag([f32; 2], [f32; 2]),
+    Polyline(Vec<[f32; 2]>),
+}
+
 /// A region drawn over the image: `color` at `opacity` through the region's mask tiles
 /// rendered as `view`.
 #[derive(Clone, Debug, PartialEq)]
@@ -18,15 +27,6 @@ pub struct Overlay {
     pub view: MaskView,
     /// The mask's version (cache key of its tiles).
     pub version: f64,
-}
-
-/// Painting with the brush: add or subtract, and the brush radius in screen pixels.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Paint {
-    pub add: bool,
-    pub radius: f64,
-    /// Colour of the stroke preview.
-    pub color: &'static str,
 }
 
 /// One tile to draw: its URL and rectangle in image pixels.
@@ -47,6 +47,20 @@ pub struct StrokeDone {
     pub points: Vec<[f32; 2]>,
 }
 
+/// What dragging and clicking in the viewer do, besides panning.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tool {
+    /// Paint strokes (Shift+drag pans); `radius` in screen pixels, `color` of the preview.
+    Paint { add: bool, radius: f64, color: &'static str },
+    /// A click (a drag still pans).
+    Click,
+    /// A drag from one point to another (Shift+drag pans); `radial` previews a circle.
+    Drag { radial: bool },
+    /// Clicks add points to a polyline (a drag still pans); double-click or Enter finishes,
+    /// Escape cancels.
+    Polyline,
+}
+
 /// The view: image coordinates of the viewport's top-left corner, and screen px per image px.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct View {
@@ -62,10 +76,10 @@ pub fn Viewer(
     /// Regions to draw over the image, in order.
     #[prop(into)]
     overlays: Signal<Vec<Overlay>>,
-    /// When set, dragging paints (Shift+drag still pans) and finished strokes go to `on_stroke`.
+    /// When set, clicks and drags make gestures (see `Tool`), which go to `on_gesture`.
     #[prop(into)]
-    paint: Signal<Option<Paint>>,
-    on_stroke: Callback<StrokeDone>,
+    tool: Signal<Option<Tool>>,
+    on_gesture: Callback<Gesture>,
 ) -> impl IntoView {
     let layer = RwSignal::new("result".to_string());
     let info = RwSignal::new(None::<PyramidInfo>);
@@ -88,6 +102,39 @@ pub fn Viewer(
     let stroke = RwSignal::new(None::<StrokeDone>);
     let pending = RwSignal::new(Vec::<StrokeDone>::new());
     let pointer = RwSignal::new(None::<(f64, f64)>);
+    let pointer_img = RwSignal::new(None::<[f32; 2]>);
+    // where the pointer went down (screen), to tell clicks from pans
+    let down = RwSignal::new(None::<(f64, f64)>);
+    let drag_line = RwSignal::new(None::<([f32; 2], [f32; 2])>);
+    let poly = RwSignal::new(Vec::<[f32; 2]>::new());
+    let paint = move || match tool.get() {
+        Some(Tool::Paint { add, radius, color }) => Some((add, radius, color)),
+        _ => None,
+    };
+    // a new tool drops an unfinished polyline
+    Effect::new(move |_| {
+        tool.track();
+        poly.set(Vec::new());
+    });
+    let finish_poly = move || {
+        let mut pts = poly.get_untracked();
+        pts.dedup_by(|a, b| (a[0] - b[0]).hypot(a[1] - b[1]) < 1.0);
+        poly.set(Vec::new());
+        if pts.len() >= 2 {
+            on_gesture.run(Gesture::Polyline(pts));
+        }
+    };
+    let keys = window_event_listener(leptos::ev::keydown, move |ev: leptos::ev::KeyboardEvent| {
+        if poly.with_untracked(Vec::is_empty) {
+            return;
+        }
+        match ev.key().as_str() {
+            "Enter" => finish_poly(),
+            "Escape" => poly.set(Vec::new()),
+            _ => {}
+        }
+    });
+    on_cleanup(move || keys.remove());
     Effect::new(move |prev: Option<()>| {
         overlays.track();
         if prev.is_some() {
@@ -174,16 +221,34 @@ pub fn Viewer(
         if let Some(el) = frame.get_untracked() {
             let _ = el.set_pointer_capture(ev.pointer_id());
         }
-        if let (Some(p), false) = (paint.get_untracked(), ev.shift_key())
-            && let Some((_, _, pt, scale)) = to_image(&ev)
-        {
-            stroke.set(Some(StrokeDone { add: p.add, radius: (p.radius / scale) as f32, points: vec![pt] }));
-            return;
+        let shift = ev.shift_key();
+        match (tool.get_untracked(), to_image(&ev)) {
+            (Some(Tool::Paint { add, radius, .. }), Some((_, _, pt, scale))) if !shift => {
+                stroke.set(Some(StrokeDone { add, radius: (radius / scale) as f32, points: vec![pt] }));
+                return;
+            }
+            (Some(Tool::Drag { .. }), Some((_, _, pt, _))) if !shift => {
+                drag_line.set(Some((pt, pt)));
+                return;
+            }
+            _ => {}
         }
+        down.set(Some((ev.client_x() as f64, ev.client_y() as f64)));
         drag.set(Some((ev.client_x() as f64, ev.client_y() as f64)));
     };
     let on_move = move |ev: leptos::ev::PointerEvent| {
         pointer.set(to_image(&ev).map(|(sx, sy, _, _)| (sx, sy)));
+        pointer_img.set(to_image(&ev).map(|(_, _, pt, _)| pt));
+        if drag_line.with_untracked(Option::is_some) {
+            if let Some((_, _, pt, _)) = to_image(&ev) {
+                drag_line.update(|d| {
+                    if let Some(d) = d {
+                        d.1 = pt;
+                    }
+                });
+            }
+            return;
+        }
         if stroke.with_untracked(Option::is_some) {
             if let Some((_, _, pt, _)) = to_image(&ev) {
                 stroke.update(|s| {
@@ -208,17 +273,78 @@ pub fn Viewer(
         });
         drag.set(Some((cx, cy)));
     };
-    let on_up = move |_| {
+    let on_up = move |ev: leptos::ev::PointerEvent| {
         drag.set(None);
         if let Some(s) = stroke.get_untracked() {
             stroke.set(None);
             pending.update(|p| p.push(s.clone()));
-            on_stroke.run(s);
+            on_gesture.run(Gesture::Stroke(s));
+            return;
         }
+        if let Some((a, b)) = drag_line.get_untracked() {
+            drag_line.set(None);
+            let scale = view.get_untracked().map_or(1.0, |v| v.scale);
+            if ((b[0] - a[0]).hypot(b[1] - a[1]) as f64) * scale > 3.0 {
+                on_gesture.run(Gesture::Drag(a, b));
+            }
+            return;
+        }
+        // a click: the pointer barely moved since it went down
+        let Some((dx, dy)) = down.get_untracked() else { return };
+        down.set(None);
+        if (ev.client_x() as f64 - dx).hypot(ev.client_y() as f64 - dy) > 4.0 {
+            return;
+        }
+        let Some((_, _, pt, _)) = to_image(&ev) else { return };
+        match tool.get_untracked() {
+            Some(Tool::Click) => on_gesture.run(Gesture::Click(pt)),
+            Some(Tool::Polyline) => poly.update(|p| p.push(pt)),
+            _ => {}
+        }
+    };
+    // the drag line or circle, and the polyline being drawn (lines 2 screen px wide)
+    let guides_svg = move || {
+        let scale = view.get().map_or(1.0, |v| v.scale) as f32;
+        let dot = 4.0 / scale;
+        let line = drag_line.get().map(|(a, b)| {
+            let radial = matches!(tool.get(), Some(Tool::Drag { radial: true }));
+            let r = (b[0] - a[0]).hypot(b[1] - a[1]);
+            if radial {
+                view! {
+                    <g>
+                        <circle cx=a[0] cy=a[1] r=r class="guide"/>
+                        <circle cx=a[0] cy=a[1] r=r / 2.0 class="guide dashed"/>
+                    </g>
+                }
+                .into_any()
+            } else {
+                view! {
+                    <g>
+                        <line x1=a[0] y1=a[1] x2=b[0] y2=b[1] class="guide"/>
+                        <circle cx=a[0] cy=a[1] r=dot class="dot"/>
+                    </g>
+                }
+                .into_any()
+            }
+        });
+        let pl = poly.get();
+        let polyline = (!pl.is_empty()).then(|| {
+            let mut pts: String = pl.iter().map(|p| format!("{},{} ", p[0], p[1])).collect();
+            if let Some(p) = pointer_img.get() {
+                pts.push_str(&format!("{},{}", p[0], p[1]));
+            }
+            view! {
+                <g>
+                    <polyline points=pts class="guide"/>
+                    {pl.iter().map(|p| view! { <circle cx=p[0] cy=p[1] r=dot class="dot"/> }).collect_view()}
+                </g>
+            }
+        });
+        (line, polyline)
     };
     // strokes as SVG in image coordinates (inside the transformed layer)
     let stroke_svg = move || {
-        let color = paint.get().map_or("#ffffff", |p| p.color);
+        let color = paint().map_or("#ffffff", |p| p.2);
         let mut all = pending.get();
         all.extend(stroke.get());
         all.into_iter()
@@ -313,7 +439,9 @@ pub fn Viewer(
                 on:click=move |_| { exposure.set(0.0); contrast.set(1.0); }>"Reset"</button>
         </div>
         <div class="viewer" node_ref=frame class:dragging=move || drag.get().is_some()
-            class:painting=move || paint.get().is_some()
+            class:painting=move || paint().is_some()
+            class:picking=move || matches!(tool.get(), Some(Tool::Click | Tool::Drag { .. } | Tool::Polyline))
+            on:dblclick=move |_| if tool.get_untracked() == Some(Tool::Polyline) { finish_poly() }
             on:wheel=on_wheel on:pointerdown=on_down on:pointermove=on_move on:pointerup=on_up on:pointercancel=on_up
             on:pointerleave=move |_| pointer.set(None)>
             // tiles sit in image coordinates; panning and zooming only move this layer
@@ -328,13 +456,13 @@ pub fn Viewer(
                 <For each=overlay_tiles key=|t| t.0.clone() let:t>
                     <div class="overlay" style=t.1></div>
                 </For>
-                <svg class="strokes" width="1" height="1">{stroke_svg}</svg>
+                <svg class="strokes" width="1" height="1">{stroke_svg}{guides_svg}</svg>
             </div>
             // the brush outline under the pointer
-            {move || match (paint.get(), pointer.get()) {
-                (Some(p), Some((x, y))) => Some(view! {
-                    <div class="brush" class:subtract=!p.add style=format!(
-                        "left:{}px;top:{}px;width:{}px;height:{}px", x - p.radius, y - p.radius, 2.0 * p.radius, 2.0 * p.radius)></div>
+            {move || match (paint(), pointer.get()) {
+                (Some((add, r, _)), Some((x, y))) => Some(view! {
+                    <div class="brush" class:subtract=!add style=format!(
+                        "left:{}px;top:{}px;width:{}px;height:{}px", x - r, y - r, 2.0 * r, 2.0 * r)></div>
                 }),
                 _ => None,
             }}

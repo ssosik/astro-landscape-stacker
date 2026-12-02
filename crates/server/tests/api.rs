@@ -123,40 +123,80 @@ async fn check_regions(app: &Router, id: &str) {
     // brush strokes on the empty region: a plain one, a snapping one, undo
     let cid = p["regions"][4]["id"].as_str().unwrap().to_string();
     let stroke = |body: Value| {
-        let (app, uri) = (app.clone(), format!("{base}/{cid}/strokes"));
+        let (app, uri) = (app.clone(), format!("{base}/{cid}/edits"));
         async move { call_json(&app, "POST", &uri, Some(body)).await }
     };
     let custom_mask = || {
         let (app, uri) = (app.clone(), format!("{base}/{cid}/mask.png"));
         async move { read(call(&app, "GET", &uri, Body::empty(), false).await.1) }
     };
-    let (s, p) = stroke(json!({"add": true, "radius": 40, "points": [[100, 100], [300, 100]]})).await;
+    let (s, p) =
+        stroke(json!({"op": "stroke", "add": true, "radius": 40, "points": [[100, 100], [300, 100]]})).await;
     assert_eq!(s, StatusCode::OK, "{p}");
-    assert_eq!(p["regions"][4]["strokes"], 1);
+    assert_eq!(p["regions"][4]["edits"], 1);
     let m = custom_mask().await;
     assert_eq!((m[100 * 1600 + 200], m[300 * 1600 + 200]), (255, 0), "painted along y = 100 only");
-    let (s, p) =
-        stroke(json!({"add": true, "radius": 60, "snap": true, "points": [[800, 900], [900, 900]]})).await;
+    let (s, p) = stroke(
+        json!({"op": "stroke", "add": true, "radius": 60, "snap": true, "points": [[800, 900], [900, 900]]}),
+    )
+    .await;
     assert_eq!(s, StatusCode::OK, "{p}");
-    assert_eq!(p["regions"][4]["strokes"], 2);
+    assert_eq!(p["regions"][4]["edits"], 2);
     assert!(custom_mask().await[900 * 1600 + 850] > 200, "a snapping stroke keeps what's under its centre");
     assert_eq!(
-        stroke(json!({"add": true, "radius": 0, "points": [[1, 1]]})).await.0,
+        stroke(json!({"op": "stroke", "add": true, "radius": 0, "points": [[1, 1]]})).await.0,
         StatusCode::BAD_REQUEST
     );
-    assert_eq!(stroke(json!({"add": true, "radius": 5, "points": []})).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        stroke(json!({"op": "stroke", "add": true, "radius": 5, "points": []})).await.0,
+        StatusCode::BAD_REQUEST
+    );
     let undo = || {
         let (app, uri) = (app.clone(), format!("{base}/{cid}/undo"));
         async move { call_json(&app, "POST", &uri, None).await }
     };
-    assert_eq!(undo().await.1["regions"][4]["strokes"], 1);
+    assert_eq!(undo().await.1["regions"][4]["edits"], 1);
     assert_eq!(custom_mask().await[900 * 1600 + 850], 0, "the snapping stroke is gone");
     assert_eq!(custom_mask().await[100 * 1600 + 200], 255, "the first is kept");
-    assert_eq!(undo().await.1["regions"][4]["strokes"], 0);
+    assert_eq!(undo().await.1["regions"][4]["edits"], 0);
     assert!(custom_mask().await.iter().all(|&v| v == 0));
     assert_eq!(undo().await.0, StatusCode::CONFLICT, "nothing to undo");
+
+    // click-select in the lake: takes the lake, not the sky
+    let (s, p) = stroke(json!({"op": "fill", "add": true, "point": [800, 1300], "tolerance": 0.1})).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    let m = custom_mask().await;
+    assert_eq!((m[1300 * 1600 + 800], m[100 * 1600 + 800]), (255, 0));
+    // gradient intersected: only the lower part of what was filled is kept
+    let (s, _) = stroke(
+        json!({"op": "gradient", "mode": "intersect", "shape": "linear", "from": [0, 1600], "to": [0, 1400]}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let m = custom_mask().await;
+    assert!(m[1590 * 1600 + 800] > 250 && m[1300 * 1600 + 800] == 0);
+    // a line band added on top, feathered above
+    let (s, p) =
+        stroke(json!({"op": "line", "points": [[0, 600], [1600, 600]], "above": 100, "below": 0})).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(p["regions"][4]["edits"], 3);
+    let m = custom_mask().await;
+    assert!(m[599 * 1600 + 800] > 250 && m[400 * 1600 + 800] == 0 && m[601 * 1600 + 800] == 0);
     assert_eq!(
-        stroke(json!({"add": true, "radius": 40, "points": [[100, 100], [300, 100]]})).await.0,
+        stroke(json!({"op": "line", "points": [], "above": 1, "below": 1})).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        stroke(json!({"op": "gradient", "shape": "linear", "from": [5, 5], "to": [5, 5]})).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    for _ in 0..3 {
+        assert_eq!(undo().await.0, StatusCode::OK);
+    }
+    assert_eq!(
+        stroke(json!({"op": "stroke", "add": true, "radius": 40, "points": [[100, 100], [300, 100]]}))
+            .await
+            .0,
         StatusCode::OK
     );
 
@@ -341,7 +381,7 @@ async fn stacks_the_ci_batch_through_the_api() {
     for (a, b) in after.iter().zip(before.as_array().unwrap()) {
         assert_eq!(a["id"], b["id"]);
         assert!(a["version"].as_f64() > b["version"].as_f64(), "{} rebuilt", a["name"]);
-        assert_eq!(a["strokes"], b["strokes"], "strokes kept");
+        assert_eq!(a["edits"], b["edits"], "strokes kept");
     }
     let custom = after.iter().find(|r| r["kind"] == "custom").unwrap();
     let uri = format!("/api/projects/{id}/regions/{}/mask.png", custom["id"].as_str().unwrap());

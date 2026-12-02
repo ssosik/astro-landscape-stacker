@@ -75,3 +75,7 @@ pre.log { background: #090b10; border: 1px solid var(--line); border-radius: 6px
 .brush-tools input[type=range] { width: 110px; }
 .viewer .tiles .base { position: absolute; left: 0; top: 0; }
 .viewer-bar input[type=range] { width: 110px; vertical-align: middle; }
+.viewer.picking { cursor: crosshair; }
+.viewer svg .guide { fill: none; stroke: #ffd54a; stroke-width: 2; vector-effect: non-scaling-stroke; }
+.viewer svg .guide.dashed { stroke-dasharray: 6 4; }
+.viewer svg .dot { fill: #ffd54a; }

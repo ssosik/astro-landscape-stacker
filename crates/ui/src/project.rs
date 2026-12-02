@@ -15,7 +15,7 @@ use wasm_bindgen::JsCast;
 use crate::api::{self as http, Output};
 use crate::regions::RegionsPanel;
 use crate::upload::{is_frame, upload_file};
-use crate::viewer::{Overlay, Paint, StrokeDone, Viewer};
+use crate::viewer::{Gesture, Overlay, Tool, Viewer};
 use crate::{fmt, projects::job_label};
 
 /// Upload progress of a batch of files.
@@ -193,10 +193,10 @@ pub fn ProjectPage() -> impl IntoView {
 
     // regions drawn over the viewer (set by the regions panel)
     let overlays = RwSignal::new(Vec::<Overlay>::new());
-    // the brush (chosen in the regions panel) and the strokes painted in the viewer
-    let paint = RwSignal::new(None::<Paint>);
-    let strokes = RwSignal::new(None::<StrokeDone>);
-    let on_stroke = Callback::new(move |s: StrokeDone| strokes.set(Some(s)));
+    // the region tool (chosen in the regions panel) and the gestures made with it in the viewer
+    let tool = RwSignal::new(None::<Tool>);
+    let gestures = RwSignal::new(None::<Gesture>);
+    let on_gesture = Callback::new(move |g: Gesture| gestures.set(Some(g)));
 
     let busy =
         move || project.with(|p| p.as_ref().is_some_and(|p| p.busy())) || uploading.with(Option::is_some);
@@ -414,7 +414,7 @@ pub fn ProjectPage() -> impl IntoView {
             view! {
             <section class="card">
                 <h2>"Result"</h2>
-                <Viewer pid=pid.clone() version overlays paint on_stroke/>
+                <Viewer pid=pid.clone() version overlays tool on_gesture/>
                 <div class="row small">
                     "Download: "
                     {move || outputs.get().into_iter().map(|o| view! {
@@ -423,7 +423,7 @@ pub fn ProjectPage() -> impl IntoView {
                         </a>
                     }).collect_view()}
                 </div>
-                <RegionsPanel pid=pid2 project error overlays paint strokes/>
+                <RegionsPanel pid=pid2 project error overlays tool gestures/>
             </section>
         }})}
     }

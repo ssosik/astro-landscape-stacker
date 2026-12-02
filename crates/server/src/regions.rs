@@ -1,9 +1,9 @@
 //! Regions of a project's stacked image (milestone M3). Each region is a full-resolution 8-bit
 //! mask (255 = inside) in `regions/<rid>/`: `base.png`, where it starts (detected, empty or
-//! full), `strokes.json`, the brush strokes on top, and `mask.png`, the result, with a tile
+//! full), `strokes.json`, the edits on top (brush strokes, fills, gradients, lines), and `mask.png`, the result, with a tile
 //! pyramid on the result's grid in `tiles/`. The region list itself is part of `project.json`.
-//! Strokes can be undone one by one, and are applied again when a detected region is rebuilt
-//! after a new stack; snapping strokes read the guide image `stack/guide.rgb`.
+//! Edits can be undone one by one, and are applied again when a detected region is rebuilt
+//! after a new stack; snapping strokes and fills read the guide image `stack/guide.rgb`.
 //!
 //! The viewer draws a region by tinting a colour through an overlay tile: the mask tile turned
 //! into grey+alpha on request (`?as=inside|outside|edge`, `imageio::tiles::overlay_tile`).
@@ -11,7 +11,10 @@
 use std::path::{Path as FsPath, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use api::{JobState, MaskView, NewRegion, Project, Region, RegionKind, RegionPatch, RegionSource, Stroke};
+use api::{
+    Edit, JobState, MaskView, Mode, NewRegion, Project, Region, RegionKind, RegionPatch, RegionSource, Shape,
+    Stroke,
+};
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -77,7 +80,7 @@ pub fn after_stack(
                 }
             }
         };
-        let strokes = read_strokes(&rd)?;
+        let strokes = read_edits(&rd)?;
         write_region(&dir, &r.id, w, h, &base, &strokes, &stack)?;
         if r.auto {
             log(format!("  region \"{}\" detected again", r.name));
@@ -98,27 +101,48 @@ pub fn after_stack(
     Ok(())
 }
 
-/// Apply `strokes` to `mask` (`w x h`), reading the guide rows each snapping stroke needs.
-fn apply_strokes(mask: &mut [u8], w: usize, h: usize, strokes: &[Stroke], stack: &FsPath) -> Result<()> {
-    for s in strokes {
-        let es = engine::brush::Stroke {
-            add: s.add,
-            radius: s.radius,
-            snap: s.snap,
-            tolerance: s.tolerance,
-            points: s.points.clone(),
-        };
-        let Some((_, y0, _, y1)) = es.bounds(w, h) else { continue };
-        if s.snap {
-            let guide = ensure_guide(stack)?;
-            let (gw, gh, rows) = imageio::tiles::read_guide_rows(&guide, y0, y1)?;
-            if (gw, gh) != (w, h) {
-                bail!("the guide image is {gw}x{gh}, the mask {w}x{h}");
+/// Apply `edits` to `mask` (`w x h`), reading the guide rows each edit needs.
+fn apply_edits(mask: &mut [u8], w: usize, h: usize, edits: &[Edit], stack: &FsPath) -> Result<()> {
+    use engine::edits as ed;
+    let guide_rows = |y0: usize, y1: usize| -> Result<Vec<u8>> {
+        let guide = ensure_guide(stack)?;
+        let (gw, gh, rows) = imageio::tiles::read_guide_rows(&guide, y0, y1)?;
+        if (gw, gh) != (w, h) {
+            bail!("the guide image is {gw}x{gh}, the mask {w}x{h}");
+        }
+        Ok(rows)
+    };
+    let mode = |m: Mode| match m {
+        Mode::Add => ed::Mode::Add,
+        Mode::Subtract => ed::Mode::Subtract,
+        Mode::Intersect => ed::Mode::Intersect,
+    };
+    for e in edits {
+        match e {
+            Edit::Stroke(s) => {
+                let es = ed::Stroke {
+                    add: s.add,
+                    radius: s.radius,
+                    snap: s.snap,
+                    tolerance: s.tolerance,
+                    points: s.points.clone(),
+                };
+                let Some((_, y0, _, y1)) = es.bounds(w, h) else { continue };
+                if s.snap {
+                    let rows = guide_rows(y0, y1)?;
+                    ed::apply(mask, w, h, &es, Some(&ed::Guide { width: w, y0, rgb: &rows }));
+                } else {
+                    ed::apply(mask, w, h, &es, None);
+                }
             }
-            let g = engine::brush::Guide { width: gw, y0, rgb: &rows };
-            engine::brush::apply(mask, w, h, &es, Some(&g));
-        } else {
-            engine::brush::apply(mask, w, h, &es, None);
+            Edit::Fill(f) => {
+                let rows = guide_rows(0, h)?;
+                ed::fill(mask, w, h, f.add, f.point, f.tolerance, &ed::Guide { width: w, y0: 0, rgb: &rows });
+            }
+            Edit::Gradient(g) => {
+                ed::gradient(mask, w, h, mode(g.mode), g.shape == Shape::Radial, g.from, g.to)
+            }
+            Edit::Line(l) => ed::line(mask, w, h, mode(l.mode), &l.points, l.above, l.below),
         }
     }
     Ok(())
@@ -168,7 +192,7 @@ async fn create(
         ));
     }
     let auto = from == RegionSource::Detect;
-    let region = Region { id: rid, name, kind, color, version: now(), auto, strokes: 0 };
+    let region = Region { id: rid, name, kind, color, version: now(), auto, edits: 0 };
     let (p, ()) = s
         .store
         .update(&id, |p| {
@@ -198,6 +222,34 @@ async fn delete(
     let dir = regions_dir(&s.store, &id).map_err(internal)?.join(&rid);
     let _ = tokio::fs::remove_dir_all(dir).await;
     Ok(Json(p))
+}
+
+/// Apply an edit (brush stroke, fill, gradient, line) to a region.
+async fn edit(
+    State(s): State<AppState>,
+    Path((id, rid)): Path<(String, String)>,
+    Json(st): Json<Edit>,
+) -> ApiResult<impl IntoResponse> {
+    stacked(&s.store.get(&id).map_err(not_found)?)?;
+    let rd = region_dir(&s, &id, &rid)?;
+    valid_edit(&st)?;
+    let stack = s.store.stack_dir(&id).map_err(internal)?;
+    let n = tokio::task::spawn_blocking(move || -> Result<usize> {
+        let _g = EDITS.lock().unwrap();
+        let (w, h, mut mask) = read_mask8(&rd.join("mask.png"))?;
+        if !rd.join("base.png").is_file() {
+            imageio::out::save_png8_fast(&rd.join("base.png"), w, h, &mask)?;
+        }
+        apply_edits(&mut mask, w, h, std::slice::from_ref(&st), &stack)?;
+        let mut strokes = read_edits(&rd)?;
+        strokes.push(st);
+        update_mask(&rd, w, h, &mask, &strokes)?;
+        Ok(strokes.len())
+    })
+    .await
+    .map_err(internal)?
+    .map_err(internal)?;
+    Ok(Json(set_strokes(&s, &id, &rid, n)?))
 }
 
 /// The brush's guide image of a stack, written from `stack.tif` if the stack predates it.
@@ -289,17 +341,30 @@ fn read_base(rd: &FsPath) -> Result<(usize, usize, Vec<u8>)> {
     read_mask8(&path)
 }
 
-fn read_mask8(path: &FsPath) -> Result<(usize, usize, Vec<u8>)> {
-    let p = imageio::out::read_png_gray(path)?;
-    Ok((p.width, p.height, p.data.iter().map(|&v| to_u8(v)).collect()))
-}
-
-fn read_strokes(rd: &FsPath) -> Result<Vec<Stroke>> {
+/// A region's edits (`strokes.json`; brush strokes from before other edits have no `op`).
+fn read_edits(rd: &FsPath) -> Result<Vec<Edit>> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Edit(Edit),
+        Stroke(Stroke),
+    }
     match std::fs::read(rd.join("strokes.json")) {
-        Ok(b) => Ok(serde_json::from_slice(&b)?),
+        Ok(b) => Ok(serde_json::from_slice::<Vec<Stored>>(&b)?
+            .into_iter()
+            .map(|e| match e {
+                Stored::Edit(e) => e,
+                Stored::Stroke(s) => Edit::Stroke(s),
+            })
+            .collect()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(e.into()),
     }
+}
+
+fn read_mask8(path: &FsPath) -> Result<(usize, usize, Vec<u8>)> {
+    let p = imageio::out::read_png_gray(path)?;
+    Ok((p.width, p.height, p.data.iter().map(|&v| to_u8(v)).collect()))
 }
 
 /// The directory of a region that exists in the project.
@@ -320,7 +385,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/projects/{id}/regions", get(list).post(create))
         .route("/api/projects/{id}/regions/{rid}", axum::routing::patch(patch).delete(delete))
         .route("/api/projects/{id}/regions/{rid}/mask.png", get(mask))
-        .route("/api/projects/{id}/regions/{rid}/strokes", axum::routing::post(stroke))
+        .route("/api/projects/{id}/regions/{rid}/edits", axum::routing::post(edit))
         .route("/api/projects/{id}/regions/{rid}/undo", axum::routing::post(undo))
         .route("/api/projects/{id}/regions/{rid}/tiles/{level}/{tile}", get(tile))
 }
@@ -331,7 +396,7 @@ fn set_strokes(s: &AppState, id: &str, rid: &str, n: usize) -> ApiResult<Project
         .store
         .update(id, |p| {
             let Some(r) = p.regions.iter_mut().find(|r| r.id == rid) else { bail!("no region {rid}") };
-            r.strokes = n;
+            r.edits = n;
             r.version = now();
             Ok(())
         })
@@ -346,43 +411,6 @@ fn stacked(p: &Project) -> ApiResult<()> {
         Some(j) if j.state.active() => Err(conflict("a stack of this project is queued or running")),
         _ => Err(conflict("no finished stack: stack the frames first")),
     }
-}
-
-/// Apply a brush stroke to a region.
-async fn stroke(
-    State(s): State<AppState>,
-    Path((id, rid)): Path<(String, String)>,
-    Json(st): Json<Stroke>,
-) -> ApiResult<impl IntoResponse> {
-    stacked(&s.store.get(&id).map_err(not_found)?)?;
-    let rd = region_dir(&s, &id, &rid)?;
-    let ok = !st.points.is_empty()
-        && st.points.len() <= 20_000
-        && st.points.iter().all(|p| p[0].is_finite() && p[1].is_finite())
-        && (0.5..=4000.0).contains(&st.radius)
-        && (0.005..=1.0).contains(&st.tolerance);
-    if !ok {
-        return Err(bad_request(
-            "a stroke needs 1 to 20000 points, a radius of 0.5 to 4000 px and a tolerance of 0.005 to 1",
-        ));
-    }
-    let stack = s.store.stack_dir(&id).map_err(internal)?;
-    let n = tokio::task::spawn_blocking(move || -> Result<usize> {
-        let _g = EDITS.lock().unwrap();
-        let (w, h, mut mask) = read_mask8(&rd.join("mask.png"))?;
-        if !rd.join("base.png").is_file() {
-            imageio::out::save_png8_fast(&rd.join("base.png"), w, h, &mask)?;
-        }
-        apply_strokes(&mut mask, w, h, std::slice::from_ref(&st), &stack)?;
-        let mut strokes = read_strokes(&rd)?;
-        strokes.push(st);
-        update_mask(&rd, w, h, &mask, &strokes)?;
-        Ok(strokes.len())
-    })
-    .await
-    .map_err(internal)?
-    .map_err(internal)?;
-    Ok(Json(set_strokes(&s, &id, &rid, n)?))
 }
 
 async fn tile(
@@ -422,12 +450,12 @@ async fn undo(
     let stack = s.store.stack_dir(&id).map_err(internal)?;
     let n = tokio::task::spawn_blocking(move || -> Result<Option<usize>> {
         let _g = EDITS.lock().unwrap();
-        let mut strokes = read_strokes(&rd)?;
+        let mut strokes = read_edits(&rd)?;
         if strokes.pop().is_none() {
             return Ok(None);
         }
         let (w, h, mut mask) = read_base(&rd)?;
-        apply_strokes(&mut mask, w, h, &strokes, &stack)?;
+        apply_edits(&mut mask, w, h, &strokes, &stack)?;
         update_mask(&rd, w, h, &mask, &strokes)?;
         Ok(Some(strokes.len()))
     })
@@ -439,7 +467,7 @@ async fn undo(
 }
 
 /// Replace a region's mask, pyramid and strokes in place (each file written aside, then renamed).
-fn update_mask(rd: &FsPath, w: usize, h: usize, mask: &[u8], strokes: &[Stroke]) -> Result<()> {
+fn update_mask(rd: &FsPath, w: usize, h: usize, mask: &[u8], strokes: &[Edit]) -> Result<()> {
     let tmp = rd.join(".mask.tmp");
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp)?;
@@ -459,6 +487,30 @@ fn update_mask(rd: &FsPath, w: usize, h: usize, mask: &[u8], strokes: &[Stroke])
 fn valid_color(c: &str) -> ApiResult<String> {
     let ok = c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|ch| ch.is_ascii_hexdigit());
     if ok { Ok(c.to_ascii_lowercase()) } else { Err(bad_request(format!("not a #rrggbb colour: {c}"))) }
+}
+
+/// Reject edits with nonsense or extreme values.
+fn valid_edit(e: &Edit) -> ApiResult<()> {
+    let finite = |p: &[f32; 2]| p[0].is_finite() && p[1].is_finite() && p[0].abs() < 1e6 && p[1].abs() < 1e6;
+    let tol = |t: f32| (0.005..=1.0).contains(&t);
+    let ok = match e {
+        Edit::Stroke(s) => {
+            !s.points.is_empty()
+                && s.points.len() <= 20_000
+                && s.points.iter().all(finite)
+                && (0.5..=4000.0).contains(&s.radius)
+                && tol(s.tolerance)
+        }
+        Edit::Fill(f) => finite(&f.point) && tol(f.tolerance),
+        Edit::Gradient(g) => finite(&g.from) && finite(&g.to) && g.from != g.to,
+        Edit::Line(l) => {
+            (1..=1000).contains(&l.points.len())
+                && l.points.iter().all(finite)
+                && (0.0..=1e5).contains(&l.above)
+                && (0.0..=1e5).contains(&l.below)
+        }
+    };
+    if ok { Ok(()) } else { Err(bad_request("edit values out of range")) }
 }
 
 fn valid_name(n: &str) -> ApiResult<String> {
@@ -484,7 +536,7 @@ fn write_region(
     w: usize,
     h: usize,
     base: &[u8],
-    strokes: &[Stroke],
+    strokes: &[Edit],
     stack: &FsPath,
 ) -> Result<()> {
     let tmp = dir.join(format!(".{rid}.tmp"));
@@ -493,9 +545,29 @@ fn write_region(
     imageio::out::save_png8_fast(&tmp.join("base.png"), w, h, base)?;
     std::fs::write(tmp.join("strokes.json"), serde_json::to_vec(strokes)?)?;
     let mut mask = base.to_vec();
-    apply_strokes(&mut mask, w, h, strokes, stack)?;
+    apply_edits(&mut mask, w, h, strokes, stack)?;
     write_mask(&tmp, w, h, &mask)?;
     let _ = std::fs::remove_dir_all(dir.join(rid));
     std::fs::rename(&tmp, dir.join(rid))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_strokes_saved_before_other_edits() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("strokes.json"),
+            r#"[{"add":true,"radius":5,"snap":false,"tolerance":0.1,"points":[[1,2]]},
+               {"op":"fill","add":false,"point":[3,4]}]"#,
+        )
+        .unwrap();
+        let e = read_edits(d.path()).unwrap();
+        assert!(matches!(&e[0], Edit::Stroke(s) if s.add && s.radius == 5.0));
+        assert!(matches!(&e[1], Edit::Fill(f) if !f.add && f.tolerance == 0.1));
+        assert!(read_edits(&d.path().join("none")).unwrap().is_empty());
+    }
 }

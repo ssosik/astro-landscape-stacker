@@ -1,10 +1,14 @@
-//! Brush strokes on region masks (milestone M3). A stroke is a polyline with a radius that adds
-//! to or subtracts from an 8-bit mask. With `snap`, it only takes the pixels whose colour is
+//! Edits of region masks (milestone M3): brush strokes, click-select fills, gradients and
+//! feathered lines. All work on 8-bit masks (255 = inside).
+//!
+//! A stroke is a polyline with a radius that adds to or subtracts from a mask. With `snap`, it only takes the pixels whose colour is
 //! close to the colour under the stroke's centre line, and a guided filter on the image then
 //! lays the result's edge along the image's own edges, so a rough stroke follows a treeline.
 //!
 //! The image comes as a `Guide`: 8-bit RGB rows of the displayed (stretched) image, so a stroke
 //! only needs the rows it touches.
+
+use rayon::prelude::*;
 
 /// 8-bit RGB rows `y0..y0 + rows` of an image `width` wide (interleaved).
 pub struct Guide<'a> {
@@ -18,6 +22,14 @@ impl Guide<'_> {
         let i = ((y - self.y0) * self.width + x) * 3;
         [self.rgb[i] as f32 / 255.0, self.rgb[i + 1] as f32 / 255.0, self.rgb[i + 2] as f32 / 255.0]
     }
+}
+
+/// How an edit's values `a` (0..1) combine with a mask value `v` (0..1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Add,
+    Subtract,
+    Intersect,
 }
 
 /// One brush stroke, in full-resolution image pixels (`api::Stroke` on the wire).
@@ -133,6 +145,89 @@ fn box_mean(v: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     out
 }
 
+fn combine(m: &mut u8, a: f32, mode: Mode) {
+    let v = *m as f32 / 255.0;
+    let nv = match mode {
+        Mode::Add => v.max(a),
+        Mode::Subtract => v.min(1.0 - a),
+        Mode::Intersect => v * a,
+    };
+    *m = (nv.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+}
+
+/// Click-select: the 4-connected pixels around `seed` whose colour (3x3 median) is within
+/// `tol` of the seed's, added to (or subtracted from) the mask, with a one-pixel soft edge.
+/// `guide` must hold the whole image.
+pub fn fill(mask: &mut [u8], w: usize, h: usize, add: bool, seed: [f32; 2], tol: f32, guide: &Guide) {
+    let (sx, sy) = (seed[0].floor(), seed[1].floor());
+    if sx < 0.0 || sy < 0.0 || sx >= w as f32 || sy >= h as f32 {
+        return;
+    }
+    let tol = tol.max(1e-3);
+    let med = |x: usize, y: usize| median3(guide, x, y, h);
+    let refc = med(sx as usize, sy as usize);
+    let like = |x: usize, y: usize| {
+        let c = med(x, y);
+        let d = ((c[0] - refc[0]).powi(2) + (c[1] - refc[1]).powi(2) + (c[2] - refc[2]).powi(2)).sqrt();
+        1.0 - smoothstep(0.5 * tol, 1.5 * tol, d)
+    };
+    let mut seen = vec![false; w * h];
+    let mut queue = vec![(sy as usize * w + sx as usize) as u32];
+    seen[queue[0] as usize] = true;
+    let mut edge = Vec::new();
+    let mode = if add { Mode::Add } else { Mode::Subtract };
+    while let Some(i) = queue.pop() {
+        let i = i as usize;
+        let (x, y) = (i % w, i / w);
+        combine(&mut mask[i], 1.0, mode);
+        let mut visit = |nx: usize, ny: usize| {
+            let j = ny * w + nx;
+            if seen[j] {
+                return;
+            }
+            seen[j] = true;
+            let p = like(nx, ny);
+            if p > 0.5 { queue.push(j as u32) } else { edge.push((j, p)) }
+        };
+        if x > 0 {
+            visit(x - 1, y);
+        }
+        if x + 1 < w {
+            visit(x + 1, y);
+        }
+        if y > 0 {
+            visit(x, y - 1);
+        }
+        if y + 1 < h {
+            visit(x, y + 1);
+        }
+    }
+    for (j, p) in edge {
+        combine(&mut mask[j], p, mode);
+    }
+}
+
+/// A gradient over the whole image: linear (full at `from`, none at `to` and beyond, along the
+/// line between them) or radial (full within half the distance from `from` to `to`, none
+/// beyond it), combined with the mask by `mode`.
+pub fn gradient(mask: &mut [u8], w: usize, h: usize, mode: Mode, radial: bool, from: [f32; 2], to: [f32; 2]) {
+    let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+    let len2 = (dx * dx + dy * dy).max(1e-6);
+    let r = len2.sqrt();
+    mask.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        for (x, m) in row.iter_mut().enumerate() {
+            let (px, py) = (x as f32 + 0.5 - from[0], y as f32 + 0.5 - from[1]);
+            let a = if radial {
+                1.0 - smoothstep(0.5, 1.0, (px * px + py * py).sqrt() / r)
+            } else {
+                1.0 - smoothstep(0.0, 1.0, (px * dx + py * dy) / len2)
+            };
+            combine(m, a, mode);
+        }
+    });
+    let _ = h;
+}
+
 /// He et al.'s guided filter of `p` with grey guide `i` (`w x h`), box radius `r`.
 fn guided(i: &[f32], p: &[f32], w: usize, h: usize, r: usize, eps: f32) -> Vec<f32> {
     let mean = |v: &[f32]| box_mean(v, w, h, r);
@@ -143,6 +238,59 @@ fn guided(i: &[f32], p: &[f32], w: usize, h: usize, r: usize, eps: f32) -> Vec<f
     let b: Vec<f32> = (0..w * h).map(|k| mp[k] - a[k] * mi[k]).collect();
     let (ma, mb) = (mean(&a), mean(&b));
     (0..w * h).map(|k| ma[k] * i[k] + mb[k]).collect()
+}
+
+/// A band along a polyline (sorted by x, extended flat beyond its ends): full strength on the
+/// line, fading to none `above` px above it and `below` px below, combined by `mode`.
+pub fn line(mask: &mut [u8], w: usize, h: usize, mode: Mode, points: &[[f32; 2]], above: f32, below: f32) {
+    if points.is_empty() {
+        return;
+    }
+    let mut pts = points.to_vec();
+    pts.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let yl: Vec<f32> = (0..w)
+        .map(|x| {
+            let x = x as f32 + 0.5;
+            match pts.iter().position(|p| p[0] >= x) {
+                None => pts[pts.len() - 1][1],
+                Some(0) => pts[0][1],
+                Some(k) => {
+                    let (a, b) = (pts[k - 1], pts[k]);
+                    let t = if b[0] > a[0] { (x - a[0]) / (b[0] - a[0]) } else { 0.0 };
+                    a[1] + (b[1] - a[1]) * t
+                }
+            }
+        })
+        .collect();
+    let fade = |d: f32, span: f32| if span <= 0.0 { 0.0 } else { 1.0 - smoothstep(0.0, span, d) };
+    mask.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        for (x, m) in row.iter_mut().enumerate() {
+            let d = y as f32 + 0.5 - yl[x]; // > 0: below the line
+            let a = if d < 0.0 { fade(-d, above) } else { fade(d, below) };
+            combine(m, a, mode);
+        }
+    });
+    let _ = h;
+}
+
+/// Per-channel 3x3 median of the guide at (x, y) (clamped at the borders).
+fn median3(g: &Guide, x: usize, y: usize, h: usize) -> [f32; 3] {
+    let rows = g.rgb.len() / 3 / g.width;
+    let mut n = [[0f32; 9]; 3];
+    for dy in 0..3 {
+        for dx in 0..3 {
+            let xx = (x + dx).saturating_sub(1).min(g.width - 1);
+            let yy = (y + dy).saturating_sub(1).clamp(g.y0, (g.y0 + rows - 1).min(h - 1));
+            let v = g.px(xx, yy);
+            for k in 0..3 {
+                n[k][dy * 3 + dx] = v[k];
+            }
+        }
+    }
+    n.map(|mut c| {
+        c.sort_unstable_by(f32::total_cmp);
+        c[4]
+    })
 }
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
@@ -237,6 +385,49 @@ mod tests {
         let s = stroke(true, false, vec![[-5.0, 10.0], [30.0, 10.0]]);
         assert_eq!(s.bounds(100, 50), Some((0, 0, 51, 31)));
         assert_eq!(stroke(true, false, vec![[500.0, 500.0]]).bounds(100, 50), None);
+    }
+
+    #[test]
+    fn fill_takes_the_connected_area_only() {
+        // two dark squares on a bright background; clicking the left one takes only it
+        let (w, h) = (60, 30);
+        let dark =
+            |x: usize, y: usize| (5..20).contains(&y) && ((5..20).contains(&x) || (35..50).contains(&x));
+        let rgb: Vec<u8> = (0..w * h)
+            .flat_map(|i| if dark(i % w, i / w) { [10u8, 10, 12] } else { [150, 160, 200] })
+            .collect();
+        let g = Guide { width: w, y0: 0, rgb: &rgb };
+        let mut m = vec![0u8; w * h];
+        fill(&mut m, w, h, true, [10.0, 10.0], 0.1, &g);
+        assert_eq!(m[12 * w + 12], 255);
+        assert_eq!(m[6 * w + 6], 255, "next to the corner (the median rounds the corner pixel off)");
+        assert_eq!(m[12 * w + 40], 0, "the other square is not connected");
+        assert_eq!(m[25 * w + 30], 0, "background");
+        fill(&mut m, w, h, false, [10.0, 10.0], 0.1, &g);
+        assert!(m.iter().all(|&v| v == 0));
+    }
+
+    #[test]
+    fn gradients_and_lines() {
+        let (w, h) = (100, 100);
+        // linear from the bottom (full) to the middle (none), intersected with a full mask
+        let mut m = vec![255u8; w * h];
+        gradient(&mut m, w, h, Mode::Intersect, false, [50.0, 100.0], [50.0, 50.0]);
+        assert!(m[99 * w + 10] > 250 && m[40 * w + 10] == 0);
+        assert!((m[75 * w + 10] as i32 - 128).abs() < 10, "halfway: {}", m[75 * w + 10]);
+        // radial: full in the middle, none at the radius
+        let mut m = vec![0u8; w * h];
+        gradient(&mut m, w, h, Mode::Add, true, [50.0, 50.0], [90.0, 50.0]);
+        assert_eq!(m[50 * w + 50], 255);
+        assert_eq!(m[50 * w + 95], 0);
+        // a tilted line, feathered 20 px above and 5 below
+        let mut m = vec![0u8; w * h];
+        line(&mut m, w, h, Mode::Add, &[[90.0, 40.0], [10.0, 60.0]], 20.0, 5.0);
+        assert!(m[50 * w + 50] > 230, "on the line: {}", m[50 * w + 50]);
+        assert!(m[40 * w + 50] > 100 && m[40 * w + 50] < 160, "half way up the feather");
+        assert_eq!(m[25 * w + 50], 0);
+        assert_eq!(m[57 * w + 50], 0, "below: a shorter feather");
+        assert!(m[60 * w + 5] > 245, "extended flat beyond the ends");
     }
 
     #[test]

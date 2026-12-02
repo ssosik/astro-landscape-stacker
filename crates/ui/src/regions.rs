@@ -3,12 +3,15 @@
 
 use std::collections::HashSet;
 
-use api::{MaskView, NewRegion, Project, RegionKind, RegionPatch, RegionSource, Stroke};
+use api::{
+    Edit, Fill, Gradient, Line, MaskView, Mode, NewRegion, Project, RegionKind, RegionPatch, RegionSource,
+    Shape, Stroke,
+};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::api as http;
-use crate::viewer::{Overlay, Paint, StrokeDone};
+use crate::viewer::{Gesture, Overlay, Tool as ViewerTool};
 
 /// How regions are drawn over the image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,12 +36,16 @@ impl Draw {
     }
 }
 
-/// What dragging in the viewer does.
+/// What the pointer does in the viewer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tool {
     Pan,
     Add,
     Subtract,
+    FillAdd,
+    FillSubtract,
+    Gradient,
+    Line,
 }
 
 #[component]
@@ -47,10 +54,10 @@ pub fn RegionsPanel(
     project: RwSignal<Option<Project>>,
     error: RwSignal<Option<String>>,
     overlays: RwSignal<Vec<Overlay>>,
-    /// Set here when a brush tool is chosen; the viewer paints with it.
-    paint: RwSignal<Option<Paint>>,
-    /// Finished strokes from the viewer, applied here to the selected region.
-    strokes: RwSignal<Option<StrokeDone>>,
+    /// Set here when a tool is chosen; the viewer makes gestures with it.
+    tool: RwSignal<Option<ViewerTool>>,
+    /// Finished gestures from the viewer, applied here to the selected region.
+    gestures: RwSignal<Option<Gesture>>,
 ) -> impl IntoView {
     let show = RwSignal::new(Draw::Tint);
     let hidden = RwSignal::new(HashSet::<String>::new());
@@ -117,35 +124,62 @@ pub fn RegionsPanel(
     };
 
     // the brush: paints on the selected region
+    let viewer_tool = tool;
     let tool = RwSignal::new(Tool::Pan);
     let size = RwSignal::new(30.0f64);
     let snap = RwSignal::new(true);
     let tolerance = RwSignal::new(0.10f32);
+    let mode = RwSignal::new(Mode::Add);
+    let shape = RwSignal::new(Shape::Linear);
+    let above = RwSignal::new(600.0f32);
+    let below = RwSignal::new(100.0f32);
     Effect::new(move |_| {
         let has = selected.with(Option::is_some);
-        paint.set(match tool.get() {
-            Tool::Add if has => Some(Paint { add: true, radius: size.get(), color: "#ffffff" }),
-            Tool::Subtract if has => Some(Paint { add: false, radius: size.get(), color: "#ff6060" }),
-            _ => None,
+        viewer_tool.set(match tool.get() {
+            _ if !has => None,
+            Tool::Pan => None,
+            Tool::Add => Some(ViewerTool::Paint { add: true, radius: size.get(), color: "#ffffff" }),
+            Tool::Subtract => Some(ViewerTool::Paint { add: false, radius: size.get(), color: "#ff6060" }),
+            Tool::FillAdd | Tool::FillSubtract => Some(ViewerTool::Click),
+            Tool::Gradient => Some(ViewerTool::Drag { radial: shape.get() == Shape::Radial }),
+            Tool::Line => Some(ViewerTool::Polyline),
         });
     });
     on_cleanup(move || {
-        paint.try_set(None);
+        viewer_tool.try_set(None);
     });
     {
         let base = base.clone();
         Effect::new(move |_| {
-            let Some(s) = strokes.get() else { return };
-            strokes.set(None);
+            let Some(g) = gestures.get() else { return };
+            gestures.set(None);
             let Some(rid) = selected.get_untracked() else { return };
-            let req = Stroke {
-                add: s.add,
-                radius: s.radius,
-                snap: snap.get_untracked(),
-                tolerance: tolerance.get_untracked(),
-                points: s.points,
+            let tol = tolerance.get_untracked();
+            let req = match g {
+                Gesture::Stroke(s) => Edit::Stroke(Stroke {
+                    add: s.add,
+                    radius: s.radius,
+                    snap: snap.get_untracked(),
+                    tolerance: tol,
+                    points: s.points,
+                }),
+                Gesture::Click(point) => {
+                    Edit::Fill(Fill { add: tool.get_untracked() == Tool::FillAdd, point, tolerance: tol })
+                }
+                Gesture::Drag(from, to) => Edit::Gradient(Gradient {
+                    mode: mode.get_untracked(),
+                    shape: shape.get_untracked(),
+                    from,
+                    to,
+                }),
+                Gesture::Polyline(points) => Edit::Line(Line {
+                    mode: mode.get_untracked(),
+                    points,
+                    above: above.get_untracked(),
+                    below: below.get_untracked(),
+                }),
             };
-            let url = format!("{base}/{rid}/strokes");
+            let url = format!("{base}/{rid}/edits");
             spawn_local(async move {
                 match http::post_json::<_, Project>(&url, &req).await {
                     Ok(p) => {
@@ -226,13 +260,32 @@ pub fn RegionsPanel(
     view! {
         <div class="regions">
             <div class="row brush-tools">
-                <span class="muted small">"Brush:"</span>
-                {[(Tool::Pan, "Pan", "Drag moves the image"), (Tool::Add, "Paint +", "Add to the selected region (Shift+drag pans)"),
-                  (Tool::Subtract, "Paint −", "Remove from the selected region (Shift+drag pans)")]
+                <span class="muted small">"Tool:"</span>
+                {[(Tool::Pan, "Pan", "Drag moves the image"),
+                  (Tool::Add, "Paint +", "Paint onto the selected region (Shift+drag pans)"),
+                  (Tool::Subtract, "Paint −", "Paint away from the selected region (Shift+drag pans)"),
+                  (Tool::FillAdd, "Fill +", "Click: add the connected area of similar colour (a drag pans)"),
+                  (Tool::FillSubtract, "Fill −", "Click: remove the connected area of similar colour (a drag pans)"),
+                  (Tool::Gradient, "Gradient", "Drag from full strength to none (Shift+drag pans)"),
+                  (Tool::Line, "Line", "Click points along a line, double-click or Enter to finish, Escape cancels; feathered above and below")]
                     .into_iter().map(|(t, l, title)| view! {
                         <button class:active=move || tool.get() == t title=title on:click=move |_| tool.set(t)>{l}</button>
                     }).collect_view()}
-                <label class="small" title="Brush radius on screen">"Size "
+                <button on:click={let undo = undo.clone(); move |_| undo(())} disabled=move || busy.get() || selected_region.with(|r| r.as_ref().is_none_or(|r| r.edits == 0))
+                    title="Take back the selected region's last edit (Cmd/Ctrl+Z)">
+                    {move || match selected_region.get() {
+                        Some(r) if r.edits > 0 => format!("Undo ({})", r.edits),
+                        _ => "Undo".to_string(),
+                    }}
+                </button>
+                <span class="muted small">{move || match selected_region.get() {
+                    Some(r) => format!("on {}", r.name),
+                    None => "add or select a region to edit".to_string(),
+                }}</span>
+            </div>
+            <div class="row brush-tools">
+                <Show when=move || matches!(tool.get(), Tool::Add | Tool::Subtract)>
+                <label class="small" title="Brush radius on screen ([ and ])">"Size "
                     <input type="range" min="4" max="150" prop:value=move || size.get().to_string()
                         on:input=move |ev| size.set(event_target_value(&ev).parse().unwrap_or(30.0))/>
                 </label>
@@ -240,19 +293,39 @@ pub fn RegionsPanel(
                     <input type="checkbox" prop:checked=move || snap.get() on:change=move |ev| snap.set(event_target_checked(&ev))/>
                     " Snap to edges"
                 </label>
-                <label class="small" title="How different a colour may be from the one under the brush's centre">"Tolerance "
+                </Show>
+                <Show when=move || matches!(tool.get(), Tool::Add | Tool::Subtract | Tool::FillAdd | Tool::FillSubtract)>
+                <label class="small" title="How different a colour may be from the one under the brush's centre or the clicked point">"Tolerance "
                     <input type="range" min="2" max="40" prop:value=move || ((tolerance.get() * 100.0).round()).to_string()
-                        disabled=move || !snap.get()
+                        disabled=move || matches!(tool.get(), Tool::Add | Tool::Subtract) && !snap.get()
                         on:input=move |ev| tolerance.set(event_target_value(&ev).parse::<f32>().unwrap_or(10.0) / 100.0)/>
                 </label>
-                <button on:click={let undo = undo.clone(); move |_| undo(())} disabled=move || busy.get() || selected_region.with(|r| r.as_ref().is_none_or(|r| r.strokes == 0))
-                    title="Take back the selected region's last stroke">
-                    {move || match selected_region.get() {
-                        Some(r) if r.strokes > 0 => format!("Undo ({})", r.strokes),
-                        _ => "Undo".to_string(),
-                    }}
-                </button>
-                <span class="muted small">{move || selected_region.get().map(|r| format!("on {}", r.name))}</span>
+                </Show>
+                <Show when=move || matches!(tool.get(), Tool::Gradient)>
+                    {[(Shape::Linear, "Linear"), (Shape::Radial, "Radial")].into_iter().map(|(sh, l)| view! {
+                        <button class:active=move || shape.get() == sh on:click=move |_| shape.set(sh)>{l}</button>
+                    }).collect_view()}
+                </Show>
+                <Show when=move || matches!(tool.get(), Tool::Gradient | Tool::Line)>
+                    <span class="muted small">"Combine:"</span>
+                    {[(Mode::Add, "Add", "Add to the region"), (Mode::Subtract, "Subtract", "Take away from the region"),
+                      (Mode::Intersect, "Intersect", "Keep only the part of the region where this is (e.g. the lower part of the sky)")]
+                        .into_iter().map(|(m, l, title)| view! {
+                            <button class:active=move || mode.get() == m title=title on:click=move |_| mode.set(m)>{l}</button>
+                        }).collect_view()}
+                </Show>
+                <Show when=move || matches!(tool.get(), Tool::Line)>
+                    <label class="small" title="Fades out over this many image pixels above the line">
+                        {move || format!("Above {} px ", above.get())}
+                        <input type="range" min="0" max="3000" step="10" prop:value=move || above.get().to_string()
+                            on:input=move |ev| above.set(event_target_value(&ev).parse().unwrap_or(600.0))/>
+                    </label>
+                    <label class="small" title="Fades out over this many image pixels below the line">
+                        {move || format!("Below {} px ", below.get())}
+                        <input type="range" min="0" max="3000" step="10" prop:value=move || below.get().to_string()
+                            on:input=move |ev| below.set(event_target_value(&ev).parse().unwrap_or(100.0))/>
+                    </label>
+                </Show>
             </div>
             <div class="row">
                 <h3>"Regions"</h3>
