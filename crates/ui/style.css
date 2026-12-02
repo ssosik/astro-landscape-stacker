@@ -73,3 +73,5 @@ pre.log { background: #090b10; border: 1px solid var(--line); border-radius: 6px
 .viewer .brush.subtract { border-style: dashed; }
 .brush-tools { gap: 10px; flex-wrap: wrap; }
 .brush-tools input[type=range] { width: 110px; }
+.viewer .tiles .base { position: absolute; left: 0; top: 0; }
+.viewer-bar input[type=range] { width: 110px; vertical-align: middle; }

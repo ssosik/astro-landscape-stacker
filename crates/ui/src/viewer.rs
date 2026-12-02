@@ -72,6 +72,17 @@ pub fn Viewer(
     let view = RwSignal::new(None::<View>);
     let size = RwSignal::new((800.0f64, 500.0f64));
     let drag = RwSignal::new(None::<(f64, f64)>);
+    // display-only boost of the image (not the overlays): exposure in stops, contrast factor
+    let exposure = RwSignal::new(0.0f64);
+    let contrast = RwSignal::new(1.0f64);
+    let boost = move || {
+        let (e, c) = (exposure.get(), contrast.get());
+        if e == 0.0 && c == 1.0 {
+            String::new()
+        } else {
+            format!("filter: brightness({:.3}) contrast({c:.2})", 2f64.powf(e))
+        }
+    };
     let frame = NodeRef::<html::Div>::new();
     // the stroke being drawn, and finished ones shown until the region's tiles update
     let stroke = RwSignal::new(None::<StrokeDone>);
@@ -286,6 +297,21 @@ pub fn Viewer(
             <button on:click=move |_| { let (vw, vh) = size.get_untracked(); zoom(1.0 / 1.5, vw / 2.0, vh / 2.0) }>"−"</button>
             <span class="muted small">{move || view.get().map(|v| format!("{:.0}%", v.scale * 100.0))}</span>
         </div>
+        <div class="viewer-bar row small">
+            <span class="muted">"View only:"</span>
+            <label title="Brighten the display (not the image) to see into dark areas">
+                {move || format!("Exposure {:+.1} EV ", exposure.get())}
+                <input type="range" min="-2" max="5" step="0.1" prop:value=move || exposure.get().to_string()
+                    on:input=move |ev| exposure.set(event_target_value(&ev).parse().unwrap_or(0.0))/>
+            </label>
+            <label title="Display contrast">
+                {move || format!("Contrast {:.1}× ", contrast.get())}
+                <input type="range" min="0.5" max="4" step="0.1" prop:value=move || contrast.get().to_string()
+                    on:input=move |ev| contrast.set(event_target_value(&ev).parse().unwrap_or(1.0))/>
+            </label>
+            <button disabled=move || exposure.get() == 0.0 && contrast.get() == 1.0
+                on:click=move |_| { exposure.set(0.0); contrast.set(1.0); }>"Reset"</button>
+        </div>
         <div class="viewer" node_ref=frame class:dragging=move || drag.get().is_some()
             class:painting=move || paint.get().is_some()
             on:wheel=on_wheel on:pointerdown=on_down on:pointermove=on_move on:pointerup=on_up on:pointercancel=on_up
@@ -293,10 +319,12 @@ pub fn Viewer(
             // tiles sit in image coordinates; panning and zooming only move this layer
             <div class="tiles" style=move || view.get().map_or(String::new(), |v| format!(
                 "transform: translate({}px, {}px) scale({})", -v.x * v.scale, -v.y * v.scale, v.scale))>
-                <For each=placed key=|p| p.url.clone() let:p>
-                    <img src=p.url.clone() draggable="false" alt=""
-                        style=format!("left:{}px;top:{}px;width:{}px;height:{}px", p.left, p.top, p.width, p.height)/>
-                </For>
+                <div class="base" style=boost>
+                    <For each=placed key=|p| p.url.clone() let:p>
+                        <img src=p.url.clone() draggable="false" alt=""
+                            style=format!("left:{}px;top:{}px;width:{}px;height:{}px", p.left, p.top, p.width, p.height)/>
+                    </For>
+                </div>
                 <For each=overlay_tiles key=|t| t.0.clone() let:t>
                     <div class="overlay" style=t.1></div>
                 </For>

@@ -515,9 +515,8 @@ Desktop (8.3 GB VM, Linux), batch03b:
   take the reference from the start of the stroke or a sampled patch, not only the centre line;
   include the soft transition band at the treetops; use texture as well as colour (dark bushes
   vs dark reflections); a wider guided-filter radius for hair-like edges.
-- **Viewing boost while painting.** Exposure and contrast controls for the viewer (display only,
-  not an edit) so dark areas can be painted accurately. Cheap: a CSS filter on the base tiles,
-  or a different stretch for the tiles.
+- ~~**Viewing boost while painting.**~~ Done: exposure (−2 to +5 EV) and contrast sliders in
+  the viewer, display only (a CSS filter on the image tiles, not on the region overlays).
 
 ## Risks and open questions
 
