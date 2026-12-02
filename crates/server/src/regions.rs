@@ -242,6 +242,8 @@ async fn delete(
             if p.regions.len() == n {
                 bail!("no region {rid}");
             }
+            // its adjustment layers go with it
+            p.adjust.retain(|l| l.region.as_ref() != Some(&rid));
             Ok(())
         })
         .map_err(not_found)?;

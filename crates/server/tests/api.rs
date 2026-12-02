@@ -492,10 +492,19 @@ async fn check_regions(app: &Router, id: &str) {
     assert_eq!(ground["uses"], json!([]));
     assert_eq!(mask_of(&gid).await[lake], 255);
 
-    // delete removes the entry and the files
+    // delete removes the entry, the files and the region's adjustment layers
+    let layers = json!([
+        {"id": "g", "region": gid, "params": {"exposure": 0.5}},
+        {"id": "all", "params": {"exposure": 0.1}}
+    ]);
+    let adjust = format!("/api/projects/{id}/adjust");
+    assert_eq!(call_json(app, "PUT", &adjust, Some(layers)).await.0, StatusCode::OK);
     let (s, p) = call_json(app, "DELETE", &format!("{base}/{gid}"), None).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(p["regions"].as_array().unwrap().len(), 4);
+    let ids: Vec<&str> = p["adjust"].as_array().unwrap().iter().map(|l| l["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["all"], "the region's layer went with it");
+    assert_eq!(call_json(app, "PUT", &adjust, Some(json!([]))).await.0, StatusCode::OK);
     assert_eq!(
         call(app, "GET", &format!("{base}/{gid}/mask.png"), Body::empty(), false).await.0,
         StatusCode::NOT_FOUND

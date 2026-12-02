@@ -419,6 +419,23 @@ pub fn AdjustPanel(
     let new_region = RwSignal::new(String::new());
     // the open tab: a layer's id, or `None` for the stretch
     let tab = RwSignal::new(None::<String>);
+    // a removed region takes its layers with it (the server drops them too); show the stretch
+    // if the open tab was one of them
+    Effect::new(move |_| {
+        let ids: Option<Vec<String>> =
+            project.with(|p| p.as_ref().map(|p| p.regions.iter().map(|r| r.id.clone()).collect()));
+        let Some(ids) = ids else { return };
+        let gone = |l: &AdjustLayer| l.region.as_ref().is_some_and(|r| !ids.contains(r));
+        if layers.with_untracked(|ls| ls.iter().any(gone)) {
+            let open_gone = layers.with_untracked(|ls| {
+                ls.iter().any(|l| gone(l) && tab.get_untracked().as_ref() == Some(&l.id))
+            });
+            layers.update(|ls| ls.retain(|l| !gone(l)));
+            if open_gone {
+                tab.set(None);
+            }
+        }
+    });
     let add = move |_| {
         let region = Some(new_region.get_untracked()).filter(|r| !r.is_empty());
         let id = format!("{:x}", (js_sys::Math::random() * 1e12) as u64);
