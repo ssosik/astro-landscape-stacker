@@ -643,6 +643,14 @@ Desktop (8.3 GB VM, Linux), batch03b:
   finishing (crop, straighten, final curve)" step.
 - **Show/hide all regions** (user, 2026-12-02): a checkbox in the regions table header that
   ticks or unticks every region's show checkbox.
+- **Halo between trees/horizon and sky** (user, 2026-12-02): improve the transition band where
+  the treeline and horizon meet the sky (the soft matte edge shows as a halo after edits).
+- **Reorganise the project page layout** (user, 2026-12-02):
+  1. Move Settings into the Stack section, and make that section collapsible.
+  2. Make the Frames section collapsible.
+  3. Once a stack is complete, collapse the Stack and Frames sections.
+  4. Move the adjustments to the right of the result viewer, one tab per adjustment layer,
+     with each layer's sliders as a vertical stack in that side panel.
 - **Better water and tree detection** (user, 2026-12-02, after the M3 exit check): water
   takes in dark foreground (batch03b's bottom-left bushes) and misses rippled or darker
   reflections at some tolerances; trees aren't detected at all; the matte keys the far-left
