@@ -313,7 +313,7 @@ impl RegionKind {
 
     /// Whether the server can find this kind of region by itself.
     pub fn detectable(self) -> bool {
-        matches!(self, Self::Sky | Self::Ground | Self::Water | Self::Horizon)
+        matches!(self, Self::Sky | Self::Ground | Self::Water | Self::Horizon | Self::Trees)
     }
 
     pub fn label(self) -> &'static str {

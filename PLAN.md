@@ -728,7 +728,18 @@ Desktop (8.3 GB VM, Linux), batch03b:
   finishing (crop, straighten, final curve)" step.
 - ~~**Show/hide all regions**~~ Done (2026-12-02): "Show all" header row, half-ticked when some show. (user, 2026-12-02): a checkbox in the regions table header that
   ticks or unticks every region's show checkbox.
-- **Halo between trees/horizon and sky** (user, 2026-12-02): improve the transition band where
+- **Halo between trees/horizon and sky** (user, 2026-12-02). The edge-aware masks fixed the
+  treeline ramp; the rest (the user's export, 2026-12-02: a pale, starless band around every
+  branch of the big tree) is wind: the branches moved between frames, so the stack has a
+  20–40 px zone of partly-tree, partly-sky pixels (soft matte 0.1–0.9) around them, and Sky
+  −1.5 EV next to Ground +0.6 EV lifts the blurred tree almost to the darkened sky. Done:
+  a detected **Trees** region (`engine::regions::trees`: the ground above the far skyline,
+  fading out over 3% of the height below it, water taken out; `skyline` follows the lowest
+  sky seen in each column, through the gaps under the branches). A new layer on Trees starts
+  as a copy of the Sky layer; with Ground − Trees, the bands are gone and the distant
+  mountain loses its pale outline. Still to do: make the stack's foliage sharper at the source
+  (median or sharpest frames around foliage against the sky), and perhaps take Trees out of
+  a detected Ground by default. (user, 2026-12-02): improve the transition band where
   the treeline and horizon meet the sky (the soft matte edge shows as a halo after edits).
 - ~~**Reorganise the project page layout**~~ Done (2026-12-02): Frames and Stack (with Settings
   inside) are collapsible and fold once a stack is finished (Stack opens again while one
@@ -746,7 +757,7 @@ Desktop (8.3 GB VM, Linux), batch03b:
 - ~~**Wider page**~~ Done (2026-12-02): 1600 px (asked for 1300, then 1600). (user, 2026-12-02): allow the main container up to 1300 px wide (now 1000).
 - **Better water and tree detection** (user, 2026-12-02, after the M3 exit check): water
   takes in dark foreground (batch03b's bottom-left bushes) and misses rippled or darker
-  reflections at some tolerances; trees aren't detected at all; the matte keys the far-left
+  reflections at some tolerances; trees against the sky are detected now (see the halo item); the matte keys the far-left
   tree's deep canopy gaps as only 0–30% sky.
 - **Better edge snapping for the brush.** Snapping works but needs improvement (user, 2026-12-01).
   Ideas: compare colours in a perceptual space and on a local scale rather than one tolerance;

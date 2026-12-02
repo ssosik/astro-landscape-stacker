@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use api::{AdjustLayer, Params, Project, ProxyInfo, Tone};
+use api::{AdjustLayer, Params, Project, ProxyInfo, RegionKind, Tone};
 use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -439,10 +439,24 @@ pub fn AdjustPanel(
     let add = move |_| {
         let region = Some(new_region.get_untracked()).filter(|r| !r.is_empty());
         let id = format!("{:x}", (js_sys::Math::random() * 1e12) as u64);
+        // trees against the sky start with the sky's settings: their soft, wind-blurred edges
+        // then darken with the sky instead of standing out as a pale band
+        let kind_of = |rid: &String| {
+            project.with_untracked(|p| {
+                p.as_ref().and_then(|p| p.regions.iter().find(|r| &r.id == rid).map(|r| r.kind))
+            })
+        };
+        let start = match region.as_ref().and_then(kind_of) {
+            Some(RegionKind::Trees) => layers.with_untracked(|ls| {
+                ls.iter()
+                    .find(|l| l.region.as_ref().and_then(kind_of) == Some(RegionKind::Sky))
+                    .map(|l| (l.params, l.tone))
+            }),
+            _ => None,
+        };
+        let (params, tone) = start.unwrap_or_default();
         tab.set(Some(id.clone()));
-        layers.update(|ls| {
-            ls.push(AdjustLayer { id, region, enabled: true, params: Params::default(), tone: None })
-        });
+        layers.update(|ls| ls.push(AdjustLayer { id, region, enabled: true, params, tone }));
     };
     // fit a layer's sky background on the proxy, inside its region (keeps strength and neutral)
     let fit_background = move |id: String, degree: u8| {

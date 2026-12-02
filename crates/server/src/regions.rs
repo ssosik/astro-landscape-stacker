@@ -32,6 +32,8 @@ static EDITS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Height of the horizon band, as a fraction of the image height.
 const HORIZON_BAND: f32 = 0.15;
+/// Depth over which trees fade out below the skyline, as a fraction of the image height.
+const TREES_RAMP: f32 = 0.03;
 
 /// Regions changed by an edit: (id, edit count, uses).
 type Changed = Vec<(String, usize, Vec<String>)>;
@@ -390,7 +392,29 @@ pub fn mask_for(
                     None => return Ok(None),
                 }
             }
-            RegionKind::Trees | RegionKind::Custom => bail!("{} regions can't be detected yet", kind.label()),
+            RegionKind::Trees => {
+                let mut t = engine::regions::trees(matte, TREES_RAMP);
+                // the ramp below the skyline can reach the water at a far shore
+                let loaded;
+                let img = match image {
+                    Some(i) => i,
+                    None => {
+                        loaded = imageio::load_image(&stack.join("stack.tif"), imageio::ReadAs::Profile)
+                            .context("reading the stacked image")?;
+                        &loaded
+                    }
+                };
+                if let Some(water) = engine::regions::water(img, matte) {
+                    for (v, wv) in t.data.iter_mut().zip(&water.mask.data) {
+                        *v *= 1.0 - wv;
+                    }
+                }
+                if !t.data.iter().any(|&v| v > 0.5) {
+                    return Ok(None);
+                }
+                soft(&t)
+            }
+            RegionKind::Custom => bail!("{} regions can't be detected yet", kind.label()),
         },
     }))
 }

@@ -395,7 +395,13 @@ async fn check_regions(app: &Router, id: &str) {
     assert!((0.25..0.5).contains(&share), "the lake is about 38% of the crop: {share}");
     assert_eq!(m_water[10], 0, "no water in the sky");
     assert_eq!(new("horizon", "detect").await.0, StatusCode::CREATED);
-    assert_eq!(new("trees", "detect").await.0, StatusCode::BAD_REQUEST, "not detectable yet");
+    // trees above the skyline: found or not in this crop; kept out of the indices below
+    let (s, p) = new("trees", "detect").await;
+    assert!(matches!(s, StatusCode::CREATED | StatusCode::UNPROCESSABLE_ENTITY), "{s} {p}");
+    if s == StatusCode::CREATED {
+        let tid = p["regions"][4]["id"].as_str().unwrap().to_string();
+        assert_eq!(call_json(app, "DELETE", &format!("{base}/{tid}"), None).await.0, StatusCode::OK);
+    }
     let (s, p) = new("custom", "empty").await;
     assert_eq!(s, StatusCode::CREATED);
     assert_eq!(p["regions"][4]["auto"], false);

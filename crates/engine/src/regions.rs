@@ -1,5 +1,6 @@
-//! Automatic regions of a stacked image (milestone M3): a horizon band above the skyline and
-//! water found by its reflection. Both return soft masks in [0, 1] at full resolution.
+//! Automatic regions of a stacked image (milestone M3): a horizon band above the skyline, trees
+//! standing against the sky, and water found by its reflection. All return soft masks in
+//! [0, 1] at full resolution.
 
 use rayon::prelude::*;
 
@@ -159,6 +160,62 @@ fn mirror_axis(l: &Plane<f32>, m: &Plane<f32>) -> Option<(f32, f64, f64)> {
         })
         .max_by(|a, b| a.0.total_cmp(&b.0))?;
     (best.0 >= MIN_WATER_SCORE).then_some(best)
+}
+
+/// The far skyline, per column: where the sky ends going down, seen through the gaps of
+/// anything standing in front of it. Each column's lowest sky pixel, then a high percentile of
+/// those over a window of 3% of the width on each side (a column a tree covers to the bottom
+/// takes its neighbours' sky), smoothed. Columns with no sky near them take the fitted
+/// [`horizon_line`].
+pub fn skyline(matte: &Plane<f32>) -> Vec<f32> {
+    let (w, h) = (matte.width, matte.height);
+    let low: Vec<Option<f32>> = (0..w)
+        .into_par_iter()
+        .map(|x| (0..h).rev().find(|&y| matte.data[y * w + x] >= 0.5).map(|y| y as f32))
+        .collect();
+    let k = ((0.03 * w as f32) as usize).max(1);
+    let fit = horizon_line(matte);
+    let raw: Vec<f32> = (0..w)
+        .into_par_iter()
+        .map(|x| {
+            let mut seg: Vec<f32> =
+                low[x.saturating_sub(k)..(x + k + 1).min(w)].iter().flatten().copied().collect();
+            if seg.is_empty() {
+                return fit[x];
+            }
+            let i = ((seg.len() - 1) as f32 * 0.9).round() as usize;
+            *seg.select_nth_unstable_by(i, f32::total_cmp).1
+        })
+        .collect();
+    // a box filter of half the window (clamped at the ends)
+    let r = (k / 4).max(1);
+    (0..w)
+        .map(|x| {
+            let (a, b) = (x.saturating_sub(r), (x + r + 1).min(w));
+            raw[a..b].iter().sum::<f32>() / (b - a) as f32
+        })
+        .collect()
+}
+
+/// Trees standing against the sky: the ground (`1 - matte`) above the skyline, fading out over
+/// `ramp_frac` of the image height below it, so the change to the ground below happens inside
+/// the dark mass of the trees rather than at their edge against the sky. A tree's soft,
+/// wind-blurred edge against the sky then belongs to one region, which can be edited like the
+/// sky (silhouettes stay dark) instead of being split between the sky's and the ground's
+/// settings (a pale band around every branch).
+pub fn trees(matte: &Plane<f32>, ramp_frac: f32) -> Plane<f32> {
+    let (w, h) = (matte.width, matte.height);
+    let line = skyline(matte);
+    let span = (ramp_frac * h as f32).max(1.0);
+    let mut out = vec![0f32; w * h];
+    out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        for (x, o) in row.iter_mut().enumerate() {
+            let t = ((y as f32 - line[x]) / span).clamp(0.0, 1.0);
+            let ramp = 1.0 - t * t * (3.0 - 2.0 * t); // smoothstep down below the skyline
+            *o = ramp * (1.0 - matte.data[y * w + x]).clamp(0.0, 1.0);
+        }
+    });
+    Plane::from_vec(w, h, out)
 }
 
 /// Water below the skyline, found by its reflection: the waterline is the (slightly tilted)
@@ -359,5 +416,32 @@ mod tests {
             }
         }
         (img, Plane::from_vec(w, h, matte), shore)
+    }
+
+    #[test]
+    fn trees_are_the_ground_above_the_skyline() {
+        let (w, h) = (400, 300);
+        // skyline at row 200, with a tree over x 30..90 reaching row 20; the sky shows between
+        // its branches and under them down to the skyline, except at its trunk (x 55..65)
+        let sky = |x: usize, y: usize| {
+            if (30..90).contains(&x) {
+                y < 20 || (!(55..65).contains(&x) && y < 200 && (y % 20 < 6 || y >= 190))
+            } else {
+                y < 200
+            }
+        };
+        let matte = Plane::from_vec(w, h, (0..w * h).map(|i| sky(i % w, i / w) as u8 as f32).collect());
+        let line = skyline(&matte);
+        for x in [0, 60, 200, 399] {
+            assert!((line[x] - 199.0).abs() < 2.0, "x {x}: {}", line[x]);
+        }
+        let t = trees(&matte, 0.1); // fades out over 30 rows below the skyline
+        let at = |x: usize, y: usize| t.data[y * w + x];
+        assert_eq!(at(60, 100), 1.0, "the trunk well above the skyline");
+        assert_eq!(at(40, 30), 1.0, "a branch");
+        assert_eq!(at(40, 2), 0.0, "sky between branches");
+        assert!((at(200, 214) - 0.5).abs() < 0.06, "half way down the ramp: {}", at(200, 214));
+        assert_eq!(at(200, 250), 0.0, "deep in the ground");
+        assert_eq!(at(200, 100), 0.0, "sky");
     }
 }
