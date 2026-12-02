@@ -169,6 +169,9 @@ pub struct Region {
     pub color: String,
     /// When the mask last changed (tile URLs carry it, so cached tiles are replaced).
     pub version: f64,
+    /// Detected automatically (`RegionSource::Detect`): rebuilt after every new stack.
+    #[serde(default)]
+    pub auto: bool,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -198,6 +201,11 @@ impl RegionKind {
         }
     }
 
+    /// Whether the server can find this kind of region by itself.
+    pub fn detectable(self) -> bool {
+        matches!(self, Self::Sky | Self::Ground | Self::Water | Self::Horizon)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Sky => "Sky",
@@ -223,14 +231,13 @@ pub struct RegionPatch {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum RegionSource {
+    /// Found for its kind: sky (the stack's matte), ground (its inverse), water (by its
+    /// reflection), horizon band (the sky near a fitted horizon line).
+    Detect,
     /// Nothing selected.
     Empty,
     /// The whole image.
     Full,
-    /// The stack's sky matte.
-    Sky,
-    /// The inverse of the sky matte.
-    Ground,
 }
 
 /// Stack settings: the options of `astro-stack stack`.

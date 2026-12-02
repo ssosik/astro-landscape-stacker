@@ -21,6 +21,7 @@ pub mod morph;
 pub mod phasecorr;
 pub mod pipeline;
 pub mod plane;
+pub mod regions;
 pub mod resize;
 pub mod stack;
 pub mod stars;

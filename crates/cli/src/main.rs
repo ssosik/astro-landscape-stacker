@@ -199,6 +199,15 @@ enum Cmd {
     },
     /// Compare two masks (8-bit TIFFs, white = set) and print where they differ.
     MaskDiff { a: PathBuf, b: PathBuf },
+    /// Automatic regions of a stacked image: the horizon band and water (8-bit PNG masks).
+    Regions {
+        /// The stacked image (`…-mwstack.tif` or `stack.tif`).
+        stack: PathBuf,
+        /// Its sky matte (`…-mask.png`).
+        matte: PathBuf,
+        #[arg(long, default_value = ".")]
+        out_dir: PathBuf,
+    },
 }
 
 #[derive(clap::Args)]
@@ -690,6 +699,35 @@ fn run(cli: Cli) -> Result<ExitCode> {
             );
             if only_a + only_b > 0 {
                 println!("differences within x {x0}..={x1}, y {y0}..={y1}");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Regions { stack, matte, out_dir } => {
+            let img = imageio::load_image(&stack, ReadAs::Profile)?;
+            let matte = imageio::out::read_png_gray(&matte)?;
+            std::fs::create_dir_all(&out_dir)?;
+            let save = |name: &str, p: &engine::Plane<f32>| -> Result<()> {
+                let g: Vec<u8> = p.data.iter().map(|&v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8).collect();
+                imageio::out::save_png8(&out_dir.join(name), p.width, p.height, &g)
+            };
+            let t = std::time::Instant::now();
+            save("band.png", &engine::regions::horizon_band(&matte, 0.15))?;
+            println!("horizon band: {:.2} s", t.elapsed().as_secs_f64());
+            let t = std::time::Instant::now();
+            match engine::regions::water(&img, &matte) {
+                Some(w) => {
+                    let share = w.mask.data.iter().sum::<f32>() / w.mask.len() as f32;
+                    println!(
+                        "water: score {:.3}, waterline y0 {:.0} tilt {:.2}, {:.1}% of the image ({:.2} s)",
+                        w.score,
+                        w.y0,
+                        w.tilt,
+                        share * 100.0,
+                        t.elapsed().as_secs_f64()
+                    );
+                    save("water.png", &w.mask)?;
+                }
+                None => println!("water: no reflection found ({:.2} s)", t.elapsed().as_secs_f64()),
             }
             Ok(ExitCode::SUCCESS)
         }

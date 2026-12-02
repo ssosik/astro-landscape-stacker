@@ -8,18 +8,21 @@
 use std::path::{Path as FsPath, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use api::{JobState, MaskView, NewRegion, Project, Region, RegionPatch, RegionSource};
+use api::{JobState, MaskView, NewRegion, Project, Region, RegionKind, RegionPatch, RegionSource};
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use engine::Plane;
+use engine::{Image, Plane};
 use serde::Deserialize;
 
 use crate::AppState;
 use crate::api::{ApiError, ApiResult, conflict, internal, not_found};
 use crate::store::{Store, now};
+
+/// Height of the horizon band, as a fraction of the image height.
+const HORIZON_BAND: f32 = 0.15;
 
 #[derive(Deserialize)]
 struct TileQuery {
@@ -28,26 +31,70 @@ struct TileQuery {
     v: Option<String>,
 }
 
+/// After a new stack: rebuild the detected regions from its image and matte, and drop drawn
+/// regions whose size no longer matches (and detected ones no longer found). Logs through `log`.
+pub fn after_stack(
+    store: &Store,
+    id: &str,
+    image: &Image,
+    matte: &Plane<f32>,
+    log: &mut dyn FnMut(String),
+) -> Result<()> {
+    let p = store.get(id)?;
+    if p.regions.is_empty() {
+        return Ok(());
+    }
+    let (dir, stack) = (regions_dir(store, id)?, store.stack_dir(id)?);
+    let mut rebuilt = Vec::new();
+    let mut dropped = Vec::new();
+    for r in &p.regions {
+        if r.auto {
+            match mask_for(r.kind, RegionSource::Detect, matte, Some(image), &stack)? {
+                Some(mask) => {
+                    replace_mask(&dir, &r.id, matte.width, matte.height, &mask)?;
+                    log(format!("  region \"{}\" detected again", r.name));
+                    rebuilt.push(r.id.clone());
+                }
+                None => {
+                    log(format!("  region \"{}\" dropped: not found in the new stack", r.name));
+                    dropped.push(r.id.clone());
+                }
+            }
+        } else {
+            let size = imageio::out::png_size(&dir.join(&r.id).join("mask.png")).ok();
+            if size != Some((matte.width, matte.height)) {
+                log(format!("  region \"{}\" dropped: the image size changed", r.name));
+                dropped.push(r.id.clone());
+            }
+        }
+    }
+    let t = now();
+    store.update(id, |p| {
+        p.regions.retain(|r| !dropped.contains(&r.id));
+        for r in p.regions.iter_mut().filter(|r| rebuilt.contains(&r.id)) {
+            r.version = t;
+        }
+        Ok(())
+    })?;
+    for rid in &dropped {
+        let _ = std::fs::remove_dir_all(dir.join(rid));
+    }
+    Ok(())
+}
+
 fn bad_request(e: impl std::fmt::Display) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, e.to_string())
 }
 
 /// Write a new region's mask and pyramid into `<dir>/<rid>` (built aside, then renamed).
-fn build(dir: &FsPath, rid: &str, stack: &FsPath, from: RegionSource) -> Result<()> {
+/// Write a new region's mask and pyramid into `<dir>/<rid>` (built aside, then renamed).
+/// `Ok(false)`: nothing was found to detect.
+fn build(dir: &FsPath, rid: &str, stack: &FsPath, kind: RegionKind, from: RegionSource) -> Result<bool> {
     let matte =
         imageio::out::read_png_gray(&stack.join("stack-mask.png")).context("reading the sky matte")?;
-    let mask: Vec<u8> = match from {
-        RegionSource::Empty => vec![0; matte.data.len()],
-        RegionSource::Full => vec![255; matte.data.len()],
-        RegionSource::Sky => matte.data.iter().map(|&v| to_u8(v)).collect(),
-        RegionSource::Ground => matte.data.iter().map(|&v| to_u8(1.0 - v)).collect(),
-    };
-    let tmp = dir.join(format!(".{rid}.tmp"));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp)?;
-    write_mask(&tmp, matte.width, matte.height, &mask)?;
-    std::fs::rename(&tmp, dir.join(rid))?;
-    Ok(())
+    let Some(mask) = mask_for(kind, from, &matte, None, stack)? else { return Ok(false) };
+    replace_mask(dir, rid, matte.width, matte.height, &mask)?;
+    Ok(true)
 }
 
 async fn create(
@@ -62,15 +109,26 @@ async fn create(
         None => req.kind.color().to_string(),
     };
     stacked(&p)?;
+    if req.from == RegionSource::Detect && !req.kind.detectable() {
+        return Err(bad_request(format!("{} regions can't be detected yet", req.kind.label())));
+    }
     let rid = uuid::Uuid::new_v4().simple().to_string();
     let (dir, stack) =
         (regions_dir(&s.store, &id).map_err(internal)?, s.store.stack_dir(&id).map_err(internal)?);
     let rid2 = rid.clone();
-    tokio::task::spawn_blocking(move || build(&dir, &rid2, &stack, req.from))
+    let (kind, from) = (req.kind, req.from);
+    let found = tokio::task::spawn_blocking(move || build(&dir, &rid2, &stack, kind, from))
         .await
         .map_err(internal)?
         .map_err(internal)?;
-    let region = Region { id: rid, name, kind: req.kind, color, version: now() };
+    if !found {
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("no {} found in this image", kind.label().to_lowercase()),
+        ));
+    }
+    let auto = from == RegionSource::Detect;
+    let region = Region { id: rid, name, kind, color, version: now(), auto };
     let (p, ()) = s
         .store
         .update(&id, |p| {
@@ -112,6 +170,43 @@ async fn mask(State(s): State<AppState>, Path((id, rid)): Path<(String, String)>
     Ok(([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "no-cache")], bytes).into_response())
 }
 
+/// A region's mask (8-bit, 255 = inside) for `kind` from `from`, given the stack's matte and
+/// image (read from `stack/stack.tif` when needed and not given). `None`: nothing detected.
+pub fn mask_for(
+    kind: RegionKind,
+    from: RegionSource,
+    matte: &Plane<f32>,
+    image: Option<&Image>,
+    stack: &FsPath,
+) -> Result<Option<Vec<u8>>> {
+    let soft = |p: &Plane<f32>| p.data.iter().map(|&v| to_u8(v)).collect::<Vec<u8>>();
+    Ok(Some(match from {
+        RegionSource::Empty => vec![0; matte.data.len()],
+        RegionSource::Full => vec![255; matte.data.len()],
+        RegionSource::Detect => match kind {
+            RegionKind::Sky => soft(matte),
+            RegionKind::Ground => matte.data.iter().map(|&v| to_u8(1.0 - v)).collect(),
+            RegionKind::Horizon => soft(&engine::regions::horizon_band(matte, HORIZON_BAND)),
+            RegionKind::Water => {
+                let loaded;
+                let img = match image {
+                    Some(i) => i,
+                    None => {
+                        loaded = imageio::load_image(&stack.join("stack.tif"), imageio::ReadAs::Profile)
+                            .context("reading the stacked image")?;
+                        &loaded
+                    }
+                };
+                match engine::regions::water(img, matte) {
+                    Some(w) => soft(&w.mask),
+                    None => return Ok(None),
+                }
+            }
+            RegionKind::Trees | RegionKind::Custom => bail!("{} regions can't be detected yet", kind.label()),
+        },
+    }))
+}
+
 async fn patch(
     State(s): State<AppState>,
     Path((id, rid)): Path<(String, String)>,
@@ -147,6 +242,17 @@ fn region_dir(s: &AppState, id: &str, rid: &str) -> ApiResult<PathBuf> {
 
 pub fn regions_dir(store: &Store, id: &str) -> Result<PathBuf> {
     Ok(store.dir(id)?.join("regions"))
+}
+
+/// Replace `<dir>/<rid>` with a new mask and pyramid (built aside, then renamed).
+fn replace_mask(dir: &FsPath, rid: &str, width: usize, height: usize, mask: &[u8]) -> Result<()> {
+    let tmp = dir.join(format!(".{rid}.tmp"));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp)?;
+    write_mask(&tmp, width, height, mask)?;
+    let _ = std::fs::remove_dir_all(dir.join(rid));
+    std::fs::rename(&tmp, dir.join(rid))?;
+    Ok(())
 }
 
 pub fn routes() -> Router<AppState> {

@@ -34,13 +34,13 @@ async fn call_json(app: &Router, method: &str, uri: &str, v: Option<Value>) -> (
 async fn check_regions(app: &Router, id: &str) {
     let base = format!("/api/projects/{id}/regions");
     let (s, p) =
-        call_json(app, "POST", &base, Some(json!({"name": "Sky", "kind": "sky", "from": "sky"}))).await;
+        call_json(app, "POST", &base, Some(json!({"name": "Sky", "kind": "sky", "from": "detect"}))).await;
     assert_eq!(s, StatusCode::CREATED, "{p}");
     let sky = p["regions"][0].clone();
     assert_eq!(sky["color"], "#4ea1ff", "the kind's colour");
     let rid = sky["id"].as_str().unwrap().to_string();
     let (s, p) =
-        call_json(app, "POST", &base, Some(json!({"name": "Ground", "kind": "ground", "from": "ground"})))
+        call_json(app, "POST", &base, Some(json!({"name": "Ground", "kind": "ground", "from": "detect"})))
             .await;
     assert_eq!(s, StatusCode::CREATED);
     let gid = p["regions"][1]["id"].as_str().unwrap().to_string();
@@ -92,14 +92,38 @@ async fn check_regions(app: &Router, id: &str) {
         StatusCode::BAD_REQUEST
     );
     assert_eq!(
-        call_json(app, "POST", &base, Some(json!({"name": " ", "kind": "sky", "from": "sky"}))).await.0,
+        call_json(app, "POST", &base, Some(json!({"name": " ", "kind": "sky", "from": "detect"}))).await.0,
         StatusCode::BAD_REQUEST
     );
+
+    // detection of the other kinds: the CI crop has a lake below the treeline
+    let new = |kind: &str, from: &str| {
+        let (app, base, body) =
+            (app.clone(), base.clone(), json!({"name": kind, "kind": kind, "from": from}));
+        async move { call_json(&app, "POST", &base, Some(body)).await }
+    };
+    let (s, p) = new("water", "detect").await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let water = p["regions"][2].clone();
+    assert_eq!(water["auto"], true);
+    let m_water = read(
+        call(app, "GET", &format!("{base}/{}/mask.png", water["id"].as_str().unwrap()), Body::empty(), false)
+            .await
+            .1,
+    );
+    let share = m_water.iter().filter(|&&v| v > 127).count() as f64 / m_water.len() as f64;
+    assert!((0.25..0.5).contains(&share), "the lake is about 38% of the crop: {share}");
+    assert_eq!(m_water[10], 0, "no water in the sky");
+    assert_eq!(new("horizon", "detect").await.0, StatusCode::CREATED);
+    assert_eq!(new("trees", "detect").await.0, StatusCode::BAD_REQUEST, "not detectable yet");
+    let (s, p) = new("custom", "empty").await;
+    assert_eq!(s, StatusCode::CREATED);
+    assert_eq!(p["regions"][4]["auto"], false);
 
     // delete removes the entry and the files
     let (s, p) = call_json(app, "DELETE", &format!("{base}/{gid}"), None).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(p["regions"].as_array().unwrap().len(), 1);
+    assert_eq!(p["regions"].as_array().unwrap().len(), 4);
     assert_eq!(
         call(app, "GET", &format!("{base}/{gid}/mask.png"), Body::empty(), false).await.0,
         StatusCode::NOT_FOUND
@@ -263,6 +287,22 @@ async fn stacks_the_ci_batch_through_the_api() {
         assert_eq!(s, StatusCode::NOT_FOUND, "{bad}");
     }
     check_regions(&app, &id).await;
+
+    // a new stack rebuilds the detected regions (new version) and keeps the drawn one
+    let before = call_json(&app, "GET", &format!("/api/projects/{id}"), None).await.1["regions"].clone();
+    assert_eq!(
+        call(&app, "POST", &format!("/api/projects/{id}/stack"), Body::empty(), false).await.0,
+        StatusCode::ACCEPTED
+    );
+    let p = wait_for_job(&app, &id, Duration::from_secs(600)).await;
+    assert_eq!(p["job"]["state"], "done", "{p}");
+    let after = p["regions"].as_array().unwrap();
+    assert_eq!(after.len(), before.as_array().unwrap().len(), "{after:?}");
+    for (a, b) in after.iter().zip(before.as_array().unwrap()) {
+        assert_eq!(a["id"], b["id"]);
+        let newer = a["version"].as_f64() > b["version"].as_f64();
+        assert_eq!(newer, a["auto"] == true, "{} rebuilt only if detected", a["name"]);
+    }
     let log = std::fs::read_to_string(state.store.stack_dir(&id).unwrap().join("log.jsonl")).unwrap();
     assert!(log.lines().count() > 20);
     assert!(
@@ -279,7 +319,7 @@ async fn uploads_resume_and_respect_limits() {
         &app,
         "POST",
         &format!("/api/projects/{id}/regions"),
-        Some(json!({"name": "Sky", "kind": "sky", "from": "sky"})),
+        Some(json!({"name": "Sky", "kind": "sky", "from": "detect"})),
     )
     .await;
     assert_eq!(s, StatusCode::CONFLICT, "regions need a finished stack: {e}");

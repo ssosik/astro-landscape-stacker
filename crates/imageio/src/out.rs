@@ -107,6 +107,14 @@ impl Stretch {
     }
 }
 
+/// Width and height of a PNG, from its header.
+pub fn png_size(path: &Path) -> Result<(usize, usize)> {
+    let file =
+        std::io::BufReader::new(File::open(path).with_context(|| format!("opening {}", path.display()))?);
+    let info = png::Decoder::new(file).read_info()?.info().clone();
+    Ok((info.width as usize, info.height as usize))
+}
+
 /// Read a greyscale PNG (8 or 16 bit) as values in [0, 1].
 pub fn read_png_gray(path: &Path) -> Result<Plane<f32>> {
     let file =

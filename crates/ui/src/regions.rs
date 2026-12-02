@@ -107,7 +107,7 @@ pub fn RegionsPanel(
     // the new-region form
     let name = RwSignal::new(String::new());
     let kind = RwSignal::new(RegionKind::Sky);
-    let from = RwSignal::new(RegionSource::Sky);
+    let from = RwSignal::new(RegionSource::Detect);
     let add = {
         let base = base.clone();
         move |ev: leptos::ev::SubmitEvent| {
@@ -128,11 +128,7 @@ pub fn RegionsPanel(
     // choosing a kind suggests where it starts from
     let pick_kind = move |k: RegionKind| {
         kind.set(k);
-        from.set(match k {
-            RegionKind::Sky => RegionSource::Sky,
-            RegionKind::Ground | RegionKind::Water | RegionKind::Trees => RegionSource::Ground,
-            RegionKind::Horizon | RegionKind::Custom => RegionSource::Empty,
-        });
+        from.set(if k.detectable() { RegionSource::Detect } else { RegionSource::Empty });
     };
 
     let row_base = base.clone();
@@ -147,7 +143,7 @@ pub fn RegionsPanel(
                 }).collect_view()}
             </div>
             <Show when=move || regions.with(Vec::is_empty)>
-                <p class="muted small">"No regions yet. Start with the sky and ground from the stack's matte."</p>
+                <p class="muted small">"No regions yet. Sky, ground, water and the horizon band can be detected."</p>
             </Show>
             <table class="regions-table">
                 <For each=move || regions.get() key=|r| (r.id.clone(), r.name.clone(), r.color.clone()) let:r>
@@ -184,7 +180,10 @@ pub fn RegionsPanel(
                                             apply(Box::pin(async move { http::patch_json::<_, Project>(&u, &patch).await }));
                                         }/>
                                 </td>
-                                <td class="muted small">{r.kind.label()}</td>
+                                <td class="muted small">
+                                    {r.kind.label()}
+                                    {r.auto.then(|| view! { <span title="Detected; detected again after every new stack">" · detected"</span> })}
+                                </td>
                                 <td><a class="small" href=format!("{url}/mask.png") download=format!("{}-mask.png", r.name)>"Mask"</a></td>
                                 <td>
                                     <button on:click=move |ev| {
@@ -204,7 +203,9 @@ pub fn RegionsPanel(
                     if let Some(k) = RegionKind::ALL.iter().find(|k| format!("{k:?}") == v) { pick_kind(*k); }
                 }>
                     {RegionKind::ALL.iter().map(|k| view! {
-                        <option value=format!("{k:?}") selected=move || kind.get() == *k>{k.label()}</option>
+                        <option value=format!("{k:?}") selected=move || kind.get() == *k>
+                            {if k.detectable() || *k == RegionKind::Custom { k.label().to_string() } else { format!("{} (not detected yet)", k.label()) }}
+                        </option>
                     }).collect_view()}
                 </select>
                 <input type="text" placeholder=move || kind.get().label() prop:value=move || name.get()
@@ -212,16 +213,16 @@ pub fn RegionsPanel(
                 <span class="muted small">"from"</span>
                 <select title="What the new region's mask starts as" on:change=move |ev| {
                     from.set(match event_target_value(&ev).as_str() {
-                        "sky" => RegionSource::Sky,
-                        "ground" => RegionSource::Ground,
+                        "detect" => RegionSource::Detect,
                         "full" => RegionSource::Full,
                         _ => RegionSource::Empty,
                     })
                 }>
-                    {[(RegionSource::Sky, "sky", "the sky matte"), (RegionSource::Ground, "ground", "everything but the sky"),
-                      (RegionSource::Empty, "empty", "nothing (empty)"), (RegionSource::Full, "full", "the whole image")]
+                    {[(RegionSource::Detect, "detect", "detection"), (RegionSource::Empty, "empty", "nothing (empty)"),
+                      (RegionSource::Full, "full", "the whole image")]
                         .into_iter().map(|(s, v, l)| view! {
-                            <option value=v selected=move || from.get() == s>{l}</option>
+                            <option value=v selected=move || from.get() == s
+                                disabled=move || s == RegionSource::Detect && !kind.get().detectable()>{l}</option>
                         }).collect_view()}
                 </select>
                 <button type="submit" class="primary" disabled=move || busy.get()>"Add region"</button>

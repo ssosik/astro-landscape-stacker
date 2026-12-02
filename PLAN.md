@@ -460,9 +460,24 @@ Desktop (8.3 GB VM, Linux), batch03b:
     into grey+alpha on request, which the browser colours through a CSS mask.
   - UI: a regions panel under the viewer (show or hide each, colour, name, mask download,
     remove, add) and overlay modes: tint, outline, solo (everything else darkened).
-  - Not handled yet: a new stack keeps the regions even if the image size changed.
-- Next: step 2, automatic regions (sky, ground, horizon band, water; trees maybe later), then
-  the edge-snapping brush, click-select, horizon line and gradients.
+- Step 2 done (automatic regions, `engine::regions`; `astro-stack regions` runs them alone):
+  - Sky: the stack's matte; ground: its inverse.
+  - Horizon band: the sky above a horizon line, fading out over 15% of the height. The line is
+    a quadratic fitted to the skyline, reweighted to ignore what sticks up (trees, peaks), so
+    the band is the twilight glow and not a halo around trees.
+  - Water, by its reflection: on a ~450 px wide log-luminance copy, the (tilted) line about
+    which vertical gradients anti-correlate best is the waterline (score 0.43 on batch03b,
+    0.54 on the CI crop; below 0.2 there is no water, as on batch06a). Water is what mirrors
+    the scene above it (after the reflection's typical darkening), grown into horizontally
+    smooth areas connected to it (rippled water near the far shore); then upsampled and
+    feathered, never in the sky. Known misses on batch03b: dark bushes in the bottom-left
+    corner count as water. Trying "far darker than the reflection" to exclude them failed:
+    near water is darker too (reflectance falls when looking down into water). The brush
+    (step 3) is the fix for now.
+  - Trees: not detected yet.
+  - Detected regions are marked `auto` and detected again after every new stack; drawn regions
+    are dropped when a new stack changes the image size.
+- Next: step 3, the edge-snapping brush; then click-select, horizon line and gradients.
 
 **To do** (requested while testing the UI, 2026-12-01; milestone placement is tentative):
 - **Auto-resolve the stars.** Make stars come out crisp and small automatically (for example,

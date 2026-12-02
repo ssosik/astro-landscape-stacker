@@ -29,6 +29,7 @@ const STAGES: &[(&str, &str, f32)] = &[
     ("Compositing", "Compositing", 0.89),
     ("Saving", "Saving", 0.90),
     ("Building the viewer tiles", "Building the viewer tiles", 0.95),
+    ("Updating the regions", "Updating the regions", 0.98),
 ];
 
 /// Writes events to the broadcast channel and to `log.jsonl`, and keeps the project's job
@@ -191,6 +192,10 @@ fn run(store: &Store, id: &str, events: &broadcast::Sender<Event>) -> Result<()>
     imageio::batch::OutputPaths::new(&stack.join("stack.tif")).save(&o, &space, true, ids.len())?;
     em.line("Building the viewer tiles".into());
     write_tiles(&stack.join("tiles"), &o, ids.len())?;
+    if !store.get(id)?.regions.is_empty() {
+        em.line("Updating the regions".into());
+        crate::regions::after_stack(store, id, &o.result, &o.alpha, &mut |m| em.line(m))?;
+    }
     drop(o);
     let _ = std::fs::remove_dir_all(&cache).and_then(|_| std::fs::create_dir_all(&cache));
     em.line("Done".into());
