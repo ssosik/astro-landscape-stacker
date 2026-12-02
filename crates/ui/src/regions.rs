@@ -4,8 +4,8 @@
 use std::collections::HashSet;
 
 use api::{
-    Edit, Fill, Gradient, Line, MaskView, Mode, NewRegion, Project, RegionKind, RegionPatch, RegionSource,
-    Shape, Stroke,
+    Edit, Fill, Gradient, Line, MaskView, Mode, NewRegion, Project, RegionKind, RegionPatch, RegionRef,
+    RegionSource, Shape, Stroke,
 };
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -194,6 +194,20 @@ pub fn RegionsPanel(
             });
         });
     }
+    // combining the selected region with another
+    let combine_with = RwSignal::new(None::<String>);
+    let combine = {
+        let base = base.clone();
+        move |m: Mode| {
+            let (Some(rid), Some(other)) = (selected.get_untracked(), combine_with.get_untracked()) else {
+                return;
+            };
+            let url = format!("{base}/{rid}/edits");
+            let req = Edit::Region(RegionRef { mode: m, region: other });
+            combine_with.set(None);
+            apply(Box::pin(async move { http::post_json::<_, Project>(&url, &req).await }));
+        }
+    };
     let selected_region = Memo::new(move |_| {
         let sel = selected.get();
         regions.with(|rs| rs.iter().find(|r| Some(&r.id) == sel.as_ref()).cloned())
@@ -334,6 +348,29 @@ pub fn RegionsPanel(
                     </label>
                 </Show>
             </div>
+            <div class="row brush-tools">
+                <span class="muted small" title="Combine the selected region with another region's mask; kept up to date when that region changes">"Combine with"</span>
+                <select on:change=move |ev| combine_with.set(Some(event_target_value(&ev)).filter(|v| !v.is_empty()))
+                    prop:value=move || combine_with.get().unwrap_or_default()>
+                    <option value="">"(region)"</option>
+                    {move || {
+                        let sel = selected.get();
+                        regions.get().into_iter().filter(|r| Some(&r.id) != sel.as_ref()).map(|r| view! {
+                            <option value=r.id.clone()>{r.name.clone()}</option>
+                        }).collect_view()
+                    }}
+                </select>
+                {[(Mode::Subtract, "Subtract", "Take the other region out of this one (e.g. ground minus water)"),
+                  (Mode::Add, "Add", "Add the other region to this one"),
+                  (Mode::Intersect, "Intersect", "Keep only the part of this region that is also in the other")]
+                    .into_iter().map(|(m, l, title)| {
+                        let combine = combine.clone();
+                        view! {
+                            <button title=title disabled=move || combine_with.get().is_none() || selected.get().is_none() || busy.get()
+                                on:click=move |_| combine(m)>{l}</button>
+                        }
+                    }).collect_view()}
+            </div>
             <div class="row">
                 <h3>"Regions"</h3>
                 <span class="spacer"></span>
@@ -346,7 +383,7 @@ pub fn RegionsPanel(
                 <p class="muted small">"No regions yet. Sky, ground, water and the horizon band can be detected."</p>
             </Show>
             <table class="regions-table">
-                <For each=move || regions.get() key=|r| (r.id.clone(), r.name.clone(), r.color.clone()) let:r>
+                <For each=move || regions.get() key=|r| (r.id.clone(), r.name.clone(), r.color.clone(), r.uses.clone()) let:r>
                     {
                         let rid = r.id.clone();
                         let url = format!("{row_base}/{rid}");
@@ -383,6 +420,12 @@ pub fn RegionsPanel(
                                 <td class="muted small">
                                     {r.kind.label()}
                                     {r.auto.then(|| view! { <span title="Detected; detected again after every new stack">" · detected"</span> })}
+                                    {(!r.uses.is_empty()).then(|| {
+                                        let names: Vec<String> = r.uses.iter().map(|u| regions.with_untracked(|rs| {
+                                            rs.iter().find(|x| &x.id == u).map_or("?".to_string(), |x| x.name.clone())
+                                        })).collect();
+                                        view! { <span title="Combined with these regions; kept up to date when they change">{format!(" · uses {}", names.join(", "))}</span> }
+                                    })}
                                 </td>
                                 <td><a class="small" href=format!("{url}/mask.png") download=format!("{}-mask.png", r.name)>"Mask"</a></td>
                                 <td>

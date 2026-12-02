@@ -160,6 +160,11 @@ fn combine(m: &mut u8, a: f32, mode: Mode) {
     *m = (nv.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
 }
 
+/// Combine the mask with another of the same size, value by value.
+pub fn combine_masks(mask: &mut [u8], other: &[u8], mode: Mode) {
+    mask.par_iter_mut().zip(other.par_iter()).for_each(|(m, &o)| combine(m, o as f32 / 255.0, mode));
+}
+
 /// Click-select: the 4-connected pixels around `seed` whose colour (3x3 median) is within
 /// `tol` of the seed's, added to (or subtracted from) the mask, with a one-pixel soft edge.
 /// `guide` must hold the whole image.

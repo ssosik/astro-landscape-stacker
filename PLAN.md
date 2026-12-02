@@ -515,14 +515,17 @@ Desktop (8.3 GB VM, Linux), batch03b:
   - Overlay tiles showed seams at tile edges (each tile drawn at partial opacity); fixed by
     drawing a region's tiles opaque and overlapping inside one group that has the opacity.
   - Findings still open:
-    - Regions overlap and can't refer to each other: ground covers the lake (water), and
-      fixing the gaps in the sky leaves them in the ground. Needed: combine with another
-      region (e.g. ground = not sky, ground minus water), as an edit or a derived region.
+    - ~~Regions overlap and can't refer to each other.~~ Done: a "region" edit combines with
+      another region's current mask (add, subtract, intersect), kept live: when a region
+      changes (edit, undo, rebuild after a stack), the regions that use it are replayed in
+      dependency order. Cycles are refused, and so is deleting a region in use. On batch03b,
+      Ground − Sky − Water leaves out the lake and the tree gaps added to the sky (a gap at
+      sky 168 is ground 87); each combine took 1.1 s.
     - "Sample at start" adds whatever is under the start: a stroke that began on dark canopy
       added a whole capsule of canopy. Show the sampled colour when the stroke starts (or
       refuse a start on a colour far from the region's).
     - The 3x3 median used by snapping and fill drops gaps of 1–2 px.
-- Next: region combination (above), then the user's exit check.
+- Next: the user's exit check.
 
 **To do** (requested while testing the UI, 2026-12-01; milestone placement is tentative):
 - **Auto-resolve the stars.** Make stars come out crisp and small automatically (for example,

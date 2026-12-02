@@ -33,6 +33,9 @@ static EDITS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Height of the horizon band, as a fraction of the image height.
 const HORIZON_BAND: f32 = 0.15;
 
+/// Regions changed by an edit: (id, edit count, uses).
+type Changed = Vec<(String, usize, Vec<String>)>;
+
 #[derive(Deserialize)]
 struct TileQuery {
     #[serde(default, rename = "as")]
@@ -59,7 +62,9 @@ pub fn after_stack(
     let (w, h) = (matte.width, matte.height);
     let mut rebuilt = Vec::new();
     let mut dropped = Vec::new();
-    for r in &p.regions {
+    let rids: Vec<String> = p.regions.iter().map(|r| r.id.clone()).collect();
+    let order = in_use_order(&uses_graph(&dir, &rids)?, &rids);
+    for r in order.iter().filter_map(|id| p.regions.iter().find(|r| &r.id == id)) {
         let rd = dir.join(&r.id);
         let base = if r.auto {
             match mask_for(r.kind, RegionSource::Detect, matte, Some(image), &stack)? {
@@ -67,6 +72,8 @@ pub fn after_stack(
                 None => {
                     log(format!("  region \"{}\" dropped: not found in the new stack", r.name));
                     dropped.push(r.id.clone());
+                    // now, so regions that use it skip it
+                    let _ = std::fs::remove_dir_all(&rd);
                     continue;
                 }
             }
@@ -76,6 +83,8 @@ pub fn after_stack(
                 _ => {
                     log(format!("  region \"{}\" dropped: the image size changed", r.name));
                     dropped.push(r.id.clone());
+                    // now, so regions that use it skip it
+                    let _ = std::fs::remove_dir_all(&rd);
                     continue;
                 }
             }
@@ -103,6 +112,8 @@ pub fn after_stack(
 
 /// Apply `edits` to `mask` (`w x h`), reading the guide rows each edit needs.
 fn apply_edits(mask: &mut [u8], w: usize, h: usize, edits: &[Edit], stack: &FsPath) -> Result<()> {
+    // the project's regions directory, next to the stack directory
+    let regions = stack.parent().context("stack directory without a parent")?.join("regions");
     use engine::edits as ed;
     let guide_rows = |y0: usize, y1: usize| -> Result<Vec<u8>> {
         let guide = ensure_guide(stack)?;
@@ -144,6 +155,15 @@ fn apply_edits(mask: &mut [u8], w: usize, h: usize, edits: &[Edit], stack: &FsPa
                 ed::gradient(mask, w, h, mode(g.mode), g.shape == Shape::Radial, g.from, g.to)
             }
             Edit::Line(l) => ed::line(mask, w, h, mode(l.mode), &l.points, l.above, l.below),
+            Edit::Region(r) => {
+                // a region since deleted or dropped is skipped
+                let Ok((ow, oh, other)) = read_mask8(&regions.join(&r.region).join("mask.png")) else {
+                    continue;
+                };
+                if (ow, oh) == (w, h) {
+                    ed::combine_masks(mask, &other, mode(r.mode));
+                }
+            }
         }
     }
     Ok(())
@@ -193,7 +213,7 @@ async fn create(
         ));
     }
     let auto = from == RegionSource::Detect;
-    let region = Region { id: rid, name, kind, color, version: now(), auto, edits: 0 };
+    let region = Region { id: rid, name, kind, color, version: now(), auto, edits: 0, uses: Vec::new() };
     let (p, ()) = s
         .store
         .update(&id, |p| {
@@ -208,7 +228,12 @@ async fn delete(
     State(s): State<AppState>,
     Path((id, rid)): Path<(String, String)>,
 ) -> ApiResult<impl IntoResponse> {
-    s.store.get(&id).map_err(not_found)?;
+    let p = s.store.get(&id).map_err(not_found)?;
+    let users: Vec<&str> =
+        p.regions.iter().filter(|r| r.uses.contains(&rid)).map(|r| r.name.as_str()).collect();
+    if !users.is_empty() {
+        return Err(conflict(format!("used by {}: undo the edits that use it first", users.join(", "))));
+    }
     let (p, ()) = s
         .store
         .update(&id, |p| {
@@ -225,6 +250,16 @@ async fn delete(
     Ok(Json(p))
 }
 
+/// The regions that use `rid`, directly or not, in the order to rebuild them.
+fn dependents(graph: &[(String, Vec<String>)], rid: &str) -> Vec<String> {
+    let deps: Vec<String> = graph
+        .iter()
+        .filter(|(id, _)| id != rid && reaches(graph, id, rid))
+        .map(|(id, _)| id.clone())
+        .collect();
+    in_use_order(graph, &deps)
+}
+
 /// Apply an edit (brush stroke, fill, gradient, line) to a region.
 async fn edit(
     State(s): State<AppState>,
@@ -234,23 +269,38 @@ async fn edit(
     stacked(&s.store.get(&id).map_err(not_found)?)?;
     let rd = region_dir(&s, &id, &rid)?;
     valid_edit(&st)?;
+    let rids: Vec<String> =
+        s.store.get(&id).map_err(not_found)?.regions.iter().map(|r| r.id.clone()).collect();
+    let dir = regions_dir(&s.store, &id).map_err(internal)?;
+    if let Edit::Region(r) = &st {
+        if !rids.contains(&r.region) {
+            return Err(bad_request(format!("no region {}", r.region)));
+        }
+        let _g = EDITS.lock().unwrap();
+        let graph = uses_graph(&dir, &rids).map_err(internal)?;
+        if r.region == rid || reaches(&graph, &r.region, &rid) {
+            return Err(bad_request("a region can't use itself, or a region that uses it"));
+        }
+    }
     let stack = s.store.stack_dir(&id).map_err(internal)?;
-    let n = tokio::task::spawn_blocking(move || -> Result<usize> {
+    let changed = tokio::task::spawn_blocking(move || -> Result<Changed> {
         let _g = EDITS.lock().unwrap();
         let (w, h, mut mask) = read_mask8(&rd.join("mask.png"))?;
         if !rd.join("base.png").is_file() {
             imageio::out::save_png8_fast(&rd.join("base.png"), w, h, &mask)?;
         }
         apply_edits(&mut mask, w, h, std::slice::from_ref(&st), &stack)?;
-        let mut strokes = read_edits(&rd)?;
-        strokes.push(st);
-        update_mask(&rd, w, h, &mask, &strokes)?;
-        Ok(strokes.len())
+        let mut edits = read_edits(&rd)?;
+        edits.push(st);
+        update_mask(&rd, w, h, &mask, &edits)?;
+        let mut changed = vec![(rid.clone(), edits.len(), uses_of(&edits))];
+        changed.extend(rebuild_dependents(&dir, &rids, &rid, &stack)?);
+        Ok(changed)
     })
     .await
     .map_err(internal)?
     .map_err(internal)?;
-    Ok(Json(set_strokes(&s, &id, &rid, n)?))
+    Ok(Json(record(&s, &id, &changed)?))
 }
 
 /// The brush's guide image of a stack, written from `stack.tif` if the stack predates it.
@@ -263,6 +313,28 @@ fn ensure_guide(stack: &FsPath) -> Result<PathBuf> {
         imageio::tiles::write_guide(&path, &img, &stretch)?;
     }
     Ok(path)
+}
+
+/// `rids` ordered so a region comes after the regions it uses.
+fn in_use_order(graph: &[(String, Vec<String>)], rids: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut left: Vec<String> = rids.to_vec();
+    while !left.is_empty() {
+        let n = left.len();
+        left.retain(|r| {
+            let deps = graph.iter().find(|(id, _)| id == r).map(|(_, u)| u.as_slice()).unwrap_or(&[]);
+            let ready = deps.iter().all(|d| out.contains(d) || !rids.contains(d));
+            if ready {
+                out.push(r.clone());
+            }
+            !ready
+        });
+        if left.len() == n {
+            // a cycle (refused when edits are made, so only from a damaged file): any order
+            out.append(&mut left);
+        }
+    }
+    out
 }
 
 async fn list(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<impl IntoResponse> {
@@ -336,6 +408,23 @@ async fn patch(
     Ok(Json(p))
 }
 
+/// Whether `from` reaches `to` through uses.
+fn reaches(graph: &[(String, Vec<String>)], from: &str, to: &str) -> bool {
+    let mut stack = vec![from.to_string()];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(r) = stack.pop() {
+        if r == to {
+            return true;
+        }
+        if seen.insert(r.clone())
+            && let Some((_, u)) = graph.iter().find(|(id, _)| *id == r)
+        {
+            stack.extend(u.iter().cloned());
+        }
+    }
+    false
+}
+
 /// A region's starting mask: `base.png`, or for regions from before strokes, `mask.png`.
 fn read_base(rd: &FsPath) -> Result<(usize, usize, Vec<u8>)> {
     let path = if rd.join("base.png").is_file() { rd.join("base.png") } else { rd.join("mask.png") };
@@ -368,6 +457,41 @@ fn read_mask8(path: &FsPath) -> Result<(usize, usize, Vec<u8>)> {
     Ok((p.width, p.height, p.data.iter().map(|&v| to_u8(v)).collect()))
 }
 
+/// Rebuild a region from its base and edits; returns its edit count and uses.
+fn rebuild(dir: &FsPath, rid: &str, stack: &FsPath) -> Result<(usize, Vec<String>)> {
+    let rd = dir.join(rid);
+    let edits = read_edits(&rd)?;
+    let (w, h, mut mask) = read_base(&rd)?;
+    apply_edits(&mut mask, w, h, &edits, stack)?;
+    update_mask(&rd, w, h, &mask, &edits)?;
+    Ok((edits.len(), uses_of(&edits)))
+}
+
+/// After `rid` changed: rebuild the regions that use it. Returns their (id, edits, uses).
+fn rebuild_dependents(dir: &FsPath, rids: &[String], rid: &str, stack: &FsPath) -> Result<Changed> {
+    let graph = uses_graph(dir, rids)?;
+    dependents(&graph, rid).into_iter().map(|d| rebuild(dir, &d, stack).map(|(n, u)| (d, n, u))).collect()
+}
+
+/// Record new edit counts, uses and mask versions of changed regions.
+fn record(s: &AppState, id: &str, changed: &Changed) -> ApiResult<Project> {
+    let t = now();
+    let (p, ()) = s
+        .store
+        .update(id, |p| {
+            for (rid, n, uses) in changed {
+                if let Some(r) = p.regions.iter_mut().find(|r| &r.id == rid) {
+                    r.edits = *n;
+                    r.uses = uses.clone();
+                    r.version = t;
+                }
+            }
+            Ok(())
+        })
+        .map_err(not_found)?;
+    Ok(p)
+}
+
 /// The directory of a region that exists in the project.
 fn region_dir(s: &AppState, id: &str, rid: &str) -> ApiResult<PathBuf> {
     let p = s.store.get(id).map_err(not_found)?;
@@ -389,20 +513,6 @@ pub fn routes() -> Router<AppState> {
         .route("/api/projects/{id}/regions/{rid}/edits", axum::routing::post(edit))
         .route("/api/projects/{id}/regions/{rid}/undo", axum::routing::post(undo))
         .route("/api/projects/{id}/regions/{rid}/tiles/{level}/{tile}", get(tile))
-}
-
-/// Record a region's stroke count and a new mask version.
-fn set_strokes(s: &AppState, id: &str, rid: &str, n: usize) -> ApiResult<Project> {
-    let (p, ()) = s
-        .store
-        .update(id, |p| {
-            let Some(r) = p.regions.iter_mut().find(|r| r.id == rid) else { bail!("no region {rid}") };
-            r.edits = n;
-            r.version = now();
-            Ok(())
-        })
-        .map_err(not_found)?;
-    Ok(p)
 }
 
 /// Regions are drawn on the finished stack, and not while a new one may rewrite it.
@@ -449,22 +559,27 @@ async fn undo(
     stacked(&s.store.get(&id).map_err(not_found)?)?;
     let rd = region_dir(&s, &id, &rid)?;
     let stack = s.store.stack_dir(&id).map_err(internal)?;
-    let n = tokio::task::spawn_blocking(move || -> Result<Option<usize>> {
+    let rids: Vec<String> =
+        s.store.get(&id).map_err(not_found)?.regions.iter().map(|r| r.id.clone()).collect();
+    let dir = regions_dir(&s.store, &id).map_err(internal)?;
+    let changed = tokio::task::spawn_blocking(move || -> Result<Option<Changed>> {
         let _g = EDITS.lock().unwrap();
-        let mut strokes = read_edits(&rd)?;
-        if strokes.pop().is_none() {
+        let mut edits = read_edits(&rd)?;
+        if edits.pop().is_none() {
             return Ok(None);
         }
         let (w, h, mut mask) = read_base(&rd)?;
-        apply_edits(&mut mask, w, h, &strokes, &stack)?;
-        update_mask(&rd, w, h, &mask, &strokes)?;
-        Ok(Some(strokes.len()))
+        apply_edits(&mut mask, w, h, &edits, &stack)?;
+        update_mask(&rd, w, h, &mask, &edits)?;
+        let mut changed = vec![(rid.clone(), edits.len(), uses_of(&edits))];
+        changed.extend(rebuild_dependents(&dir, &rids, &rid, &stack)?);
+        Ok(Some(changed))
     })
     .await
     .map_err(internal)?
     .map_err(internal)?
     .ok_or_else(|| conflict("nothing to undo"))?;
-    Ok(Json(set_strokes(&s, &id, &rid, n)?))
+    Ok(Json(record(&s, &id, &changed)?))
 }
 
 /// Replace a region's mask, pyramid and strokes in place (each file written aside, then renamed).
@@ -483,6 +598,25 @@ fn update_mask(rd: &FsPath, w: usize, h: usize, mask: &[u8], strokes: &[Edit]) -
     let _ = std::fs::remove_dir_all(&old);
     let _ = std::fs::remove_dir_all(&tmp);
     Ok(())
+}
+
+/// Each region's uses, read from its edits.
+fn uses_graph(dir: &FsPath, rids: &[String]) -> Result<Vec<(String, Vec<String>)>> {
+    rids.iter().map(|r| Ok((r.clone(), uses_of(&read_edits(&dir.join(r))?)))).collect()
+}
+
+/// The regions an edit list refers to.
+fn uses_of(edits: &[Edit]) -> Vec<String> {
+    let mut v: Vec<String> = edits
+        .iter()
+        .filter_map(|e| match e {
+            Edit::Region(r) => Some(r.region.clone()),
+            _ => None,
+        })
+        .collect();
+    v.sort();
+    v.dedup();
+    v
 }
 
 fn valid_color(c: &str) -> ApiResult<String> {
@@ -504,6 +638,7 @@ fn valid_edit(e: &Edit) -> ApiResult<()> {
         }
         Edit::Fill(f) => finite(&f.point) && tol(f.tolerance),
         Edit::Gradient(g) => finite(&g.from) && finite(&g.to) && g.from != g.to,
+        Edit::Region(r) => !r.region.is_empty() && r.region.len() <= 64,
         Edit::Line(l) => {
             (1..=1000).contains(&l.points.len())
                 && l.points.iter().all(finite)
@@ -570,5 +705,20 @@ mod tests {
         assert!(matches!(&e[0], Edit::Stroke(s) if s.add && s.radius == 5.0));
         assert!(matches!(&e[1], Edit::Fill(f) if !f.add && f.tolerance == 0.1));
         assert!(read_edits(&d.path().join("none")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn use_order_and_dependents() {
+        // ground uses sky and water; band uses ground
+        let g = |id: &str, u: &[&str]| (id.to_string(), u.iter().map(|s| s.to_string()).collect());
+        let graph =
+            vec![g("band", &["ground"]), g("ground", &["sky", "water"]), g("sky", &[]), g("water", &[])];
+        let ids: Vec<String> = graph.iter().map(|(id, _)| id.clone()).collect();
+        let order = in_use_order(&graph, &ids);
+        let pos = |id: &str| order.iter().position(|r| r == id).unwrap();
+        assert!(pos("sky") < pos("ground") && pos("water") < pos("ground") && pos("ground") < pos("band"));
+        assert_eq!(dependents(&graph, "water"), ["ground", "band"]);
+        assert!(dependents(&graph, "band").is_empty());
+        assert!(reaches(&graph, "band", "sky") && !reaches(&graph, "sky", "band"));
     }
 }

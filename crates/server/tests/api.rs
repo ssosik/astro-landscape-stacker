@@ -200,6 +200,51 @@ async fn check_regions(app: &Router, id: &str) {
         StatusCode::OK
     );
 
+    // combining regions: ground minus water, kept up to date when the water changes
+    let wid = water["id"].as_str().unwrap().to_string();
+    let post = |rid: &str, body: Value| {
+        let (app, uri) = (app.clone(), format!("{base}/{rid}/edits"));
+        async move { call_json(&app, "POST", &uri, Some(body)).await }
+    };
+    let mask_of = |rid: &str| {
+        let (app, uri) = (app.clone(), format!("{base}/{rid}/mask.png"));
+        async move { read(call(&app, "GET", &uri, Body::empty(), false).await.1) }
+    };
+    let lake = 1300 * 1600 + 800;
+    assert_eq!(mask_of(&gid).await[lake], 255, "the lake is ground");
+    let (s, p) = post(&gid, json!({"op": "region", "mode": "subtract", "region": wid})).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    let ground = p["regions"].as_array().unwrap().iter().find(|r| r["id"] == gid.as_str()).unwrap().clone();
+    assert_eq!(ground["uses"], json!([wid]));
+    assert_eq!(mask_of(&gid).await[lake], 0, "ground minus water");
+    assert_eq!(
+        post(&wid, json!({"op": "region", "region": gid})).await.0,
+        StatusCode::BAD_REQUEST,
+        "a cycle"
+    );
+    assert_eq!(post(&gid, json!({"op": "region", "region": gid})).await.0, StatusCode::BAD_REQUEST, "itself");
+    assert_eq!(post(&gid, json!({"op": "region", "region": "nope"})).await.0, StatusCode::BAD_REQUEST);
+    // take a patch of lake out of the water: the ground gets it back
+    let (s, _) =
+        post(&wid, json!({"op": "stroke", "add": false, "radius": 40, "points": [[800, 1300]]})).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(mask_of(&gid).await[lake], 255, "the ground follows the water");
+    assert_eq!(
+        call_json(app, "DELETE", &format!("{base}/{wid}"), None).await.0,
+        StatusCode::CONFLICT,
+        "the water is used by the ground"
+    );
+    let undo_of = |rid: &str| {
+        let (app, uri) = (app.clone(), format!("{base}/{rid}/undo"));
+        async move { call_json(&app, "POST", &uri, None).await }
+    };
+    assert_eq!(undo_of(&wid).await.0, StatusCode::OK);
+    assert_eq!(mask_of(&gid).await[lake], 0, "and follows the undo");
+    let (_, p) = undo_of(&gid).await;
+    let ground = p["regions"].as_array().unwrap().iter().find(|r| r["id"] == gid.as_str()).unwrap().clone();
+    assert_eq!(ground["uses"], json!([]));
+    assert_eq!(mask_of(&gid).await[lake], 255);
+
     // delete removes the entry and the files
     let (s, p) = call_json(app, "DELETE", &format!("{base}/{gid}"), None).await;
     assert_eq!(s, StatusCode::OK);

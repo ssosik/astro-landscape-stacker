@@ -19,6 +19,8 @@ pub enum Edit {
     Gradient(Gradient),
     /// A band along a polyline, feathered above and below it (the horizon line tool).
     Line(Line),
+    /// Combine with another region's current mask (kept up to date when that region changes).
+    Region(RegionRef),
 }
 
 /// What a client receives over a project's event stream (`GET …/events`, WebSocket).
@@ -230,6 +232,9 @@ pub struct Region {
     /// can be undone one by one, and are applied again when a detected region is rebuilt.
     #[serde(default, alias = "strokes")]
     pub edits: usize,
+    /// Regions whose masks this one's edits use (`Edit::Region`).
+    #[serde(default)]
+    pub uses: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -283,6 +288,14 @@ pub struct RegionPatch {
     pub name: Option<String>,
     #[serde(default)]
     pub color: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct RegionRef {
+    #[serde(default)]
+    pub mode: Mode,
+    /// The other region's id.
+    pub region: String,
 }
 
 /// What a new region's mask starts from.
