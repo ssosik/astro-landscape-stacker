@@ -568,8 +568,11 @@ Desktop (8.3 GB VM, Linux), batch03b:
   - batch03b (7008 x 4672): JPEG 0.45 s (6.5 MB), TIFF 1.1 s (150 MB); server at 790 MB after.
   - UI: "Export: JPEG | 16-bit TIFF" links in the Adjustments header, disabled while an edit is
     unsaved.
-- Next: step 4 (tone curve, HSL by hue band, gentle denoise and sharpen), then step 5 (sky:
-  gradient removal, starless processing, colour stretch, star reduction).
+- Next, reordered after the survey (`docs/editor-survey.md`): stretch controls (asinh black
+  point and factor, then GHS; colour-preserving), sky background (neutral background, gradient
+  fit on the sky only), the starless/stars split from our own star detection (star
+  reduction, star colour, screen recombination), then tone curve and HSL by hue (with SCNR),
+  noise reduction (luminance/colour, fine/coarse), sharpening and local contrast.
 
 **To do** (requested while testing the UI, 2026-12-01; milestone placement is tentative):
 - **Auto-resolve the stars.** Make stars come out crisp and small automatically (for example,
@@ -598,11 +601,9 @@ Desktop (8.3 GB VM, Linux), batch03b:
   bright water.
 - **Collapsible Regions section** (user, 2026-12-02): put the regions panel in an expander that
   can be minimised, so the adjustment sliders sit right under the image.
-- **Survey other astro editors' tools** (user, 2026-12-02): what editing tools and controls
-  Siril, PixInsight, AstroWizard, the JR Astro scripts for Affinity Photo and the RC Astro
-  tools (StarXTerminator, NoiseXTerminator, BlurXTerminator) provide; look for their source or
-  scripts (Siril and PixInsight's PJSR scripts are open; check licences before borrowing ideas
-  or code into this AGPL project). Feeds M4's controls and the sky items above.
+- ~~**Survey other astro editors' tools**~~ Done (2026-12-02): `docs/editor-survey.md`
+  (Siril, PixInsight, GHS, GraXpert, Seti Astro Suite Pro, RC Astro, JR macros, AstroWizard,
+  Sequator, Starry Landscape Stacker; operations by kind, licences, and an order for M4).
 - **Per-slider reset buttons** (user, 2026-12-02): deferred; double-click (in the tooltip)
   resets a slider for now. The default tick is done: a `<datalist>` tick at 0 on every
   adjustment slider.
