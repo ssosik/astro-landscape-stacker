@@ -1730,6 +1730,7 @@ dependencies = [
  "anyhow",
  "api",
  "axum",
+ "crc32fast",
  "engine",
  "futures-util",
  "half",

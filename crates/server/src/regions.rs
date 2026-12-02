@@ -2,8 +2,8 @@
 //! mask (255 = inside) in `regions/<rid>/`: `base.png`, where it starts (detected, empty or
 //! full), `strokes.json`, the edits on top (brush strokes, fills, gradients, lines), and `mask.png`, the result, with a tile
 //! pyramid on the result's grid in `tiles/`. The region list itself is part of `project.json`.
-//! Edits can be undone one by one, and are applied again when a detected region is rebuilt
-//! after a new stack; snapping strokes and fills read the guide image `stack/guide.rgb`.
+//! Edits can be undone one by one (and redone, from `undone.json`, until the next new edit),
+//! and are applied again when a detected region is rebuilt after a new stack; snapping strokes and fills read the guide image `stack/guide.rgb`.
 //!
 //! The viewer draws a region by tinting a colour through an overlay tile: the mask tile turned
 //! into grey+alpha on request (`?as=inside|outside|edge`, `imageio::tiles::overlay_tile`).
@@ -35,6 +35,12 @@ const HORIZON_BAND: f32 = 0.15;
 
 /// Regions changed by an edit: (id, edit count, uses).
 type Changed = Vec<(String, usize, Vec<String>)>;
+
+/// What an edit, undo or redo did: the regions changed, and the edited region's redo count.
+struct Done {
+    changed: Changed,
+    redo: usize,
+}
 
 #[derive(Deserialize)]
 struct TileQuery {
@@ -213,7 +219,8 @@ async fn create(
         ));
     }
     let auto = from == RegionSource::Detect;
-    let region = Region { id: rid, name, kind, color, version: now(), auto, edits: 0, uses: Vec::new() };
+    let region =
+        Region { id: rid, name, kind, color, version: now(), auto, edits: 0, uses: Vec::new(), redo: 0 };
     let (p, ()) = s
         .store
         .update(&id, |p| {
@@ -269,8 +276,9 @@ async fn edit(
     Json(st): Json<Edit>,
 ) -> ApiResult<impl IntoResponse> {
     stacked(&s.store.get(&id).map_err(not_found)?)?;
-    let rd = region_dir(&s, &id, &rid)?;
+    region_dir(&s, &id, &rid)?;
     valid_edit(&st)?;
+    let rid2 = rid.clone();
     let rids: Vec<String> =
         s.store.get(&id).map_err(not_found)?.regions.iter().map(|r| r.id.clone()).collect();
     let dir = regions_dir(&s.store, &id).map_err(internal)?;
@@ -285,24 +293,17 @@ async fn edit(
         }
     }
     let stack = s.store.stack_dir(&id).map_err(internal)?;
-    let changed = tokio::task::spawn_blocking(move || -> Result<Changed> {
+    let done = tokio::task::spawn_blocking(move || -> Result<Done> {
         let _g = EDITS.lock().unwrap();
-        let (w, h, mut mask) = read_mask8(&rd.join("mask.png"))?;
-        if !rd.join("base.png").is_file() {
-            imageio::out::save_png8_fast(&rd.join("base.png"), w, h, &mask)?;
-        }
-        apply_edits(&mut mask, w, h, std::slice::from_ref(&st), &stack)?;
-        let mut edits = read_edits(&rd)?;
-        edits.push(st);
-        update_mask(&rd, w, h, &mask, &edits)?;
-        let mut changed = vec![(rid.clone(), edits.len(), uses_of(&edits))];
-        changed.extend(rebuild_dependents(&dir, &rids, &rid, &stack)?);
-        Ok(changed)
+        let changed = push_edit(&dir, &rids, &rid, st, &stack)?;
+        // a new edit ends what could be redone
+        write_undone(&dir.join(&rid), &[])?;
+        Ok(Done { changed, redo: 0 })
     })
     .await
     .map_err(internal)?
     .map_err(internal)?;
-    Ok(Json(record(&s, &id, &changed)?))
+    Ok(Json(record(&s, &id, &rid2, &done)?))
 }
 
 /// The brush's guide image of a stack, written from `stack.tif` if the stack predates it.
@@ -315,6 +316,14 @@ fn ensure_guide(stack: &FsPath) -> Result<PathBuf> {
         imageio::tiles::write_guide(&path, &img, &stretch)?;
     }
     Ok(path)
+}
+
+/// A region name as a file name: path separators and characters Windows refuses replaced.
+fn file_safe(name: &str) -> String {
+    let s: String =
+        name.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '_' } else { c }).collect();
+    let s = s.trim().trim_matches('.').to_string();
+    if s.is_empty() { "region".to_string() } else { s }
 }
 
 /// `rids` ordered so a region comes after the regions it uses.
@@ -386,6 +395,47 @@ pub fn mask_for(
     }))
 }
 
+/// Every region's full-resolution mask in one ZIP, named after the regions.
+async fn masks_zip(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
+    let p = s.store.get(&id).map_err(not_found)?;
+    if p.regions.is_empty() {
+        return Err(not_found("no regions"));
+    }
+    let dir = regions_dir(&s.store, &id).map_err(internal)?;
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    for r in &p.regions {
+        let bytes = tokio::fs::read(dir.join(&r.id).join("mask.png")).await.map_err(internal)?;
+        let stem = file_safe(&r.name);
+        let mut name = format!("{stem}-mask.png");
+        let mut n = 2;
+        while files.iter().any(|(f, _)| f.eq_ignore_ascii_case(&name)) {
+            name = format!("{stem} ({n})-mask.png");
+            n += 1;
+        }
+        files.push((name, bytes));
+    }
+    let zip = tokio::task::spawn_blocking(move || crate::zip::stored(&files))
+        .await
+        .map_err(internal)?
+        .map_err(internal)?;
+    // an ASCII file name for the header; the names inside keep their UTF-8
+    let project: String = p
+        .name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '_' })
+        .collect();
+    let disposition = format!("attachment; filename=\"{project}-masks.zip\"");
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/zip".to_string()),
+            (header::CONTENT_DISPOSITION, disposition),
+            (header::CACHE_CONTROL, "no-cache".to_string()),
+        ],
+        zip,
+    )
+        .into_response())
+}
+
 async fn patch(
     State(s): State<AppState>,
     Path((id, rid)): Path<(String, String)>,
@@ -408,6 +458,23 @@ async fn patch(
         })
         .map_err(not_found)?;
     Ok(Json(p))
+}
+
+/// Apply `st` to region `rid`'s current mask and add it to its edits; rebuild the regions that
+/// use it. Holds `EDITS`.
+fn push_edit(dir: &FsPath, rids: &[String], rid: &str, st: Edit, stack: &FsPath) -> Result<Changed> {
+    let rd = dir.join(rid);
+    let (w, h, mut mask) = read_mask8(&rd.join("mask.png"))?;
+    if !rd.join("base.png").is_file() {
+        imageio::out::save_png8_fast(&rd.join("base.png"), w, h, &mask)?;
+    }
+    apply_edits(&mut mask, w, h, std::slice::from_ref(&st), stack)?;
+    let mut edits = read_edits(&rd)?;
+    edits.push(st);
+    update_mask(&rd, w, h, &mask, &edits)?;
+    let mut changed = vec![(rid.to_string(), edits.len(), uses_of(&edits))];
+    changed.extend(rebuild_dependents(dir, rids, rid, stack)?);
+    Ok(changed)
 }
 
 /// Whether `from` reaches `to` through uses.
@@ -459,6 +526,15 @@ fn read_mask8(path: &FsPath) -> Result<(usize, usize, Vec<u8>)> {
     Ok((p.width, p.height, p.data.iter().map(|&v| to_u8(v)).collect()))
 }
 
+/// A region's undone edits (`undone.json`), the last undone at the end.
+fn read_undone(rd: &FsPath) -> Result<Vec<Edit>> {
+    match std::fs::read(rd.join("undone.json")) {
+        Ok(b) => Ok(serde_json::from_slice(&b)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Rebuild a region from its base and edits; returns its edit count and uses.
 fn rebuild(dir: &FsPath, rid: &str, stack: &FsPath) -> Result<(usize, Vec<String>)> {
     let rd = dir.join(rid);
@@ -475,23 +551,62 @@ fn rebuild_dependents(dir: &FsPath, rids: &[String], rid: &str, stack: &FsPath) 
     dependents(&graph, rid).into_iter().map(|d| rebuild(dir, &d, stack).map(|(n, u)| (d, n, u))).collect()
 }
 
-/// Record new edit counts, uses and mask versions of changed regions.
-fn record(s: &AppState, id: &str, changed: &Changed) -> ApiResult<Project> {
+/// Record new edit counts, uses and mask versions of changed regions, and the redo count of
+/// the edited region `rid`.
+fn record(s: &AppState, id: &str, rid: &str, done: &Done) -> ApiResult<Project> {
     let t = now();
     let (p, ()) = s
         .store
         .update(id, |p| {
-            for (rid, n, uses) in changed {
+            for (rid, n, uses) in &done.changed {
                 if let Some(r) = p.regions.iter_mut().find(|r| &r.id == rid) {
                     r.edits = *n;
                     r.uses = uses.clone();
                     r.version = t;
                 }
             }
+            if let Some(r) = p.regions.iter_mut().find(|r| r.id == rid) {
+                r.redo = done.redo;
+            }
             Ok(())
         })
         .map_err(not_found)?;
     Ok(p)
+}
+
+/// Apply a region's last undone edit again.
+async fn redo(
+    State(s): State<AppState>,
+    Path((id, rid)): Path<(String, String)>,
+) -> ApiResult<impl IntoResponse> {
+    stacked(&s.store.get(&id).map_err(not_found)?)?;
+    let rd = region_dir(&s, &id, &rid)?;
+    let stack = s.store.stack_dir(&id).map_err(internal)?;
+    let rids: Vec<String> =
+        s.store.get(&id).map_err(not_found)?.regions.iter().map(|r| r.id.clone()).collect();
+    let dir = regions_dir(&s.store, &id).map_err(internal)?;
+    let rid2 = rid.clone();
+    let done = tokio::task::spawn_blocking(move || -> Result<Result<Done, ApiError>> {
+        let _g = EDITS.lock().unwrap();
+        let mut undone = read_undone(&rd)?;
+        let Some(st) = undone.pop() else { return Ok(Err(conflict("nothing to redo"))) };
+        // a combine whose other region has since gone, or now uses this one, can't come back
+        if let Edit::Region(r) = &st {
+            if !rids.contains(&r.region) {
+                return Ok(Err(conflict("the region this edit combined with was removed")));
+            }
+            if reaches(&uses_graph(&dir, &rids)?, &r.region, &rid) {
+                return Ok(Err(conflict("the region this edit combined with now uses this one")));
+            }
+        }
+        let changed = push_edit(&dir, &rids, &rid, st, &stack)?;
+        write_undone(&rd, &undone)?;
+        Ok(Ok(Done { changed, redo: undone.len() }))
+    })
+    .await
+    .map_err(internal)?
+    .map_err(internal)??;
+    Ok(Json(record(&s, &id, &rid2, &done)?))
 }
 
 /// The directory of a region that exists in the project.
@@ -514,6 +629,8 @@ pub fn routes() -> Router<AppState> {
         .route("/api/projects/{id}/regions/{rid}/mask.png", get(mask))
         .route("/api/projects/{id}/regions/{rid}/edits", axum::routing::post(edit))
         .route("/api/projects/{id}/regions/{rid}/undo", axum::routing::post(undo))
+        .route("/api/projects/{id}/regions/{rid}/redo", axum::routing::post(redo))
+        .route("/api/projects/{id}/regions.zip", get(masks_zip))
         .route("/api/projects/{id}/regions/{rid}/tiles/{level}/{tile}", get(tile))
 }
 
@@ -554,6 +671,7 @@ fn to_u8(v: f32) -> u8 {
 }
 
 /// Take back a region's last stroke: its starting mask with the other strokes applied again.
+/// The edit is kept for a redo.
 async fn undo(
     State(s): State<AppState>,
     Path((id, rid)): Path<(String, String)>,
@@ -564,24 +682,26 @@ async fn undo(
     let rids: Vec<String> =
         s.store.get(&id).map_err(not_found)?.regions.iter().map(|r| r.id.clone()).collect();
     let dir = regions_dir(&s.store, &id).map_err(internal)?;
-    let changed = tokio::task::spawn_blocking(move || -> Result<Option<Changed>> {
+    let rid2 = rid.clone();
+    let done = tokio::task::spawn_blocking(move || -> Result<Option<Done>> {
         let _g = EDITS.lock().unwrap();
         let mut edits = read_edits(&rd)?;
-        if edits.pop().is_none() {
-            return Ok(None);
-        }
+        let Some(last) = edits.pop() else { return Ok(None) };
         let (w, h, mut mask) = read_base(&rd)?;
         apply_edits(&mut mask, w, h, &edits, &stack)?;
         update_mask(&rd, w, h, &mask, &edits)?;
+        let mut undone = read_undone(&rd)?;
+        undone.push(last);
+        write_undone(&rd, &undone)?;
         let mut changed = vec![(rid.clone(), edits.len(), uses_of(&edits))];
         changed.extend(rebuild_dependents(&dir, &rids, &rid, &stack)?);
-        Ok(Some(changed))
+        Ok(Some(Done { changed, redo: undone.len() }))
     })
     .await
     .map_err(internal)?
     .map_err(internal)?
     .ok_or_else(|| conflict("nothing to undo"))?;
-    Ok(Json(record(&s, &id, &changed)?))
+    Ok(Json(record(&s, &id, &rid2, &done)?))
 }
 
 /// Replace a region's mask, pyramid and strokes in place (each file written aside, then renamed).
@@ -689,8 +809,23 @@ fn write_region(
     let mut mask = base.to_vec();
     apply_edits(&mut mask, w, h, strokes, stack)?;
     write_mask(&tmp, w, h, &mask)?;
+    // what can be redone survives a rebuild after a new stack
+    let _ = std::fs::copy(dir.join(rid).join("undone.json"), tmp.join("undone.json"));
     let _ = std::fs::remove_dir_all(dir.join(rid));
     std::fs::rename(&tmp, dir.join(rid))?;
+    Ok(())
+}
+
+fn write_undone(rd: &FsPath, undone: &[Edit]) -> Result<()> {
+    if undone.is_empty() {
+        match std::fs::remove_file(rd.join("undone.json")) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => return Ok(()),
+        }
+    }
+    let tmp = rd.join(".undone.tmp");
+    std::fs::write(&tmp, serde_json::to_vec(undone)?)?;
+    std::fs::rename(tmp, rd.join("undone.json"))?;
     Ok(())
 }
 

@@ -6,6 +6,7 @@ pub mod api;
 pub mod jobs;
 pub mod regions;
 pub mod store;
+mod zip;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -65,7 +66,10 @@ pub fn app(state: AppState) -> Router {
         ),
         None => router.route("/", get(index)),
     };
-    router.with_state(state).layer(tower_http::trace::TraceLayer::new_for_http())
+    router
+        .with_state(state)
+        .layer(axum::middleware::map_response(revalidate_html))
+        .layer(tower_http::trace::TraceLayer::new_for_http())
 }
 
 async fn health(State(s): State<AppState>) -> impl IntoResponse {
@@ -96,6 +100,18 @@ async fn janitor(s: AppState) {
             _ => {}
         }
     }
+}
+
+/// HTML pages without a cache policy (the UI's `index.html`) are checked with the server on
+/// every load, so a new build's scripts (whose names carry a hash) are picked up at once
+/// rather than after the browser's heuristic expiry.
+async fn revalidate_html(mut r: axum::response::Response) -> axum::response::Response {
+    use axum::http::header;
+    let html = r.headers().get(header::CONTENT_TYPE).is_some_and(|v| v.as_bytes().starts_with(b"text/html"));
+    if html && !r.headers().contains_key(header::CACHE_CONTROL) {
+        r.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-cache"));
+    }
+    r
 }
 
 /// Open the store, mark jobs a previous run left unfinished as interrupted, and start the job

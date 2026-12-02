@@ -275,6 +275,9 @@ pub struct Region {
     /// Regions whose masks this one's edits use (`Edit::Region`).
     #[serde(default)]
     pub uses: Vec<String>,
+    /// Undone edits that can be applied again (until a new edit).
+    #[serde(default)]
+    pub redo: usize,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]

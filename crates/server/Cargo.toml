@@ -21,6 +21,7 @@ engine.workspace = true
 imageio.workspace = true
 anyhow.workspace = true
 axum.workspace = true
+crc32fast.workspace = true
 futures-util.workspace = true
 half.workspace = true
 jpeg-encoder.workspace = true

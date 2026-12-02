@@ -402,12 +402,31 @@ async fn check_regions(app: &Router, id: &str) {
         let (app, uri) = (app.clone(), format!("{base}/{cid}/undo"));
         async move { call_json(&app, "POST", &uri, None).await }
     };
-    assert_eq!(undo().await.1["regions"][4]["edits"], 1);
+    let redo = || {
+        let (app, uri) = (app.clone(), format!("{base}/{cid}/redo"));
+        async move { call_json(&app, "POST", &uri, None).await }
+    };
+    let (_, p) = undo().await;
+    assert_eq!((&p["regions"][4]["edits"], &p["regions"][4]["redo"]), (&json!(1), &json!(1)));
     assert_eq!(custom_mask().await[900 * 1600 + 850], 0, "the snapping stroke is gone");
     assert_eq!(custom_mask().await[100 * 1600 + 200], 255, "the first is kept");
-    assert_eq!(undo().await.1["regions"][4]["edits"], 0);
+    let (s, p) = redo().await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    assert_eq!((&p["regions"][4]["edits"], &p["regions"][4]["redo"]), (&json!(2), &json!(0)));
+    assert!(custom_mask().await[900 * 1600 + 850] > 200, "the snapping stroke is back");
+    assert_eq!(redo().await.0, StatusCode::CONFLICT, "nothing to redo");
+    assert_eq!(undo().await.1["regions"][4]["edits"], 1);
+    assert_eq!(undo().await.1["regions"][4]["redo"], 2);
     assert!(custom_mask().await.iter().all(|&v| v == 0));
     assert_eq!(undo().await.0, StatusCode::CONFLICT, "nothing to undo");
+    assert_eq!(redo().await.1["regions"][4]["edits"], 1, "the first stroke again");
+    assert_eq!(custom_mask().await[100 * 1600 + 200], 255);
+    // a new edit ends the redo
+    let (_, p) = stroke(json!({"op": "stroke", "add": false, "radius": 5, "points": [[1500, 1500]]})).await;
+    assert_eq!((&p["regions"][4]["edits"], &p["regions"][4]["redo"]), (&json!(2), &json!(0)));
+    assert_eq!(redo().await.0, StatusCode::CONFLICT);
+    assert_eq!(undo().await.0, StatusCode::OK);
+    assert_eq!(undo().await.0, StatusCode::OK);
 
     // click-select in the lake: takes the lake, not the sky
     let (s, p) = stroke(json!({"op": "fill", "add": true, "point": [800, 1300], "tolerance": 0.1})).await;
@@ -491,6 +510,17 @@ async fn check_regions(app: &Router, id: &str) {
     let ground = p["regions"].as_array().unwrap().iter().find(|r| r["id"] == gid.as_str()).unwrap().clone();
     assert_eq!(ground["uses"], json!([]));
     assert_eq!(mask_of(&gid).await[lake], 255);
+
+    // every mask in one ZIP, named after the regions
+    let (s, z) = call(app, "GET", &format!("/api/projects/{id}/regions.zip"), Body::empty(), false).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, p) = call_json(app, "GET", &format!("/api/projects/{id}"), None).await;
+    let n = p["regions"].as_array().unwrap().len();
+    let end = z.len() - 22;
+    assert_eq!(&z[..4], b"PK\x03\x04");
+    assert_eq!(u16::from_le_bytes([z[end + 10], z[end + 11]]) as usize, n);
+    let first = format!("{}-mask.png", p["regions"][0]["name"].as_str().unwrap());
+    assert_eq!(&z[30..30 + first.len()], first.as_bytes());
 
     // delete removes the entry, the files and the region's adjustment layers
     let layers = json!([

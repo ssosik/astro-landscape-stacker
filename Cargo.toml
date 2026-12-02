@@ -23,6 +23,7 @@ rayon = "1"
 regex = "1"
 half = { version = "2", features = ["bytemuck"] }
 bytemuck = "1"
+crc32fast = "1"
 memory-stats = "1"
 memmap2 = "0.9"
 rustfft = "6"

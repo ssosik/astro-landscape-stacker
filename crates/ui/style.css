@@ -64,6 +64,8 @@ pre.log { background: #090b10; border: 1px solid var(--line); border-radius: 6px
 .regions-table { border-collapse: collapse; margin: 8px 0; }
 .regions-table td { padding: 3px 8px 3px 0; vertical-align: middle; }
 .regions-table tr { cursor: pointer; }
+.regions-table tr.head { cursor: default; }
+.regions-table .edited { color: #e0b050; }
 .regions-table tr.selected td { background: rgba(120, 160, 255, 0.10); }
 .regions-table input[type=color] { width: 32px; height: 24px; padding: 0; border: none; background: none; cursor: pointer; }
 .regions-table input.name { min-width: 12em; }

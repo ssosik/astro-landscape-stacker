@@ -687,13 +687,16 @@ Desktop (8.3 GB VM, Linux), batch03b:
   automatic. M4.
 - **Stretch the sky colours.** A colour-preserving stretch and saturation boost for the
   Milky Way core and airglow, applied to the starless sky. M4.
-- **Redo** for region edits (user, 2026-12-02): undone edits kept until a new edit, so they
+- ~~**Redo** for region edits~~ Done (2026-12-02): `undone.json` per region, kept until a new
+  edit (and across rebuilds after a stack); Redo button, Cmd/Ctrl+Shift+Z or Ctrl+Y. A redone
+  combine is refused if its other region was removed or now uses this one. (user, 2026-12-02): undone edits kept until a new edit, so they
   can be applied again.
-- **Manual-changes marker** in the regions table (user, 2026-12-02): show whether a region has
+- ~~**Manual-changes marker**~~ Done (2026-12-02): "✎ N edits" after the region's kind. In the regions table (user, 2026-12-02): show whether a region has
   hand edits (strokes, fills, gradients, lines, combines) on top of its starting mask.
-- **Download all region masks in one bundle** (user, 2026-12-02): e.g. a ZIP of every
+- ~~**Download all region masks in one bundle**~~ Done (2026-12-02): "Download all masks",
+  `GET /api/projects/{id}/regions.zip` (stored ZIP, `<name>-mask.png`). (user, 2026-12-02): e.g. a ZIP of every
   region's full-resolution `mask.png`, named after the regions.
-- **Reset button for the brush/fill Tolerance slider** (user, 2026-12-02): back to the default
+- ~~**Reset button for the brush/fill Tolerance slider**~~ Done (2026-12-02), with the value shown. (user, 2026-12-02): back to the default
   0.10.
 - **Flow-style region growing** (user, 2026-12-02): click to grow a region outward with
   selection sliders for feathering, sensitivity, hue, colour, brightness and texture. Use
@@ -717,7 +720,7 @@ Desktop (8.3 GB VM, Linux), batch03b:
 - **Crop and rotate before exporting** (user, 2026-12-02): straighten (small-angle rotation)
   and crop, applied by the export (and shown in the viewer as a frame); PLAN's "Export: global
   finishing (crop, straighten, final curve)" step.
-- **Show/hide all regions** (user, 2026-12-02): a checkbox in the regions table header that
+- ~~**Show/hide all regions**~~ Done (2026-12-02): "Show all" header row, half-ticked when some show. (user, 2026-12-02): a checkbox in the regions table header that
   ticks or unticks every region's show checkbox.
 - **Halo between trees/horizon and sky** (user, 2026-12-02): improve the transition band where
   the treeline and horizon meet the sky (the soft matte edge shows as a halo after edits).

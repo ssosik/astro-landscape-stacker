@@ -1,5 +1,6 @@
 //! The regions of a stacked image (M3): list, create (from the sky matte, its inverse, empty or
-//! the whole image), rename, recolour, delete, and how they are drawn over the viewer.
+//! the whole image), rename, recolour, delete, download the masks, and how they are drawn over
+//! the viewer.
 
 use std::collections::HashSet;
 
@@ -12,6 +13,9 @@ use leptos::task::spawn_local;
 
 use crate::api as http;
 use crate::viewer::{Gesture, Overlay, Tool as ViewerTool};
+
+/// The brush's and fill's default colour tolerance.
+const TOLERANCE: f32 = 0.10;
 
 /// How regions are drawn over the image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +111,7 @@ pub fn RegionsPanel(
     });
 
     let base = format!("/api/projects/{pid}/regions");
+    let zip_url = format!("/api/projects/{pid}/regions.zip");
     // run a request that answers with the project
     let apply = move |fut: std::pin::Pin<Box<dyn std::future::Future<Output = http::Res<Project>>>>| {
         busy.set(true);
@@ -129,7 +134,7 @@ pub fn RegionsPanel(
     let size = RwSignal::new(30.0f64);
     let snap = RwSignal::new(true);
     let sample_start = RwSignal::new(false);
-    let tolerance = RwSignal::new(0.10f32);
+    let tolerance = RwSignal::new(TOLERANCE);
     let mode = RwSignal::new(Mode::Add);
     let shape = RwSignal::new(Shape::Linear);
     let above = RwSignal::new(600.0f32);
@@ -220,10 +225,19 @@ pub fn RegionsPanel(
             apply(Box::pin(async move { http::post_empty::<Project>(&url).await }));
         }
     };
+    let redo = {
+        let base = base.clone();
+        move |_: ()| {
+            let Some(rid) = selected.get_untracked() else { return };
+            let url = format!("{base}/{rid}/redo");
+            apply(Box::pin(async move { http::post_empty::<Project>(&url).await }));
+        }
+    };
 
-    // keys: Cmd/Ctrl+Z undoes, [ and ] change the brush size (not while typing in a field)
+    // keys: Cmd/Ctrl+Z undoes, Cmd/Ctrl+Shift+Z (or Ctrl+Y) redoes, [ and ] change the brush
+    // size (not while typing in a field)
     {
-        let undo = undo.clone();
+        let (undo, redo) = (undo.clone(), redo.clone());
         let keys = window_event_listener(leptos::ev::keydown, move |ev: leptos::ev::KeyboardEvent| {
             let typing = ev
                 .target()
@@ -235,7 +249,21 @@ pub fn RegionsPanel(
             match ev.key().as_str() {
                 "z" | "Z" if (ev.meta_key() || ev.ctrl_key()) && !ev.shift_key() => {
                     ev.prevent_default();
-                    undo(());
+                    if !busy.get_untracked() {
+                        undo(());
+                    }
+                }
+                "z" | "Z" if (ev.meta_key() || ev.ctrl_key()) && ev.shift_key() => {
+                    ev.prevent_default();
+                    if !busy.get_untracked() {
+                        redo(());
+                    }
+                }
+                "y" | "Y" if ev.ctrl_key() && !ev.meta_key() => {
+                    ev.prevent_default();
+                    if !busy.get_untracked() {
+                        redo(());
+                    }
                 }
                 "[" => size.update(|s| *s = (*s / 1.25).max(4.0)),
                 "]" => size.update(|s| *s = (*s * 1.25).min(150.0)),
@@ -294,6 +322,13 @@ pub fn RegionsPanel(
                         _ => "Undo".to_string(),
                     }}
                 </button>
+                <button on:click={let redo = redo.clone(); move |_| redo(())} disabled=move || busy.get() || selected_region.with(|r| r.as_ref().is_none_or(|r| r.redo == 0))
+                    title="Apply the selected region's last undone edit again (Cmd/Ctrl+Shift+Z); a new edit ends the redo">
+                    {move || match selected_region.get() {
+                        Some(r) if r.redo > 0 => format!("Redo ({})", r.redo),
+                        _ => "Redo".to_string(),
+                    }}
+                </button>
                 <span class="muted small">{move || match selected_region.get() {
                     Some(r) => format!("on {}", r.name),
                     None => "add or select a region to edit".to_string(),
@@ -320,7 +355,11 @@ pub fn RegionsPanel(
                     <input type="range" min="2" max="40" prop:value=move || ((tolerance.get() * 100.0).round()).to_string()
                         disabled=move || matches!(tool.get(), Tool::Add | Tool::Subtract) && !snap.get()
                         on:input=move |ev| tolerance.set(event_target_value(&ev).parse::<f32>().unwrap_or(10.0) / 100.0)/>
+                    {move || format!(" {:.2}", tolerance.get())}
                 </label>
+                <button class="small" title="Back to the default tolerance (0.10)"
+                    disabled=move || (tolerance.get() - TOLERANCE).abs() < 1e-4
+                    on:click=move |_| tolerance.set(TOLERANCE)>"Reset"</button>
                 </Show>
                 <Show when=move || matches!(tool.get(), Tool::Gradient)>
                     {[(Shape::Linear, "Linear"), (Shape::Radial, "Radial")].into_iter().map(|(sh, l)| view! {
@@ -373,6 +412,10 @@ pub fn RegionsPanel(
             </div>
             <div class="row">
                 <h3>"Regions"</h3>
+                <Show when=move || !regions.with(Vec::is_empty)>
+                    <a class="small" href=zip_url.clone() download=""
+                        title="Every region's full-resolution mask (PNG, 255 = inside) in one ZIP, named after the regions">"Download all masks"</a>
+                </Show>
                 <span class="spacer"></span>
                 <span class="muted small">"Show:"</span>
                 {Draw::ALL.iter().map(|&m| view! {
@@ -383,7 +426,28 @@ pub fn RegionsPanel(
                 <p class="muted small">"No regions yet. Sky, ground, water and the horizon band can be detected."</p>
             </Show>
             <table class="regions-table">
-                <For each=move || regions.get() key=|r| (r.id.clone(), r.name.clone(), r.color.clone(), r.uses.clone()) let:r>
+                <Show when=move || !regions.with(Vec::is_empty)>
+                    <tr class="head">
+                        <td>
+                            // ticked when every region shows, half-ticked when some do
+                            <input type="checkbox" title="Show or hide every region"
+                                prop:checked=move || hidden.with(HashSet::is_empty)
+                                prop:indeterminate=move || {
+                                    let n = hidden.with(HashSet::len);
+                                    n > 0 && n < regions.with(Vec::len)
+                                }
+                                on:change=move |ev| {
+                                    if event_target_checked(&ev) {
+                                        hidden.set(HashSet::new());
+                                    } else {
+                                        hidden.set(regions.with_untracked(|rs| rs.iter().map(|r| r.id.clone()).collect()));
+                                    }
+                                }/>
+                        </td>
+                        <td colspan="5" class="muted small">"Show all"</td>
+                    </tr>
+                </Show>
+                <For each=move || regions.get() key=|r| (r.id.clone(), r.name.clone(), r.color.clone(), r.uses.clone(), r.edits) let:r>
                     {
                         let rid = r.id.clone();
                         let url = format!("{row_base}/{rid}");
@@ -420,6 +484,11 @@ pub fn RegionsPanel(
                                 <td class="muted small">
                                     {r.kind.label()}
                                     {r.auto.then(|| view! { <span title="Detected; detected again after every new stack">" · detected"</span> })}
+                                    {(r.edits > 0).then(|| view! {
+                                        <span class="edited" title="Edited by hand on top of its starting mask (strokes, fills, gradients, lines, combines)">
+                                            {format!(" · ✎ {} {}", r.edits, if r.edits == 1 { "edit" } else { "edits" })}
+                                        </span>
+                                    })}
                                     {(!r.uses.is_empty()).then(|| {
                                         let names: Vec<String> = r.uses.iter().map(|u| regions.with_untracked(|rs| {
                                             rs.iter().find(|x| &x.id == u).map_or("?".to_string(), |x| x.name.clone())
