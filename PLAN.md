@@ -543,6 +543,10 @@ Desktop (8.3 GB VM, Linux), batch03b:
   automatic. M4.
 - **Stretch the sky colours.** A colour-preserving stretch and saturation boost for the
   Milky Way core and airglow, applied to the starless sky. M4.
+- **Redo** for region edits (user, 2026-12-02): undone edits kept until a new edit, so they
+  can be applied again.
+- **Manual-changes marker** in the regions table (user, 2026-12-02): show whether a region has
+  hand edits (strokes, fills, gradients, lines, combines) on top of its starting mask.
 - **Better water and tree detection** (user, 2026-12-02, after the M3 exit check): water
   takes in dark foreground (batch03b's bottom-left bushes) and misses rippled or darker
   reflections at some tolerances; trees aren't detected at all; the matte keys the far-left
