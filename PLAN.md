@@ -923,7 +923,10 @@ Desktop (8.3 GB VM, Linux), batch03b:
   3. Signing for sharing: an Apple Developer ID (the user has none yet, 2026-12-03), then
      `signingIdentity`, hardened runtime, notarisation (`xcrun notarytool`) and stapling, in
      a release script; a universal binary (arm64 + x86_64) if Intel Macs matter.
-  4. Check the UI in Safari/WebKit (the app's renderer): viewer, sliders, drag tools.
+  4. Check the UI in Safari/WebKit (the app's renderer): viewer, sliders, drag tools. Found
+     (2026-12-03): the app's WebKit view shows no JavaScript dialogs (confirm/alert/prompt
+     answer no/nothing), so Delete project did nothing; now confirmed in the page. Keep the
+     UI free of browser dialogs.
   5. The loopback port is open to other local processes: add a per-launch token the page
      must send, before sharing the app.
 - **Fine controls on the sliders** (user, 2026-12-03): finer, more precise adjustment than
