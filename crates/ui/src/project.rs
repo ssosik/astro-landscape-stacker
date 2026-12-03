@@ -415,19 +415,16 @@ pub fn ProjectPage() -> impl IntoView {
             }
         });
     };
-    let navigate = use_navigate();
+    let navigate = StoredValue::new_local(use_navigate());
+    // asked in the page, not with the browser's confirm() (the Mac app's WebKit view doesn't
+    // show JavaScript dialogs: confirm() answers no there)
+    let confirm_delete = RwSignal::new(false);
     let delete_project = move |_| {
-        let confirmed = web_sys::window()
-            .and_then(|w| w.confirm_with_message("Delete this project, its frames and its results?").ok())
-            .unwrap_or(false);
-        if !confirmed {
-            return;
-        }
+        confirm_delete.set(false);
         let pid = id();
-        let navigate = navigate.clone();
         spawn_local(async move {
             match http::delete(&format!("/api/projects/{pid}")).await {
-                Ok(()) => navigate("/", Default::default()),
+                Ok(()) => navigate.with_value(|n| n("/", Default::default())),
                 Err(e) => {
                     error.try_set(Some(e));
                 }
@@ -456,7 +453,20 @@ pub fn ProjectPage() -> impl IntoView {
                 <section class="card">
                     <div class="row spread">
                         <h1>{p.name.clone()}</h1>
-                        <button class="danger small" on:click=delete_project.clone() disabled=busy>"Delete project"</button>
+                        <Show when=move || confirm_delete.get()
+                            fallback=move || view! {
+                                <button class="danger small" on:click=move |_| confirm_delete.set(true) disabled=busy>"Delete project"</button>
+                            }>
+                            <span class="row small delete-confirm">
+                                <span>{move || if project.with(|p| p.as_ref().is_some_and(|p| p.source.is_some())) {
+                                    "Delete this project and its results? (The folder's frames are kept.)"
+                                } else {
+                                    "Delete this project, its uploaded frames and its results?"
+                                }}</span>
+                                <button class="danger small" on:click=delete_project disabled=busy>"Yes, delete"</button>
+                                <button class="small" on:click=move |_| confirm_delete.set(false)>"Cancel"</button>
+                            </span>
+                        </Show>
                     </div>
                     <span class=format!("badge {cls}")>{label}</span>
                     {retention_note(&p)}
