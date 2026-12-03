@@ -455,8 +455,7 @@ pub fn AdjustPanel(
             }
         }
     });
-    let add = move |_| {
-        let region = Some(new_region.get_untracked()).filter(|r| !r.is_empty());
+    let add_layer = move |region: Option<String>| {
         let id = format!("{:x}", (js_sys::Math::random() * 1e12) as u64);
         // trees against the sky start with the sky's settings: their soft, wind-blurred edges
         // then darken with the sky instead of standing out as a pale band
@@ -477,6 +476,37 @@ pub fn AdjustPanel(
         tab.set(Some(id.clone()));
         layers.update(|ls| ls.push(AdjustLayer { id, region, enabled: true, params, tone }));
     };
+    let add = move |_| add_layer(Some(new_region.get_untracked()).filter(|r| !r.is_empty()));
+    // a newly detected Trees region comes out of the ground (the server subtracts it), so it
+    // gets a layer of its own at once, from the sky's settings, when the sky has a layer
+    let known =
+        StoredValue::new(project.with_untracked(|p| {
+            p.as_ref().map(|p| p.regions.iter().map(|r| r.id.clone()).collect::<Vec<_>>())
+        }));
+    Effect::new(move |_| {
+        let regions: Option<Vec<(String, RegionKind, bool)>> = project
+            .with(|p| p.as_ref().map(|p| p.regions.iter().map(|r| (r.id.clone(), r.kind, r.auto)).collect()));
+        let Some(regions) = regions else { return };
+        let before = known.get_value();
+        known.set_value(Some(regions.iter().map(|r| r.0.clone()).collect()));
+        let Some(before) = before else { return }; // the first list: nothing is new
+        let kinds: Vec<(String, RegionKind)> = regions.iter().map(|r| (r.0.clone(), r.1)).collect();
+        let kind_of = |rid: &String| kinds.iter().find(|(id, _)| id == rid).map(|(_, k)| *k);
+        for (rid, kind, auto) in &regions {
+            if *kind != RegionKind::Trees || !*auto || before.contains(rid) {
+                continue;
+            }
+            let (has_sky, has_own) = layers.with_untracked(|ls| {
+                (
+                    ls.iter().any(|l| l.region.as_ref().and_then(kind_of) == Some(RegionKind::Sky)),
+                    ls.iter().any(|l| l.region.as_ref() == Some(rid)),
+                )
+            });
+            if has_sky && !has_own {
+                add_layer(Some(rid.clone()));
+            }
+        }
+    });
     // fit a layer's sky background on the proxy, inside its region (keeps strength and neutral)
     let fit_background = move |id: String, degree: u8| {
         let Some(layer) = layers.with_untracked(|ls| ls.iter().find(|l| l.id == id).cloned()) else { return };

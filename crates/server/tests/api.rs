@@ -442,7 +442,23 @@ async fn check_regions(app: &Router, id: &str) {
     let (s, p) = new("trees", "detect").await;
     assert!(matches!(s, StatusCode::CREATED | StatusCode::UNPROCESSABLE_ENTITY), "{s} {p}");
     if s == StatusCode::CREATED {
+        // detected trees come out of the detected ground, as an edit that undo takes back
         let tid = p["regions"][4]["id"].as_str().unwrap().to_string();
+        assert_eq!(p["regions"][1]["uses"], json!([tid]), "{}", p["regions"][1]);
+        assert_eq!(p["regions"][1]["edits"], 1);
+        assert_eq!(p["regions"][0]["edits"], 0, "the sky is left alone");
+        let m_trees = read(call(app, "GET", &format!("{base}/{tid}/mask.png"), Body::empty(), false).await.1);
+        let m_g = read(call(app, "GET", &format!("{base}/{gid}/mask.png"), Body::empty(), false).await.1);
+        let inside: Vec<usize> = (0..m_trees.len()).filter(|&i| m_trees[i] == 255).collect();
+        assert!(inside.iter().all(|&i| m_g[i] == 0), "no ground under full trees");
+        let (s, p) = call_json(app, "POST", &format!("{base}/{gid}/undo"), None).await;
+        assert_eq!(s, StatusCode::OK, "{p}");
+        assert_eq!(
+            (p["regions"][1]["edits"].as_u64(), p["regions"][1]["uses"].clone()),
+            (Some(0), json!([]))
+        );
+        let m_back = read(call(app, "GET", &format!("{base}/{gid}/mask.png"), Body::empty(), false).await.1);
+        assert_eq!(m_back, m_ground, "the ground as detected");
         assert_eq!(call_json(app, "DELETE", &format!("{base}/{tid}"), None).await.0, StatusCode::OK);
     }
     let (s, p) = new("custom", "empty").await;

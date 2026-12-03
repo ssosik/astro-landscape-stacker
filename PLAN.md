@@ -762,8 +762,10 @@ Desktop (8.3 GB VM, Linux), batch03b:
   already as soft as the stack's (blurred within each 25 s exposure; detail 1.22–1.36 across
   frames, no offset between them at the tree), so no choice of frames is sharper. Crisper
   trees need a short exposure for the foreground (e.g. a high-ISO frame through
-  `--ground-frame`), or the Trees region at edit time. Still to do: perhaps take Trees out of
-  a detected Ground by default. (user, 2026-12-02): improve the transition band where
+  `--ground-frame`), or the Trees region at edit time. Done (2026-12-02): a detected Trees
+  region is subtracted from every detected Ground region (and a newly detected Ground
+  subtracts detected Trees), as an ordinary combine edit that undo takes back; the UI then
+  gives the new Trees region a layer from the Sky layer's settings, when there is one. (user, 2026-12-02): improve the transition band where
   the treeline and horizon meet the sky (the soft matte edge shows as a halo after edits).
 - ~~**Reorganise the project page layout**~~ Done (2026-12-02): Frames and Stack (with Settings
   inside) are collapsible and fold once a stack is finished (Stack opens again while one

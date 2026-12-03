@@ -12,8 +12,8 @@ use std::path::{Path as FsPath, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use api::{
-    Edit, JobState, MaskView, Mode, NewRegion, Project, Region, RegionKind, RegionPatch, RegionSource, Shape,
-    Stroke,
+    Edit, JobState, MaskView, Mode, NewRegion, Project, Region, RegionKind, RegionPatch, RegionRef,
+    RegionSource, Shape, Stroke,
 };
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
@@ -210,23 +210,51 @@ async fn create(
         (regions_dir(&s.store, &id).map_err(internal)?, s.store.stack_dir(&id).map_err(internal)?);
     let rid2 = rid.clone();
     let (kind, from) = (req.kind, req.from);
-    let found = tokio::task::spawn_blocking(move || build(&dir, &rid2, &stack, kind, from))
-        .await
-        .map_err(internal)?
-        .map_err(internal)?;
-    if !found {
+    let auto = from == RegionSource::Detect;
+    // detected trees come out of detected ground (and the other way round)
+    let pairs = trees_out_of_ground(&p.regions, &rid, kind, auto);
+    let mut rids: Vec<String> = p.regions.iter().map(|r| r.id.clone()).collect();
+    rids.push(rid.clone());
+    let changed = tokio::task::spawn_blocking(move || -> Result<Option<Changed>> {
+        if !build(&dir, &rid2, &stack, kind, from)? {
+            return Ok(None);
+        }
+        let _g = EDITS.lock().unwrap();
+        let mut changed = Changed::new();
+        for (ground, trees) in pairs {
+            let graph = uses_graph(&dir, &rids)?;
+            if reaches(&graph, &trees, &ground) {
+                continue; // the trees were made from this ground: leave both alone
+            }
+            let st = Edit::Region(RegionRef { mode: Mode::Subtract, region: trees });
+            changed.extend(push_edit(&dir, &rids, &ground, st, &stack)?);
+            write_undone(&dir.join(&ground), &[])?;
+        }
+        Ok(Some(changed))
+    })
+    .await
+    .map_err(internal)?
+    .map_err(internal)?;
+    let Some(changed) = changed else {
         return Err(ApiError(
             StatusCode::UNPROCESSABLE_ENTITY,
             format!("no {} found in this image", kind.label().to_lowercase()),
         ));
-    }
-    let auto = from == RegionSource::Detect;
-    let region =
-        Region { id: rid, name, kind, color, version: now(), auto, edits: 0, uses: Vec::new(), redo: 0 };
+    };
+    let t = now();
+    let region = Region { id: rid, name, kind, color, version: t, auto, edits: 0, uses: Vec::new(), redo: 0 };
     let (p, ()) = s
         .store
         .update(&id, |p| {
             p.regions.push(region);
+            for (rid, n, uses) in &changed {
+                if let Some(r) = p.regions.iter_mut().find(|r| &r.id == rid) {
+                    r.edits = *n;
+                    r.uses = uses.clone();
+                    r.version = t;
+                    r.redo = 0;
+                }
+            }
             Ok(())
         })
         .map_err(internal)?;
@@ -692,6 +720,23 @@ async fn tile(
 
 fn to_u8(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+}
+
+/// The (ground, trees) pairs a new region joins: a detected Trees region is subtracted from
+/// every detected Ground region, and a detected Ground region subtracts every detected Trees
+/// region, so trees against the sky get their own layer instead of the ground's. As ordinary
+/// combine edits: undo brings the trees back into the ground.
+fn trees_out_of_ground(regions: &[Region], new: &str, kind: RegionKind, auto: bool) -> Vec<(String, String)> {
+    if !auto {
+        return Vec::new();
+    }
+    let detected =
+        |k: RegionKind| regions.iter().filter(move |r| r.auto && r.kind == k).map(|r| r.id.clone());
+    match kind {
+        RegionKind::Trees => detected(RegionKind::Ground).map(|g| (g, new.to_string())).collect(),
+        RegionKind::Ground => detected(RegionKind::Trees).map(|t| (new.to_string(), t)).collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// Take back a region's last stroke: its starting mask with the other strokes applied again.
