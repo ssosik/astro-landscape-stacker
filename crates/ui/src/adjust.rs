@@ -415,7 +415,26 @@ pub fn AdjustPanel(
 
     let regions =
         Memo::new(move |_| project.with(|p| p.as_ref().map(|p| p.regions.clone()).unwrap_or_default()));
-    let pid_export = pid.clone();
+    let pid_export = StoredValue::new(pid.clone());
+    // the export's colour space, and the stack's source profile (if it has a usable one)
+    let space = RwSignal::new(api::ExportSpace::Srgb);
+    let source_profile = RwSignal::new(None::<String>);
+    {
+        let url = format!("/api/projects/{pid}/color");
+        spawn_local(async move {
+            if let Ok(c) = http::get::<api::ColorInfo>(&url).await {
+                source_profile.try_set(c.source);
+            }
+        });
+    }
+    let export_url = move |file: &str| {
+        let q = match space.get() {
+            api::ExportSpace::Srgb => "srgb",
+            api::ExportSpace::DisplayP3 => "display-p3",
+            api::ExportSpace::Source => "source",
+        };
+        format!("/api/projects/{}/export/{file}?space={q}", pid_export.get_value())
+    };
     let new_region = RwSignal::new(String::new());
     // the open tab: a layer's id, or `None` for the stretch
     let tab = RwSignal::new(None::<String>);
@@ -518,10 +537,23 @@ pub fn AdjustPanel(
             </div>
             <div class="row small">
                 <span class="muted">"Export:"</span>
-                <a class="button small" class:disabled=move || !(saved.get() && saved_tone.get() && saved_stars.get()) href=format!("/api/projects/{pid_export}/export/export.jpg") download=""
+                <a class="button small" class:disabled=move || !(saved.get() && saved_tone.get() && saved_stars.get()) href=move || export_url("export.jpg") download=""
                     title="Full resolution with the saved adjustments, as JPEG">"JPEG"</a>
-                <a class="button small" class:disabled=move || !(saved.get() && saved_tone.get() && saved_stars.get()) href=format!("/api/projects/{pid_export}/export/export.tif") download=""
+                <a class="button small" class:disabled=move || !(saved.get() && saved_tone.get() && saved_stars.get()) href=move || export_url("export.tif") download=""
                     title="Full resolution with the saved adjustments, as a 16-bit TIFF">"16-bit TIFF"</a>
+                <select title="The export's colour space (its ICC profile is embedded)" on:change=move |ev| {
+                    space.set(match event_target_value(&ev).as_str() {
+                        "display-p3" => api::ExportSpace::DisplayP3,
+                        "source" => api::ExportSpace::Source,
+                        _ => api::ExportSpace::Srgb,
+                    });
+                }>
+                    <option value="srgb" selected=move || space.get() == api::ExportSpace::Srgb>"sRGB"</option>
+                    <option value="display-p3" selected=move || space.get() == api::ExportSpace::DisplayP3>"Display P3"</option>
+                    {move || source_profile.get().map(|name| view! {
+                        <option value="source" selected=move || space.get() == api::ExportSpace::Source>{format!("Source: {name}")}</option>
+                    })}
+                </select>
             </div>
             // one tab for the stretch and one per layer (in the order they apply)
             <div class="tabs">

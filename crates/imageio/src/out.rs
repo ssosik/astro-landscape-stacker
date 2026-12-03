@@ -139,13 +139,24 @@ pub fn read_png_gray(path: &Path) -> Result<Plane<f32>> {
 
 /// JPEG of interleaved 8-bit RGB.
 pub fn save_jpeg(path: &Path, w: usize, h: usize, data: &[u8], quality: u8) -> Result<()> {
+    save_jpeg_icc(path, w, h, data, quality, None)
+}
+
+/// JPEG of interleaved 8-bit RGB, with an ICC profile when given.
+pub fn save_jpeg_icc(
+    path: &Path,
+    w: usize,
+    h: usize,
+    data: &[u8],
+    quality: u8,
+    icc: Option<&[u8]>,
+) -> Result<()> {
     anyhow::ensure!(w <= 65535 && h <= 65535, "JPEG is limited to 65535 px a side");
-    jpeg_encoder::Encoder::new_file(path, quality)?.encode(
-        data,
-        w as u16,
-        h as u16,
-        jpeg_encoder::ColorType::Rgb,
-    )?;
+    let mut enc = jpeg_encoder::Encoder::new_file(path, quality)?;
+    if let Some(p) = icc {
+        enc.add_icc_profile(p)?;
+    }
+    enc.encode(data, w as u16, h as u16, jpeg_encoder::ColorType::Rgb)?;
     Ok(())
 }
 
@@ -199,11 +210,19 @@ pub fn save_tiff(path: &Path, img: &Image, space: &OutSpace) -> Result<()> {
 
 /// 16-bit RGB TIFF of interleaved samples (no colour profile: read as sRGB).
 pub fn save_tiff16_rgb(path: &Path, w: usize, h: usize, data: &[u16]) -> Result<()> {
+    save_tiff16_rgb_icc(path, w, h, data, None)
+}
+
+/// 16-bit RGB TIFF of interleaved samples, with an ICC profile when given.
+pub fn save_tiff16_rgb_icc(path: &Path, w: usize, h: usize, data: &[u16], icc: Option<&[u8]>) -> Result<()> {
     let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
     let mut enc =
         TiffEncoder::new(BufWriter::new(file))?.with_compression(Compression::Deflate(DeflateLevel::Fast));
-    enc.write_image::<colortype::RGB16>(w as u32, h as u32, data)
-        .with_context(|| format!("writing {}", path.display()))?;
+    let mut im = enc.new_image::<colortype::RGB16>(w as u32, h as u32)?;
+    if let Some(p) = icc {
+        im.encoder().write_tag(Tag::IccProfile, p)?;
+    }
+    im.write_data(data).with_context(|| format!("writing {}", path.display()))?;
     Ok(())
 }
 

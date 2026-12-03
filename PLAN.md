@@ -714,9 +714,16 @@ Desktop (8.3 GB VM, Linux), batch03b:
   reduction: shrink and dim stars by an amount. Builds on the starless/star split above
   (the M1 star detection gives positions and sizes; a morphological or PSF-based shrink, then
   recombine).
-- **Colour management of the export**: the stack's working primaries come from its source (e.g.
-  the DxO export's profile), but the export is tagged as nothing (read as sRGB), like the
-  viewer. Convert to sRGB / Display P3 / the source profile and embed an ICC profile.
+- ~~**Colour management of the export**~~ Done (2026-12-02): `imageio::color` (D50 colorants
+  from primaries by Bradford, ICC v4 matrix/TRC profiles with the sRGB curve, colorants and
+  descriptions read from a source profile). The edited values (sRGB curve in the working
+  primaries: sRGB for DNGs, the source TIFFs' profile otherwise) are converted to sRGB
+  (default), Display P3 or the source profile, and the profile is embedded in the TIFF and the
+  JPEG (`…/export/export.tif?space=srgb|display-p3|source`); `GET …/color` names a usable
+  source profile; a select by the export buttons. Checked with LittleCMS: P3 converted back
+  to sRGB matches the sRGB export within 8-bit rounding. Still to do: the viewer shows the
+  working values as sRGB, so with a wide-gamut source TIFF it is less saturated than the
+  export (convert the tiles and the proxy render to sRGB as well).
 - ~~**Crop and rotate before exporting**~~ Done (2026-12-02): `adjust::framing` (angle, crop
   on the straightened canvas, the largest centred crop of the image's shape by default, crops
   pulled inside the turned image), `PUT /api/projects/{id}/framing`, applied last by the export

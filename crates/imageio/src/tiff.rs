@@ -84,6 +84,14 @@ fn quantize16(v: f32) -> u16 {
     (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16
 }
 
+/// The ICC profile of a TIFF, without reading its pixels.
+pub fn read_icc(path: &Path) -> Result<Option<Vec<u8>>> {
+    let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let mut dec =
+        Decoder::new(BufReader::new(file)).with_context(|| format!("reading TIFF {}", path.display()))?;
+    Ok(dec.find_tag(Tag::IccProfile)?.map(|v| v.into_u8_vec()).transpose()?)
+}
+
 /// Read a greyscale (or RGB, averaged) TIFF as a mask: set where the value is above half
 /// of the maximum.
 pub fn read_mask(path: &Path) -> Result<engine::Mask> {

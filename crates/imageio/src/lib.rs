@@ -2,6 +2,7 @@
 //! from `engine::Image` (linear float).
 
 pub mod batch;
+pub mod color;
 pub mod discover;
 pub mod icc;
 pub mod meta;

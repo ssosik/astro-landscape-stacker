@@ -43,6 +43,15 @@ pub struct Edits {
     pub stars: api::Stars,
 }
 
+/// The full-resolution image with the saved adjustment layers, straightened and cropped:
+/// `export.jpg` or `export.tif` (16-bit), as a download named after the project. Display
+/// values, as the viewer shows them.
+#[derive(serde::Deserialize)]
+struct ExportQuery {
+    #[serde(default)]
+    space: api::ExportSpace,
+}
+
 #[derive(serde::Deserialize)]
 struct TileQuery {
     /// Render only this layer (solo).
@@ -120,6 +129,23 @@ fn coarse(stack: &FsPath, separate: bool, full_width: usize) -> Result<Arc<adjus
     }
     cache.push((path, separate, mtime, c.clone()));
     Ok(c)
+}
+
+/// The stack's colours: the source profile's name, when the working colours are its.
+async fn color(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<api::ColorInfo>> {
+    let p = s.store.get(&id).map_err(not_found)?;
+    if !p.job.as_ref().is_some_and(|j| j.state == api::JobState::Done) {
+        return Ok(Json(api::ColorInfo::default()));
+    }
+    let stack = s.store.stack_dir(&id).map_err(internal)?;
+    let profile = tokio::task::spawn_blocking(move || stack_profile(&stack))
+        .await
+        .map_err(internal)?
+        .map_err(internal)?;
+    let source = profile
+        .filter(|p| imageio::color::colorants(p).is_some() && imageio::icc::red_trc(p).is_some())
+        .map(|p| imageio::icc::description(&p).unwrap_or_else(|| "source profile".to_string()));
+    Ok(Json(api::ColorInfo { source }))
 }
 
 /// `stack/linear.f16`, written from `stack.tif` if the stack predates it.
@@ -211,10 +237,11 @@ pub fn ensure_stars(stack: &FsPath) -> Result<std::path::PathBuf> {
     Ok(path)
 }
 
-/// The full-resolution image with the saved adjustment layers, straightened and cropped:
-/// `export.jpg` or `export.tif` (16-bit), as a download named after the project. Display
-/// values, as the viewer shows them.
-async fn export(State(s): State<AppState>, Path((id, file)): Path<(String, String)>) -> ApiResult<Response> {
+async fn export(
+    State(s): State<AppState>,
+    Path((id, file)): Path<(String, String)>,
+    axum::extract::Query(q): axum::extract::Query<ExportQuery>,
+) -> ApiResult<Response> {
     let p = s.store.get(&id).map_err(not_found)?;
     if !p.job.as_ref().is_some_and(|j| j.state == api::JobState::Done) {
         return Err(conflict("no finished stack"));
@@ -232,16 +259,18 @@ async fn export(State(s): State<AppState>, Path((id, file)): Path<(String, Strin
     let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
         let _g = EXPORTING.lock().unwrap_or_else(|e| e.into_inner());
         let (w, h, out) = render_full(&stack, &regions, &edits)?;
-        let (w, h, out) = if framing.is_identity() { (w, h, out) } else { frame(w, h, &out, &framing) };
+        let (w, h, mut out) = if framing.is_identity() { (w, h, out) } else { frame(w, h, &out, &framing) };
+        let space = imageio::color::Output::new(q.space, stack_profile(&stack)?.as_deref());
+        space.convert(&mut out);
         let tmp = tempfile::Builder::new().prefix(".export").tempfile_in(&stack)?;
         if tiff {
-            let data: Vec<u16> = out.iter().map(|&v| (v * 65535.0 + 0.5) as u16).collect();
+            let data: Vec<u16> = out.iter().map(|&v| (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16).collect();
             drop(out);
-            imageio::out::save_tiff16_rgb(tmp.path(), w, h, &data)?;
+            imageio::out::save_tiff16_rgb_icc(tmp.path(), w, h, &data, Some(&space.profile))?;
         } else {
-            let data: Vec<u8> = out.iter().map(|&v| (v * 255.0 + 0.5) as u8).collect();
+            let data: Vec<u8> = out.iter().map(|&v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8).collect();
             drop(out);
-            imageio::out::save_jpeg(tmp.path(), w, h, &data, 95)?;
+            imageio::out::save_jpeg_icc(tmp.path(), w, h, &data, 95, Some(&space.profile))?;
         }
         Ok(std::fs::read(tmp.path())?)
     })
@@ -803,6 +832,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/projects/{id}/adjusted/{level}/{tile}", get(adjusted_tile))
         .route("/api/projects/{id}/export/{file}", get(export))
+        .route("/api/projects/{id}/color", get(color))
         .route("/api/projects/{id}/adjust", put(put_adjust))
         .route("/api/projects/{id}/tone", put(put_tone))
         .route("/api/projects/{id}/framing", put(put_framing))
@@ -810,6 +840,11 @@ pub fn routes() -> Router<AppState> {
         .route("/api/projects/{id}/stars-proxy", get(stars_proxy))
         .route("/api/projects/{id}/proxy", get(proxy))
         .route("/api/projects/{id}/regions/{rid}/proxy", get(region_proxy))
+}
+
+/// The stack's ICC profile (its source TIFFs'), if it has one.
+fn stack_profile(stack: &FsPath) -> Result<Option<Vec<u8>>> {
+    imageio::tiff::read_icc(&stack.join("stack.tif"))
 }
 
 /// The star layer at the proxy's size (`ALF1` f16 rows), for the browser's preview.

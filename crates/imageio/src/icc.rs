@@ -64,6 +64,28 @@ impl Trc {
     }
 }
 
+/// The profile's description (`desc`, v2 text or v4 `mluc`).
+pub fn description(icc: &[u8]) -> Option<String> {
+    let t = tag(icc, b"desc")?;
+    let be32 =
+        |o: usize| -> Option<usize> { Some(u32::from_be_bytes(t.get(o..o + 4)?.try_into().ok()?) as usize) };
+    let s = match t.get(..4)? {
+        b"desc" => {
+            let n = be32(8)?;
+            String::from_utf8_lossy(t.get(12..12 + n)?).trim_end_matches('\0').to_string()
+        }
+        b"mluc" => {
+            let (len, off) = (be32(20)?, be32(24)?);
+            let units: Vec<u16> =
+                t.get(off..off + len)?.as_chunks::<2>().0.iter().map(|b| u16::from_be_bytes(*b)).collect();
+            String::from_utf16_lossy(&units)
+        }
+        _ => return None,
+    };
+    let s = s.trim().to_string();
+    (!s.is_empty()).then_some(s)
+}
+
 fn interp(t: &[f64], x: f64) -> f64 {
     if t.len() < 2 {
         return t.first().copied().unwrap_or(x);
@@ -80,21 +102,7 @@ pub fn red_trc(icc: &[u8]) -> Option<Trc> {
         |b: &[u8], o: usize| -> Option<u32> { Some(u32::from_be_bytes(b.get(o..o + 4)?.try_into().ok()?)) };
     let be16 =
         |b: &[u8], o: usize| -> Option<u16> { Some(u16::from_be_bytes(b.get(o..o + 2)?.try_into().ok()?)) };
-    if icc.len() < 132 {
-        return None;
-    }
-    let n = be32(icc, 128)? as usize;
-    let tag = |sig: &[u8; 4]| -> Option<&[u8]> {
-        (0..n).find_map(|k| {
-            let o = 132 + 12 * k;
-            if icc.get(o..o + 4)? != sig {
-                return None;
-            }
-            let off = be32(icc, o + 4)? as usize;
-            let size = be32(icc, o + 8)? as usize;
-            icc.get(off..off.checked_add(size)?)
-        })
-    };
+    let tag = |sig: &[u8; 4]| tag(icc, sig);
     let t = tag(b"rTRC").or_else(|| tag(b"kTRC"))?;
     match t.get(..4)? {
         b"curv" => {
@@ -137,6 +145,21 @@ pub fn srgb_decode(x: f64) -> f64 {
 pub fn srgb_encode(v: f32) -> f32 {
     let v = v.clamp(0.0, 1.0);
     if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+}
+
+/// The data of tag `sig` of an ICC profile.
+pub fn tag<'a>(icc: &'a [u8], sig: &[u8; 4]) -> Option<&'a [u8]> {
+    let be32 = |o: usize| -> Option<u32> { Some(u32::from_be_bytes(icc.get(o..o + 4)?.try_into().ok()?)) };
+    let n = be32(128)? as usize;
+    (0..n).find_map(|k| {
+        let o = 132 + 12 * k;
+        if icc.get(o..o + 4)? != sig {
+            return None;
+        }
+        let off = be32(o + 4)? as usize;
+        let size = be32(o + 8)? as usize;
+        icc.get(off..off.checked_add(size)?)
+    })
 }
 
 #[cfg(test)]

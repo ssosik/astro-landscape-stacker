@@ -31,6 +31,14 @@ pub struct AdjustLayer {
     pub tone: Option<Tone>,
 }
 
+/// The stack's colours (`GET /api/projects/{id}/color`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct ColorInfo {
+    /// The description of the source's ICC profile, when it has a usable one (else the working
+    /// colours are sRGB's).
+    pub source: Option<String>,
+}
+
 /// `POST …/regions/{rid}/edits`: one edit of a region's mask. Coordinates are full-resolution
 /// image pixels.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -56,6 +64,17 @@ pub enum Event {
     Progress { stage: String, fraction: f32 },
     /// The job's state changed.
     Status { state: JobState, error: Option<String> },
+}
+
+/// The colour space of an export.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ExportSpace {
+    #[default]
+    Srgb,
+    DisplayP3,
+    /// The stack's own profile (its source TIFFs'); sRGB when it has none.
+    Source,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
