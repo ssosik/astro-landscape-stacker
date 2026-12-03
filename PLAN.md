@@ -787,7 +787,19 @@ Desktop (8.3 GB VM, Linux), batch03b:
 - ~~**Collapsible adjustments panel**~~ Done (2026-12-02): "▶" folds it into a "◀ Adjustments" strip; a fitted image refits to the new width. (user, 2026-12-02): the side panel folds horizontally into
   the right edge, and the image widens to use the space.
 - ~~**Wider page**~~ Done (2026-12-02): 1600 px (asked for 1300, then 1600). (user, 2026-12-02): allow the main container up to 1300 px wide (now 1000).
-- **Better water and tree detection** (user, 2026-12-02, after the M3 exit check): water
+- **Better water and tree detection** (user, 2026-12-02, after the M3 exit check). Water done
+  (2026-12-03): the old mirror test compared only brightness with the mirrored point, so
+  foliage spanning the waterline (dark mirrors dark) and wind-blurred leaves ("horizontally
+  smooth") passed. The mask is now worked out at ~900 px wide from three measures per pixel,
+  averaged over 5x5 on the water side: colour against the mirrored point (water shows the
+  colour of what it reflects), fine texture (horizontal log-luminance gradient at half
+  resolution) and brightness against the mirrored point; a score below 2.2 seeds water,
+  smooth areas (texture < 0.005) join it, and pixels up to 3.0 connected to water grow it. On
+  batch03b (measured: water ≤ 1.7, foliage, rocks and bushes ≥ 2.5) the big tree, the rocks
+  and the bushes are out, the reflection and the rippled strip along the far shore are in
+  (15.3% of the image, was 19.4% with the foliage); still missed: the small patch of water
+  between the near bushes. A test has a green, textured tree across the waterline that the
+  old detector called water. Was: water
   takes in dark foreground (batch03b's bottom-left bushes) and misses rippled or darker
   reflections at some tolerances; trees against the sky are detected now (see the halo item); the matte keys the far-left
   tree's deep canopy gaps as only 0–30% sky.

@@ -11,8 +11,27 @@ use crate::morph::{Kernel, dilate, erode, open};
 use crate::plane::{Mask, Plane};
 use crate::resize::{area, area_by, linear};
 
+/// How far from water each measure may be before it counts against a pixel: its colour
+/// against the mirrored point's (sum of chromaticity differences), its texture (mean
+/// horizontal gradient of the log luminance at half resolution: leaves and grass are
+/// textured, water is smooth), and its log luminance against the mirrored point's (after the
+/// reflection's typical darkening). Measured on batch03b: water scores below about 1.7,
+/// foliage, rocks and bushes from 2.5 up.
+const COLOUR_SCALE: f32 = 0.05;
+const GROW_SCORE: f32 = 3.0;
+const LUMINANCE_SCALE: f32 = 0.6;
+
+/// The width the water mask is worked out at (at least 2 image pixels per mask pixel).
+const MASK_WIDTH: usize = 900;
+
 /// Below this mirror score there is no reliable reflection.
 pub const MIN_WATER_SCORE: f32 = 0.2;
+/// Score below which a pixel mirrors (a seed of water), and the looser score for pixels joined
+/// to water found that way.
+const MIRROR_SCORE: f32 = 2.2;
+/// Texture below which a pixel is smooth enough to be rippled water next to water.
+const SMOOTH_TEXTURE: f32 = 0.005;
+const TEXTURE_SCALE: f32 = 0.015;
 
 /// The working width of the water search.
 const WORK_WIDTH: usize = 450;
@@ -232,7 +251,9 @@ pub fn water(img: &Image, matte: &Plane<f32>) -> Option<Water> {
     let m = area(matte, sw, sh);
 
     let (score, tilt, y0) = mirror_axis(&l, &m)?;
-    let wm = water_mask(&l, &m, tilt, y0);
+    let y0 = (y0 + 0.5) * f as f64 - 0.5;
+    let fm = (w / MASK_WIDTH).max(2);
+    let wm = water_mask(img, matte, fm, tilt, y0);
     if !wm.any() {
         return None;
     }
@@ -240,20 +261,38 @@ pub fn water(img: &Image, matte: &Plane<f32>) -> Option<Water> {
     let soft = gaussian(&wm.to_f32(), 1.0);
     let full = linear(&soft, w, h);
     let mask = full.zip_map(matte, |v, s| (v * (1.0 - s)).clamp(0.0, 1.0));
-    let c = f as f64;
-    Some(Water { mask, score, y0: (y0 + 0.5) * c - 0.5, tilt })
+    Some(Water { mask, score, y0, tilt })
 }
 
-/// The water mask (working scale) for a mirror line.
-fn water_mask(l: &Plane<f32>, m: &Plane<f32>, tilt: f64, y0: f64) -> Mask {
-    let (w, h) = (l.width, l.height);
-    let cx = w as f64 / 2.0;
-    let line = |x: usize| y0 + tilt * (x as f64 - cx);
-    let ls = gaussian(l, 1.5);
-    // mirror evidence: the log luminance against that of the mirrored point, after the
-    // reflection's typical darkening (the median difference near the waterline)
-    let mut diff = vec![0f32; w * h];
-    let mut valid = vec![false; w * h];
+/// The water mask, at `fm` image pixels per mask pixel, for the waterline `y = y0 + tilt *
+/// (x - width / 2)` (image pixels).
+fn water_mask(img: &Image, matte: &Plane<f32>, fm: usize, tilt: f64, y0: f64) -> Mask {
+    let (iw, ih) = (img.width, img.height);
+    let (w, h) = (iw / fm, ih / fm);
+    let (pr, pg, pb) = (img.plane(0), img.plane(1), img.plane(2));
+    let rgb: [Plane<f32>; 3] = [pr, pg, pb].map(|p| area_by(iw, ih, w, h, |i| p[i]));
+    let m = area(matte, w, h);
+    let lum = Plane::from_vec(
+        w,
+        h,
+        (0..w * h)
+            .map(|i| 0.2126 * rgb[0].data[i] + 0.7152 * rgb[1].data[i] + 0.0722 * rgb[2].data[i])
+            .collect(),
+    );
+    let ls = gaussian(&lum.map(|v| v.max(1e-4).ln()), 1.0);
+    let chrom: Vec<[f32; 3]> = (0..w * h)
+        .map(|i| {
+            let c = [rgb[0].data[i], rgb[1].data[i], rgb[2].data[i]];
+            let s = (c[0] + c[1] + c[2]).max(1e-6);
+            c.map(|v| v / s)
+        })
+        .collect();
+    let (cx, y0m) = (w as f64 / 2.0, (y0 + 0.5) / fm as f64 - 0.5);
+    let line = |x: usize| y0m + tilt * (x as f64 - cx);
+
+    // against the mirrored point
+    let n = w * h;
+    let (mut below, mut ldiff, mut cdiff) = (vec![false; n], vec![0f32; n], vec![0f32; n]);
     let mut near = Vec::new();
     for y in 0..h {
         for x in 0..w {
@@ -263,13 +302,14 @@ fn water_mask(l: &Plane<f32>, m: &Plane<f32>, tilt: f64, y0: f64) -> Mask {
                 continue;
             }
             let (p0, fr) = (p.floor() as usize, (p - p.floor()) as f32);
-            let p1 = (p0 + 1).min(h - 1);
-            let pa = ls.data[p0 * w + x] * (1.0 - fr) + ls.data[p1 * w + x] * fr;
+            let (a, b) = (p0.min(h - 1) * w + x, (p0 + 1).min(h - 1) * w + x);
             let i = y * w + x;
-            diff[i] = ls.data[i] - pa;
-            valid[i] = true;
+            below[i] = true;
+            ldiff[i] = ls.data[i] - (ls.data[a] * (1.0 - fr) + ls.data[b] * fr);
+            cdiff[i] =
+                (0..3).map(|c| (chrom[i][c] - (chrom[a][c] * (1.0 - fr) + chrom[b][c] * fr)).abs()).sum();
             if (y as f64) < yw + h as f64 * 0.15 {
-                near.push(diff[i]);
+                near.push(ldiff[i]);
             }
         }
     }
@@ -277,55 +317,100 @@ fn water_mask(l: &Plane<f32>, m: &Plane<f32>, tilt: f64, y0: f64) -> Mask {
         return Mask::filled(w, h, false);
     }
     let k = crate::filters::median_inplace(&mut near);
-    let validf = Plane::from_vec(w, h, valid.iter().map(|&v| v as u8 as f32).collect());
-    let err = Plane::from_vec(
-        w,
-        h,
-        diff.iter().zip(&valid).map(|(&d, &v)| if v { (d - k).abs() } else { 0.0 }).collect(),
-    );
-    let (e, n) = (boxf(&err, 5), boxf(&validf, 5));
-    let mirror =
-        Mask::from_vec(w, h, (0..w * h).map(|i| valid[i] && e.data[i] / n.data[i].max(1e-3) < 0.3).collect());
-    let mirror = open(&mirror, &Kernel::ellipse(5, 5));
 
-    // horizontal smoothness (ripples are horizontal streaks, vegetation is not)
-    let l1 = gaussian(l, 1.0);
-    let mut gx = vec![0f32; w * h];
-    for y in 0..h {
-        for x in 1..w - 1 {
-            gx[y * w + x] = (l1.data[y * w + x + 1] - l1.data[y * w + x - 1]).abs() / 2.0;
+    // texture at half resolution, averaged down to the mask
+    let (tw, th) = (iw / 2, ih / 2);
+    let lf = gaussian(
+        &area_by(iw, ih, tw, th, |i| 0.2126 * pr[i] + 0.7152 * pg[i] + 0.0722 * pb[i])
+            .map(|v| v.max(1e-4).ln()),
+        1.0,
+    );
+    let mut gx = vec![0f32; tw * th];
+    gx.par_chunks_mut(tw).enumerate().for_each(|(y, row)| {
+        for x in 1..tw.saturating_sub(1) {
+            row[x] = (lf.data[y * tw + x + 1] - lf.data[y * tw + x - 1]).abs() / 2.0;
         }
-    }
-    let tex = boxf(&Plane::from_vec(w, h, gx), 7);
-    let mut seed_tex: Vec<f32> = tex.data.iter().zip(&mirror.data).filter(|p| *p.1).map(|p| *p.0).collect();
-    if seed_tex.is_empty() {
-        return Mask::filled(w, h, false);
-    }
-    let thr = (crate::filters::median_inplace(&mut seed_tex) * 2.5).clamp(0.03, 0.08);
-    let smooth = Mask::from_vec(
-        w,
-        h,
-        (0..w * h).map(|i| (i / w) as f64 > line(i % w) && tex.data[i] < thr && m.data[i] < 0.5).collect(),
-    );
-    let cand = open(&mirror.or(&smooth), &Kernel::rect(3, 3));
+    });
+    let tex = area(&Plane::from_vec(tw, th, gx), w, h);
 
-    // keep connected areas with enough mirror evidence
-    let cc = components(&cand, 8);
+    // each measure averaged over the water side of a 5x5 window
+    let bf = Plane::from_vec(w, h, below.iter().map(|&b| b as u8 as f32).collect());
+    let nb = boxf(&bf, 5);
+    let local = |v: &dyn Fn(usize) -> f32| {
+        let p = Plane::from_vec(w, h, (0..n).map(|i| if below[i] { v(i) } else { 0.0 }).collect());
+        let s = boxf(&p, 5);
+        Plane::from_vec(w, h, (0..n).map(|i| s.data[i] / nb.data[i].max(1e-3)).collect())
+    };
+    let (c5, t5, l5) = (local(&|i| cdiff[i]), local(&|i| tex.data[i]), local(&|i| (ldiff[i] - k).abs()));
+    let score: Vec<f32> = (0..n)
+        .map(|i| c5.data[i] / COLOUR_SCALE + t5.data[i] / TEXTURE_SCALE + l5.data[i] / LUMINANCE_SCALE)
+        .collect();
+    let ground = |i: usize| below[i] && m.data[i] < 0.5;
+    let pick = |f: &dyn Fn(usize) -> bool| Mask::from_vec(w, h, (0..n).map(|i| ground(i) && f(i)).collect());
+    let mirror = pick(&|i| score[i] < MIRROR_SCORE);
+    let smooth = pick(&|i| t5.data[i] < SMOOTH_TEXTURE);
+
+    // areas with enough mirroring pixels
+    let k3 = Kernel::rect(3, 3);
+    let cc = components(&open(&mirror.or(&smooth), &k3), 8);
     let mut seeds = vec![0usize; cc.n];
     for (&lab, &s) in cc.labels.data.iter().zip(&mirror.data) {
         if s && lab != 0 {
             seeds[lab as usize] += 1;
         }
     }
-    let min = (0.002 * (w * h) as f64) as usize;
-    let keep: Vec<bool> = seeds.iter().map(|&n| n > min).collect();
-    let k7 = Kernel::ellipse(7, 7);
-    fill_holes(&erode(&dilate(&cc.select(&keep), &k7), &k7))
+    let min = (0.002 * n as f64) as usize;
+    let keep: Vec<bool> = seeds.iter().map(|&c| c > min).collect();
+    let water = cc.select(&keep);
+
+    // grown into the looser pixels joined to it (the edges of reflections, ripples)
+    let loose = pick(&|i| score[i] < GROW_SCORE || t5.data[i] < 1.6 * SMOOTH_TEXTURE);
+    let cc = components(&loose.or(&water), 8);
+    let mut joined = vec![false; cc.n];
+    for (&lab, &s) in cc.labels.data.iter().zip(&water.data) {
+        if s && lab != 0 {
+            joined[lab as usize] = true;
+        }
+    }
+    let water = open(&cc.select(&joined), &k3);
+    let k7 = Kernel::rect(7, 7);
+    fill_holes(&erode(&dilate(&water, &k7), &k7))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tree_across_the_waterline_is_not_water() {
+        // a tree at the left reaching from above the waterline to the bottom: below it, its
+        // leaves are as much darker than the part above as the lake's reflection is (so it
+        // mirrors in brightness), but green and finely textured where the part above is grey
+        let (mut img, mut matte, shore) = scene();
+        let (w, h) = (img.width, img.height);
+        let mut seed = 11u32;
+        for y in 150..h {
+            for x in 0..150 {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let noise = (seed >> 9) as f32 / (1u32 << 23) as f32 - 0.5;
+                let px: [f32; 3] = if y < shore {
+                    [0.01; 3]
+                } else {
+                    [0.6f32, 1.4, 0.7].map(|k| 0.006 * k * (1.0 + 0.6 * noise))
+                };
+                for (c, v) in px.into_iter().enumerate() {
+                    img.plane_mut(c)[y * w + x] = v;
+                }
+                matte.data[y * w + x] = 0.0;
+            }
+        }
+        let wt = water(&img, &matte).expect("a lake");
+        let at = |x: usize, y: usize| wt.mask.data[y * w + x];
+        assert!(at(450, 420) > 0.9, "the lake");
+        for (x, y) in [(40, 400), (80, 480), (60, 360)] {
+            assert!(at(x, y) < 0.1, "the tree at ({x}, {y}): {}", at(x, y));
+        }
+    }
 
     #[test]
     fn band_fades_above_the_skyline() {
