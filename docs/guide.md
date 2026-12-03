@@ -143,7 +143,7 @@ before and after. Every slider resets on double-click.
 | Setting | What it does |
 |---|---|
 | Exposure | Brightness in stops. |
-| Black point | Sets the faintest part to black; lifts haze. |
+| Black point | Sets the faintest part to black; lifts haze. Below 0 it lifts the shadows instead: ground darker than the sky's background keeps its detail and can be brought up. |
 | Temperature, Tint | White balance: blue to amber, green to magenta. |
 | Contrast, Pivot | Contrast around a brightness (0.18 by default), colours kept. |
 | Saturation, Vibrance | Colour; vibrance favours dull colours. |
@@ -266,10 +266,10 @@ On another batch, use them as a starting point and adjust by eye.
    | Layer | Exposure | Temperature | Tint | Contrast | Saturation | Also |
    |---|---|---|---|---|---|---|
    | Sky | −2.10 | +0.04 | −0.07 | +0.24 | +1.00 | Curve (below); Detail: Noise 0.5, Colour noise 0.5, **Local contrast 2.7** |
-   | Ground | −1.63 | −0.02 | −0.32 | −0.45 | −0.13 | |
-   | Water | −2.09 | −0.06 | −0.05 | −0.48 | −0.21 | |
+   | Ground | −1.42 | −0.04 | −0.22 | −0.39 | +0.12 | |
+   | Water | −2.05 | −0.04 | −0.05 | −0.47 | −0.16 | |
    | Horizon band | +0.57 | +0.18 | +0.14 | +1.02 | −0.48 | Black point 0.06; curve (below) |
-   | Trees | −2.69 | −0.52 | −1.02 | −0.50 | −0.17 | |
+   | Trees | −1.31 | −0.25 | −0.58 | −0.31 | +0.47 | |
 
    - **Sky curve:** lift the black end, otherwise nearly straight: (0, 0.26), (0.32, 0.35),
      (0.38, 0.41), (0.46, 0.48), (1, 1). The darkest sky stays off black while the Milky Way's
@@ -284,9 +284,10 @@ On another batch, use them as a starting point and adjust by eye.
 
 What makes the look: separated stars at −0.6 EV; the sky darkened by two stops with full
 saturation; strong local contrast (2.7) for the Milky Way's structure; and the ground, water
-and trees each darkened by 1.6–2.7 stops with less contrast, which keeps the lake dim and the
-forest dark without a pale band at the tree edges. Still a little different from DxO's: the
-twilight band (about 12% brighter here) and the deepest forest shadows (darker here).
+and trees each darkened by 1.3–2.1 stops with less contrast, which keeps the lake dim and the
+forest dark green (not black, its shadow detail kept) without a pale band at the tree edges.
+Still a little different from DxO's: the twilight band (about 12% brighter here) and the very
+darkest corner under the big tree (up to ~20% darker here).
 
 ## Troubleshooting
 

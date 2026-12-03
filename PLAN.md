@@ -873,6 +873,14 @@ Desktop (8.3 GB VM, Linux), batch03b:
   misses the small patch of open water between batch03b's near bushes (bottom centre); Grow +
   takes it in a click. Possibly: grow detected water into smooth areas whose colour matches
   the water already found, not only the mirror's.
+- ~~**Crushed ground shadows**~~ Done (user, 2026-12-03: "the Ground exposure looks too dark"
+  in the DxO example): the first step of the adjustments, `n = max(v - 0.9 bg, 0) / top`,
+  clipped everything darker than the sky's background to 0 before any layer (batch03b: 20% of
+  the Ground pixels had a channel at 0, 14% all three), so no layer could bring that shadow
+  detail back. Now not clipped (the stretch clips at the end, so nothing changes without a
+  lift), and a layer's Black point goes to −0.2 (lifts the shadows; slider −0.1..0.3).
+  Refitted Ground, Water and Trees: Ground's 10th percentile 0.009 → 0.023 (DxO 0.025), Trees'
+  0.024 (DxO 0.019); the guide's example updated.
 - **Fine controls on the sliders** (user, 2026-12-03): finer, more precise adjustment than
   dragging a slider allows. To confirm with the user; likely: type an exact value, nudge with
   the arrow keys (Shift for bigger steps, Alt for smaller), a slower drag with a modifier key,

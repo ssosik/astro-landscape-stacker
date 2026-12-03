@@ -16,7 +16,14 @@ use crate::stretch::StretchControls;
 
 const FIELDS: [Field; 8] = [
     ("Exposure", |p| &mut p.exposure, -3.0, 3.0, 0.05, "Stops"),
-    ("Black point", |p| &mut p.black, 0.0, 0.3, 0.005, "Fraction of the reference white set to black"),
+    (
+        "Black point",
+        |p| &mut p.black,
+        -0.1,
+        0.3,
+        0.005,
+        "Fraction of the reference white set to black; below 0 lifts the shadows (detail darker than the sky's background)",
+    ),
     ("Temperature", |p| &mut p.temperature, -2.0, 2.0, 0.02, "Blue (−) to amber (+), in stops"),
     ("Tint", |p| &mut p.tint, -2.0, 2.0, 0.02, "Green (−) to magenta (+), in stops"),
     ("Contrast", |p| &mut p.contrast, -0.9, 1.5, 0.01, "Around the pivot, in log space"),

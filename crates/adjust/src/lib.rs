@@ -5,9 +5,11 @@
 //! threads, file I/O and native-only dependencies.
 //!
 //! The pipeline, per pixel:
-//! 1. normalise the stack's linear values: `n = max(v - 0.9 bg, 0) / top` (still linear light;
+//! 1. normalise the stack's linear values: `n = (v - 0.9 bg) / top` (still linear light;
 //!    1 is the reference white, the 99.8th percentile), with `bg` and `top` the display
-//!    stretch the viewer tiles use;
+//!    stretch the viewer tiles use. Ground darker than the sky's background comes out below 0
+//!    and is kept (the stretch clips it to black at the end), so a layer can still lift it
+//!    with a negative black point;
 //! 2. apply the adjustment layers in order, each blended through its region's mask;
 //! 3. the stretch (`tone`): black and white points, then a curve (asinh, by default
 //!    `asinh(8 n) / asinh(8)`, or GHS), to 0..1.
@@ -86,7 +88,7 @@ pub struct Params {
     /// Stops (EV): multiplies the linear values by `2^exposure`.
     pub exposure: f32,
     /// Black point, as a fraction of the reference white: subtracted, then rescaled so white
-    /// stays white.
+    /// stays white. Negative lifts the shadows (detail darker than the sky's background).
     pub black: f32,
     /// White balance, in stops between blue (−) and amber (+).
     pub temperature: f32,
@@ -203,7 +205,7 @@ impl Prepared {
         // white balance as channel gains, normalised to keep the luminance of grey
         let wb = [2f32.powf(p.temperature / 2.0), 2f32.powf(-p.tint / 2.0), 2f32.powf(-p.temperature / 2.0)];
         let norm = luma(wb);
-        let black = p.black.clamp(0.0, 0.9);
+        let black = p.black.clamp(-0.2, 0.9);
         Self {
             gain: wb.map(|g| e * g / norm),
             black,
@@ -310,11 +312,12 @@ pub fn render(look: &Look, rgb: &[f32], start: usize, grid: &Grid, out: &mut [f3
     let stars = look.stars.filter(|(_, s)| s.separate);
     for (k, (px, o)) in rgb.as_chunks::<3>().0.iter().zip(out.as_chunks_mut::<3>().0.iter_mut()).enumerate() {
         let i = start + k;
-        let mut c: [f32; 3] = std::array::from_fn(|ch| (px[ch] - off[ch]).max(0.0) * inv_top);
+        // not clipped at 0: a layer's negative black point can lift what is below the background
+        let mut c: [f32; 3] = std::array::from_fn(|ch| (px[ch] - off[ch]) * inv_top);
         // the stars out of the way of the layers
         let star: Option<[f32; 3]> = stars.map(|(layer, _)| {
             let s: [f32; 3] = std::array::from_fn(|ch| layer[k * 3 + ch].max(0.0) * inv_top);
-            c = std::array::from_fn(|ch| (c[ch] - s[ch]).max(0.0));
+            c = std::array::from_fn(|ch| if c[ch] > 0.0 { (c[ch] - s[ch]).max(0.0) } else { c[ch] });
             s
         });
         let (col, row) = (k % grid.width, k / grid.width);
@@ -392,6 +395,30 @@ mod tests {
             (out[3] - (base[0] + (own[0] - base[0]) * 128.0 / 255.0)).abs() < 1e-5,
             "blended at the edge"
         );
+    }
+
+    #[test]
+    fn a_negative_black_point_lifts_what_is_below_the_background() {
+        // ST: background 0.01 (0.9 of it is taken off), white 0.2. Two ground pixels below the
+        // background, one just above it, one well above
+        let px = [0.002f32, 0.002, 0.002, 0.006, 0.006, 0.006, 0.012, 0.012, 0.012, 0.05, 0.05, 0.05];
+        let draw = |layers: &[Layer]| {
+            let mut out = [0f32; 12];
+            let look = Look { stretch: ST, tone: Tone::default(), layers, stars: None, fields: None };
+            render(&look, &px, 0, &Grid::image(4, 1, 0), &mut out);
+            [out[0], out[3], out[6], out[9]]
+        };
+        let plain = draw(&[]);
+        assert_eq!((plain[0], plain[1]), (0.0, 0.0), "below the background: black by default");
+        assert!(plain[2] > 0.0 && plain[3] > plain[2]);
+        let lift = [Layer { params: Params { black: -0.05, ..Default::default() }, mask: None, tone: None }];
+        let lifted = draw(&lift);
+        assert!(lifted[0] > 0.0 && lifted[1] > lifted[0], "lifted, darker still darker: {lifted:?}");
+        assert!(lifted[2] > plain[2] && lifted[3] > plain[3]);
+        // a layer without a black point leaves the picture as it was (still black below)
+        let other =
+            [Layer { params: Params { exposure: 0.5, ..Default::default() }, mask: None, tone: None }];
+        assert_eq!(draw(&other)[0], 0.0);
     }
 
     #[test]
