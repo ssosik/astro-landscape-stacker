@@ -14,6 +14,10 @@ use leptos::task::spawn_local;
 use crate::api as http;
 use crate::viewer::{Gesture, Overlay, Tool as ViewerTool};
 
+/// The kinds the server finds by itself, in the order "Add all" adds them.
+const AUTO_KINDS: [RegionKind; 5] =
+    [RegionKind::Sky, RegionKind::Ground, RegionKind::Water, RegionKind::Horizon, RegionKind::Trees];
+
 const GROW_SLIDERS: [GrowSlider; 6] = [
     (
         "Sensitivity",
@@ -326,6 +330,53 @@ pub fn RegionsPanel(
             apply(Box::pin(async move { http::post_json::<_, Project>(&url, &req).await }));
         }
     };
+    // one click per automatic kind: detect it, named after it
+    let detected = move |k: RegionKind| {
+        project.with(|p| p.as_ref().is_some_and(|p| p.regions.iter().any(|r| r.kind == k && r.auto)))
+    };
+    let detect_one = {
+        let base = base.clone();
+        move |k: RegionKind| {
+            let req =
+                NewRegion { name: k.label().to_string(), kind: k, color: None, from: RegionSource::Detect };
+            let url = base.clone();
+            apply(Box::pin(async move { http::post_json::<_, Project>(&url, &req).await }));
+        }
+    };
+    // every automatic kind not yet detected, in order (Trees after Ground, so the trees come out
+    // of the ground); a kind not found in this image is reported, the others still added
+    let detect_all = {
+        let base = base.clone();
+        move || {
+            let todo: Vec<RegionKind> = AUTO_KINDS.into_iter().filter(|k| !detected(*k)).collect();
+            if todo.is_empty() {
+                return;
+            }
+            let url = base.clone();
+            busy.set(true);
+            spawn_local(async move {
+                let mut missing = Vec::new();
+                for k in todo {
+                    let req = NewRegion {
+                        name: k.label().to_string(),
+                        kind: k,
+                        color: None,
+                        from: RegionSource::Detect,
+                    };
+                    match http::post_json::<_, Project>(&url, &req).await {
+                        Ok(p) => {
+                            project.try_set(Some(p));
+                        }
+                        Err(e) => missing.push(format!("{}: {e}", k.label())),
+                    }
+                }
+                if !missing.is_empty() {
+                    error.try_set(Some(missing.join("; ")));
+                }
+                busy.try_set(false);
+            });
+        }
+    };
     // choosing a kind suggests where it starts from
     let pick_kind = move |k: RegionKind| {
         kind.set(k);
@@ -475,7 +526,7 @@ pub fn RegionsPanel(
                 }).collect_view()}
             </div>
             <Show when=move || regions.with(Vec::is_empty)>
-                <p class="muted small">"No regions yet. Sky, ground, water and the horizon band can be detected."</p>
+                <p class="muted small">"No regions yet. Detect: adds sky, ground, water, the horizon band or trees in one click (Add all adds them all)."</p>
             </Show>
             <table class="regions-table">
                 <Show when=move || !regions.with(Vec::is_empty)>
@@ -561,6 +612,24 @@ pub fn RegionsPanel(
                     }
                 </For>
             </table>
+            <div class="row detect-row">
+                <span class="muted small">"Detect:"</span>
+                {AUTO_KINDS.into_iter().map(|k| {
+                    let detect_one = detect_one.clone();
+                    view! {
+                        <button class="small detect" disabled=move || busy.get() || detected(k)
+                            title=move || if detected(k) { format!("{} is already detected (remove it to detect again)", k.label()) }
+                                else { format!("Add a {} region found in the image", k.label().to_lowercase()) }
+                            on:click=move |_| detect_one(k)>
+                            <span class="dot" style=format!("background: {}", k.color())></span>
+                            {k.label()}
+                        </button>
+                    }
+                }).collect_view()}
+                <button class="small primary" disabled=move || busy.get() || AUTO_KINDS.into_iter().all(detected)
+                    title="Detect every kind not yet added, in order (trees come out of the ground)"
+                    on:click={let detect_all = detect_all.clone(); move |_| detect_all()}>"Add all"</button>
+            </div>
             <form class="row" on:submit=add>
                 <select title="Kind of region" on:change=move |ev| {
                     let v = event_target_value(&ev);

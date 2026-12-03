@@ -81,8 +81,11 @@ to paint in dark areas; they don't change the image.
 
 ## Regions
 
-Regions are masks that adjustment layers apply through. Add one under **Regions**: choose its
-kind and what it starts from, then **Add region**.
+Regions are masks that adjustment layers apply through. The **Detect** row under the regions
+table adds an automatic one in one click: **Sky**, **Ground**, **Water**, **Horizon band** or
+**Trees** (a button greys out once its kind is there); **Add all** adds every one not yet
+there, in that order. For anything else, choose a kind and what it starts from (detection,
+empty or the whole image), then **Add region**.
 
 | Kind | Detected as |
 |---|---|
@@ -212,7 +215,7 @@ A lake at dusk: Milky Way above a treeline, twilight on the horizon, a big tree 
 the sky reflected in the water. These are the settings that matched a careful DxO PhotoLab edit
 of the same stack; use them as a starting point and adjust by eye.
 
-1. **Regions:** detect **Sky**, **Ground**, **Water**, **Horizon** and **Trees**. Subtract
+1. **Regions:** **Detect → Add all** (Sky, Ground, Water, Horizon band, Trees). Subtract
    Water from Ground (Ground → Combine with Water → Subtract). Trees is taken out of Ground for
    you.
 2. **Stars:** **Separate stars** on, **Brightness** −1.5 (the stars stay pinpoints while the sky is
@@ -253,8 +256,8 @@ within a few percent of DxO's brightness, and the Milky Way's structure and the 
 On another batch, use them as a starting point and adjust by eye.
 
 1. **Stack** with the default settings.
-2. **Regions** (kind, from **detection**, **Add region**): **Sky**, **Ground**, **Water**,
-   **Horizon**, **Trees** (adding Trees takes it out of Ground for you). Then take the water
+2. **Regions:** **Detect → Add all** (Sky, Ground, Water, Horizon band, Trees; adding Trees
+   takes it out of Ground for you). Then take the water
    out of the ground: select Ground → **Combine with** Water → **Subtract**. Optionally
    **Grow +** on Water to add open water that detection missed (the patch between the near
    bushes).

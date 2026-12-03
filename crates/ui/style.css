@@ -182,3 +182,9 @@ svg.curve .pt { fill: var(--accent, #7aa2ff); stroke: #0e1118; stroke-width: 1.5
 .grow-slider { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; margin-right: 10px; }
 .grow-slider input[type=range] { width: 80px; }
 .grow-slider .num { min-width: 2.6em; text-align: right; }
+
+/* the regions panel's one-click detection row */
+.detect-row { flex-wrap: wrap; gap: 6px; }
+.detect-row .detect { display: inline-flex; align-items: center; gap: 6px; }
+.detect-row .dot { width: 0.7em; height: 0.7em; border-radius: 50%; display: inline-block; }
+.detect-row .detect:disabled .dot { opacity: 0.4; }
