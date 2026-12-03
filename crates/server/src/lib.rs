@@ -37,6 +37,9 @@ pub struct Config {
     pub janitor_every: Duration,
     /// The built browser UI (`trunk build` output); without it, `/` shows a placeholder page.
     pub ui_dir: Option<PathBuf>,
+    /// Shows the computer's folder picker (the desktop app). With it, projects can read their
+    /// frames from a local folder in place; without it (a server, Docker), only uploads.
+    pub pick_folder: Option<FolderPicker>,
 }
 
 impl Config {
@@ -47,7 +50,18 @@ impl Config {
             raw_retention_s: 2.0 * 3600.0,
             janitor_every: Duration::from_secs(60),
             ui_dir: None,
+            pick_folder: None,
         }
+    }
+}
+
+/// A native folder picker: blocks until the user chooses a folder (`Some`) or cancels.
+#[derive(Clone)]
+pub struct FolderPicker(pub Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>);
+
+impl std::fmt::Debug for FolderPicker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FolderPicker")
     }
 }
 

@@ -47,6 +47,11 @@ export, then suggests edits to start from.
 The raw files are kept for 2 hours after a stack, then deleted to save space; the results stay.
 Upload them again to restack.
 
+**In the Mac app**, a project can instead read its frames from a folder on your Mac, where
+they are: **Open a folder…** on the projects page (a project named after the folder), or
+**Use a folder in place…** under **Frames**. Nothing is copied, nothing in the folder is
+changed or deleted, and you can restack any time; **Use uploads instead** switches back.
+
 ## Stack
 
 Click **Stack**. The log shows each stage; a batch of 8 full-size frames takes about a minute.

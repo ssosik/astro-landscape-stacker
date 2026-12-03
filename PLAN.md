@@ -912,9 +912,13 @@ Desktop (8.3 GB VM, Linux), batch03b:
   app's data folder and the bundled UI, and opens it in a native window (WebKit); downloads
   (exports, masks) go to Downloads; dropped files reach the page. `cargo tauri build` makes
   the `.app` and `.dmg`, signed ad hoc (runs on the building Mac). Next:
-  1. Open frames in place: a native folder picker, frames read where they are (no upload
-     copy, no 2-hour raw deletion; restack any time) — a desktop-only server route taking
-     paths, and the UI offering it when it runs in the app.
+  1. ~~Open frames in place~~ Done (2026-12-03): `Project::source` (a folder read in place:
+     listed, stacked, never written or deleted; no raws deadline); `Config::pick_folder` (the
+     app's native picker; absent on a server, so Docker stays upload-only); routes
+     `GET /api/local`, `POST /api/local/pick`, `PUT /api/projects/{id}/source`; uploads and
+     frame deletion refused for folder projects. UI: **Open a folder…** on the projects page,
+     **Use a folder in place… / Choose another folder… / Use uploads instead** in Frames.
+     Tested: the API test stacks the CI batch from its folder, untouched afterwards.
   2. Native menus (About, Preferences for the data folder, Reveal export in Finder).
   3. Signing for sharing: an Apple Developer ID (the user has none yet, 2026-12-03), then
      `signingIdentity`, hardened runtime, notarisation (`xcrun notarytool`) and stapling, in

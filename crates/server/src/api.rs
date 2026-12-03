@@ -90,6 +90,11 @@ async fn delete_frame(
     if p.busy() {
         return Err(conflict("a stack of this project is queued or running"));
     }
+    if p.source.is_some() {
+        return Err(conflict(
+            "this project's frames are in a folder of yours; untick \"Stack this frame\" to leave one out",
+        ));
+    }
     let dir = s.store.frames_dir(&id).map_err(internal)?;
     let mut found = false;
     for f in [dir.join(&name), dir.join(format!("{name}.part"))] {
@@ -207,8 +212,22 @@ async fn list_projects(State(s): State<AppState>) -> ApiResult<impl IntoResponse
     Ok(Json(s.store.list().map_err(internal)?))
 }
 
+/// What this server can do with the computer's own files (the desktop app: local folders).
+async fn local_info(State(s): State<AppState>) -> Json<api::LocalInfo> {
+    Json(api::LocalInfo { folders: s.cfg.pick_folder.is_some() })
+}
+
 pub(crate) fn not_found(e: impl std::fmt::Display) -> ApiError {
     ApiError(StatusCode::NOT_FOUND, e.to_string())
+}
+
+/// Show the computer's folder picker; the folder chosen, or `None` if cancelled.
+async fn pick_folder(State(s): State<AppState>) -> ApiResult<Json<api::FolderPath>> {
+    let Some(picker) = s.cfg.pick_folder.clone() else {
+        return Err(not_found("this server can't open local folders"));
+    };
+    let path = tokio::task::spawn_blocking(move || (picker.0)()).await.map_err(internal)?;
+    Ok(Json(api::FolderPath { path: path.map(|p| p.to_string_lossy().into_owned()) }))
 }
 
 async fn put_settings(
@@ -230,6 +249,61 @@ async fn put_settings(
     Ok(Json(p))
 }
 
+/// Read the project's frames from a local folder, in place (`path`), or from uploads again
+/// (`None`). The folder's frames' metadata is read for the frame list; nothing in the folder is
+/// written or deleted.
+async fn put_source(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<api::FolderPath>,
+) -> ApiResult<Json<api::Project>> {
+    if s.cfg.pick_folder.is_none() {
+        return Err(not_found("this server can't open local folders"));
+    }
+    let p = s.store.get(&id).map_err(not_found)?;
+    if p.busy() {
+        return Err(conflict("a stack of this project is queued or running"));
+    }
+    let dir = match &req.path {
+        Some(path) => {
+            let dir = std::path::PathBuf::from(path);
+            if !dir.is_absolute() || !dir.is_dir() {
+                return Err(ApiError(StatusCode::BAD_REQUEST, format!("not a folder: {path}")));
+            }
+            Some(dir)
+        }
+        None => None,
+    };
+    // the folder's frames' metadata (exposure, ISO, time) for the frame list
+    let meta = match dir.clone() {
+        Some(dir) => tokio::task::spawn_blocking(move || -> std::io::Result<_> {
+            let mut m = std::collections::BTreeMap::new();
+            for e in std::fs::read_dir(&dir)?.filter_map(|e| e.ok()) {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if valid_frame_name(&name) && e.path().is_file() {
+                    m.insert(name, imageio::meta::read_meta(&e.path()).unwrap_or_default());
+                }
+            }
+            Ok(m)
+        })
+        .await
+        .map_err(internal)?
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("can't read the folder: {e}")))?,
+        None => Default::default(),
+    };
+    let (p, ()) = s
+        .store
+        .update(&id, |p| {
+            p.source = dir.as_ref().map(|d| d.to_string_lossy().into_owned());
+            p.frame_meta = meta.clone();
+            p.raws_delete_after = None;
+            p.raws_deleted_at = None;
+            Ok(())
+        })
+        .map_err(internal)?;
+    Ok(Json(p))
+}
+
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/projects", get(list_projects).post(create_project))
@@ -241,6 +315,9 @@ pub fn routes() -> Router<AppState> {
             put(upload_chunk).delete(delete_frame).layer(DefaultBodyLimit::disable()),
         )
         .route("/api/projects/{id}/stack", post(start_stack))
+        .route("/api/projects/{id}/source", put(put_source))
+        .route("/api/local", get(local_info))
+        .route("/api/local/pick", post(pick_folder))
         .route("/api/projects/{id}/events", get(events))
         .route("/api/projects/{id}/outputs", get(list_outputs))
         .route("/api/projects/{id}/outputs/{file}", get(get_output))
@@ -349,6 +426,9 @@ async fn upload_chunk(
     }
     if p.busy() {
         return Err(conflict("a stack of this project is queued or running"));
+    }
+    if p.source.is_some() {
+        return Err(conflict("this project reads its frames from a folder; switch it back to uploads first"));
     }
     let dir = s.store.frames_dir(&id).map_err(internal)?;
     let part = dir.join(format!("{name}.part"));

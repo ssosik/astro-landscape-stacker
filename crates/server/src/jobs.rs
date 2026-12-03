@@ -138,7 +138,8 @@ fn run(store: &Store, id: &str, events: &broadcast::Sender<Event>) -> Result<()>
         Ok(())
     })?;
     let _ = events.send(Event::Status { state: JobState::Running, error: None });
-    let (frames_dir, cache, stack) = (store.frames_dir(id)?, store.cache_dir(id)?, store.stack_dir(id)?);
+    // the uploads, or the source folder (read only)
+    let (frames_dir, cache, stack) = (store.frames_src(id)?, store.cache_dir(id)?, store.stack_dir(id)?);
     // a fresh start: the last stack's outputs and any stale scratch files go
     for dir in [&cache, &stack] {
         if dir.exists() {
@@ -249,7 +250,10 @@ pub fn start(store: Arc<Store>, retention_s: f64) -> Arc<Jobs> {
                         job.stage = "Done".into();
                     }
                 }
-                p.raws_delete_after = Some(now() + retention_s);
+                // uploaded raws are deleted a while after; a source folder is never touched
+                if p.source.is_none() {
+                    p.raws_delete_after = Some(now() + retention_s);
+                }
                 Ok(())
             });
             if let Err(e) = res {

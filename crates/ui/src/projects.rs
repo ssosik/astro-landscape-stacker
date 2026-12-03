@@ -23,6 +23,42 @@ pub fn ProjectsPage() -> impl IntoView {
         })
     };
     load();
+    // the desktop app can open a folder of frames in place
+    let local = RwSignal::new(false);
+    spawn_local(async move {
+        if let Ok(l) = http::get::<api::LocalInfo>("/api/local").await {
+            local.try_set(l.folders);
+        }
+    });
+    // pick a folder, make a project named after it that reads its frames in place, open it
+    let open_folder = {
+        let navigate = navigate.clone();
+        move |_| {
+            let navigate = navigate.clone();
+            spawn_local(async move {
+                let path = match http::post_empty::<api::FolderPath>("/api/local/pick").await {
+                    Ok(api::FolderPath { path: Some(p) }) => p,
+                    Ok(_) => return,
+                    Err(e) => return error.set(Some(e)),
+                };
+                let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("Frames").to_string();
+                let p = match http::post_json::<_, Project>(
+                    "/api/projects",
+                    &serde_json::json!({ "name": name }),
+                )
+                .await
+                {
+                    Ok(p) => p,
+                    Err(e) => return error.set(Some(e)),
+                };
+                let url = format!("/api/projects/{}/source", p.id);
+                match http::put_json::<_, Project>(&url, &api::FolderPath { path: Some(path) }).await {
+                    Ok(_) => navigate(&format!("/p/{}", p.id), Default::default()),
+                    Err(e) => error.set(Some(e)),
+                }
+            });
+        }
+    };
 
     let create = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
@@ -53,6 +89,11 @@ pub fn ProjectsPage() -> impl IntoView {
                     on:input=move |ev| name.set(event_target_value(&ev))
                 />
                 <button type="submit" class="primary">"New project"</button>
+                <Show when=move || local.get()>
+                    <span class="muted small">"or"</span>
+                    <button type="button" on:click=open_folder.clone()
+                        title="A project for a folder of frames on this computer, stacked where they are (nothing is copied)">"Open a folder…"</button>
+                </Show>
             </form>
             <Show when=move || error.get().is_some()>
                 <p class="error">{move || error.get()}</p>

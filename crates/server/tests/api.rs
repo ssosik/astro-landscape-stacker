@@ -698,6 +698,103 @@ fn ci_frames() -> Option<Vec<PathBuf>> {
     Some(v)
 }
 
+/// The desktop app's local folders: without a picker the server can't open them; with one, a
+/// project reads its frames from a folder in place (listed, stacked), never writes or deletes
+/// there, and goes back to uploads on request.
+#[tokio::test(flavor = "multi_thread")]
+async fn frames_read_in_place_from_a_local_folder() {
+    // a server, as in Docker: no local folders
+    let (_d, _state, app) = setup(u64::MAX);
+    let (s, v) = call_json(&app, "GET", "/api/local", None).await;
+    assert_eq!((s, v), (StatusCode::OK, json!({"folders": false})));
+    let id = new_project(&app).await;
+    let (s, _) =
+        call_json(&app, "PUT", &format!("/api/projects/{id}/source"), Some(json!({"path": "/tmp"}))).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    assert_eq!(call_json(&app, "POST", "/api/local/pick", None).await.0, StatusCode::NOT_FOUND);
+
+    // the desktop app: a picker (here: a folder of two stand-in frames and a stray file)
+    let folder = tempfile::tempdir().unwrap();
+    for (name, bytes) in [("A1.dng", &b"raw one"[..]), ("A2.dng", b"raw two"), ("notes.txt", b"x")] {
+        std::fs::write(folder.path().join(name), bytes).unwrap();
+    }
+    let chosen = folder.path().to_path_buf();
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = server::Config::new(dir.path().to_path_buf());
+    cfg.janitor_every = Duration::from_secs(3600);
+    cfg.pick_folder = Some(server::FolderPicker(std::sync::Arc::new(move || Some(chosen.clone()))));
+    let state = server::start(cfg).unwrap();
+    let app = server::app(state.clone());
+    assert_eq!(call_json(&app, "GET", "/api/local", None).await.1, json!({"folders": true}));
+    let (s, picked) = call_json(&app, "POST", "/api/local/pick", None).await;
+    assert_eq!(s, StatusCode::OK);
+    let path = picked["path"].as_str().unwrap().to_string();
+    assert_eq!(path, folder.path().to_string_lossy());
+    let id = new_project(&app).await;
+    let src = format!("/api/projects/{id}/source");
+    let (s, p) = call_json(&app, "PUT", &src, Some(json!({"path": path}))).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    assert_eq!(p["source"], json!(path));
+    let (_, frames) = call_json(&app, "GET", &format!("/api/projects/{id}/frames"), None).await;
+    let names: Vec<&str> = frames.as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["A1.dng", "A2.dng"], "the folder's frames, not the stray file");
+    // nothing is uploaded into it or deleted from it
+    let up = call(
+        &app,
+        "PUT",
+        &format!("/api/projects/{id}/frames/A3.dng?offset=0&complete=true"),
+        Body::from("x"),
+        false,
+    )
+    .await;
+    assert_eq!(up.0, StatusCode::CONFLICT);
+    assert_eq!(
+        call(&app, "DELETE", &format!("/api/projects/{id}/frames/A1.dng"), Body::empty(), false).await.0,
+        StatusCode::CONFLICT
+    );
+    assert!(folder.path().join("A1.dng").is_file() && !folder.path().join("A3.dng").exists());
+    // a raws deadline (e.g. left from uploads) never deletes the folder's frames
+    state
+        .store
+        .update(&id, |p| {
+            p.raws_delete_after = Some(server::store::now() - 1.0);
+            Ok(())
+        })
+        .unwrap();
+    server::sweep(&state.store).unwrap();
+    assert!(folder.path().join("A1.dng").is_file() && folder.path().join("A2.dng").is_file());
+    // bad folders are refused; back to uploads
+    for bad in ["relative/dir", "/no/such/folder"] {
+        assert_eq!(call_json(&app, "PUT", &src, Some(json!({"path": bad}))).await.0, StatusCode::BAD_REQUEST);
+    }
+    let (s, p) = call_json(&app, "PUT", &src, Some(json!({"path": null}))).await;
+    assert_eq!((s, p["source"].clone()), (StatusCode::OK, Value::Null));
+    assert!(
+        call_json(&app, "GET", &format!("/api/projects/{id}/frames"), None)
+            .await
+            .1
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // the CI batch stacked straight from its folder (skipped without the test data)
+    let Some(ci) = ci_frames() else { return };
+    let ci_dir = ci[0].parent().unwrap().to_string_lossy().into_owned();
+    let id = new_project(&app).await;
+    let (s, p) =
+        call_json(&app, "PUT", &format!("/api/projects/{id}/source"), Some(json!({"path": ci_dir}))).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    assert_eq!(
+        call_json(&app, "POST", &format!("/api/projects/{id}/stack"), None).await.0,
+        StatusCode::ACCEPTED
+    );
+    let p = wait_for_job(&app, &id, Duration::from_secs(600)).await;
+    assert_eq!(p["job"]["state"], "done", "{p}");
+    assert!(p["raws_delete_after"].is_null(), "a folder's frames are never scheduled for deletion");
+    assert_eq!(std::fs::read_dir(&ci_dir).unwrap().count(), ci.len(), "the folder as it was");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn janitor_deletes_raws_after_retention() {
     let (_d, state, app) = setup(u64::MAX);

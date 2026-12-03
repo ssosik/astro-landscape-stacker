@@ -52,6 +52,7 @@ impl Store {
             tone: Default::default(),
             stars: Default::default(),
             framing: Default::default(),
+            source: None,
         };
         self.write(&p)?;
         Ok(p)
@@ -89,10 +90,11 @@ impl Store {
         Ok(self.root.join(id))
     }
 
-    /// Uploaded frames and partial uploads, by name.
+    /// The project's frames, by name: its uploads (and partial uploads), or the frames of its
+    /// source folder.
     pub fn frames(&self, id: &str) -> Result<Vec<FrameFile>> {
         let meta = self.get(id).map(|p| p.frame_meta).unwrap_or_default();
-        let mut v: Vec<FrameFile> = std::fs::read_dir(self.frames_dir(id)?)?
+        let mut v: Vec<FrameFile> = std::fs::read_dir(self.frames_src(id)?)?
             .filter_map(|e| e.ok())
             .filter_map(|e| {
                 let name = e.file_name().to_string_lossy().into_owned();
@@ -118,8 +120,17 @@ impl Store {
         Ok(self.frames(id)?.iter().map(|f| f.size).sum())
     }
 
+    /// Where uploads go.
     pub fn frames_dir(&self, id: &str) -> Result<PathBuf> {
         Ok(self.dir(id)?.join("frames"))
+    }
+
+    /// Where the frames are read from: the project's source folder, or its uploads.
+    pub fn frames_src(&self, id: &str) -> Result<PathBuf> {
+        Ok(match self.get(id)?.source {
+            Some(s) => PathBuf::from(s),
+            None => self.frames_dir(id)?,
+        })
     }
 
     pub fn get(&self, id: &str) -> Result<Project> {

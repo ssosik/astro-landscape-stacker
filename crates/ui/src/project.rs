@@ -96,7 +96,9 @@ fn FrameTable(
                                             })) } }/>
                                     </td>
                                     <td>
-                                        <button class="small" disabled=busy on:click=move |_| delete_frame(n5.clone())>"Remove"</button>
+                                        <button class="small" disabled=busy
+                                            style:display=move || if project.with(|p| p.as_ref().is_some_and(|p| p.source.is_some())) { "none" } else { "" }
+                                            on:click=move |_| delete_frame(n5.clone())>"Remove"</button>
                                     </td>
                                 </tr>
                             }
@@ -126,7 +128,44 @@ pub fn ProjectPage() -> impl IntoView {
     let progress = RwSignal::new((String::new(), 0f32));
     let log = RwSignal::new(Vec::<String>::new());
     let uploading = RwSignal::new(None::<Uploading>);
+    // the desktop app can read frames from a local folder in place
+    let local = RwSignal::new(false);
+    spawn_local(async move {
+        if let Ok(l) = http::get::<api::LocalInfo>("/api/local").await {
+            local.try_set(l.folders);
+        }
+    });
 
+    // read the frames from a folder in place (`Some`), or from uploads again (`None`)
+    let set_source = move |path: Option<String>| {
+        let pid = id();
+        spawn_local(async move {
+            let url = format!("/api/projects/{pid}/source");
+            match http::put_json::<_, Project>(&url, &api::FolderPath { path }).await {
+                Ok(p) => {
+                    project.try_set(Some(p));
+                    if let Ok(f) = http::get::<Vec<FrameFile>>(&format!("/api/projects/{pid}/frames")).await {
+                        frames.try_set(f);
+                    }
+                }
+                Err(e) => {
+                    error.try_set(Some(e));
+                }
+            }
+        });
+    };
+    // the computer's folder picker (the desktop app)
+    let choose_folder = move || {
+        spawn_local(async move {
+            match http::post_empty::<api::FolderPath>("/api/local/pick").await {
+                Ok(api::FolderPath { path: Some(p) }) => set_source(Some(p)),
+                Ok(_) => {}
+                Err(e) => {
+                    error.try_set(Some(e));
+                }
+            }
+        });
+    };
     let refresh = move || {
         let pid = id();
         if pid.is_empty() {
@@ -436,16 +475,36 @@ pub fn ProjectPage() -> impl IntoView {
                     format!(" {n} frame{} · {}", if n == 1 { "" } else { "s" }, fmt::bytes(f.iter().map(|x| x.size).sum()))
                 })}</span>
             </summary>
+            {move || project.with(|p| p.as_ref().and_then(|p| p.source.clone())).map(|src| view! {
+                <div class="row small source">
+                    <span>"Frames read in place from "<code>{src}</code></span>
+                    <span class="muted">"(nothing there is changed or deleted)"</span>
+                </div>
+            })}
             <div class="row">
-                <label class="button">
-                    "Add files…"
-                    <input type="file" multiple hidden on:change=on_pick disabled=busy/>
-                </label>
-                <label class="button">
-                    "Add a folder…"
-                    <input type="file" multiple hidden node_ref=folder_input on:change=on_pick disabled=busy/>
-                </label>
-                <span class="muted small">"or drop files here. Interrupted uploads resume when the same files are added again."</span>
+                <Show when=move || project.with(|p| p.as_ref().is_some_and(|p| p.source.is_none()))>
+                    <label class="button">
+                        "Add files…"
+                        <input type="file" multiple hidden on:change=on_pick disabled=busy/>
+                    </label>
+                    <label class="button">
+                        "Add a folder…"
+                        <input type="file" multiple hidden node_ref=folder_input on:change=on_pick disabled=busy/>
+                    </label>
+                </Show>
+                <Show when=move || local.get()>
+                    <button disabled=busy on:click=move |_| choose_folder()
+                        title="Stack the frames of a folder on this computer where they are, without copying them">
+                        {move || if project.with(|p| p.as_ref().is_some_and(|p| p.source.is_some())) { "Choose another folder…" } else { "Use a folder in place…" }}
+                    </button>
+                    <Show when=move || project.with(|p| p.as_ref().is_some_and(|p| p.source.is_some()))>
+                        <button class="small" disabled=busy on:click=move |_| set_source(None)
+                            title="Upload copies of the frames instead">"Use uploads instead"</button>
+                    </Show>
+                </Show>
+                <Show when=move || project.with(|p| p.as_ref().is_some_and(|p| p.source.is_none()))>
+                    <span class="muted small">"or drop files here. Interrupted uploads resume when the same files are added again."</span>
+                </Show>
             </div>
             {move || uploading.get().map(|u| view! {
                 <div class="upload">

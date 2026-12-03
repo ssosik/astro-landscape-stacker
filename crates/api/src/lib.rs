@@ -91,6 +91,14 @@ pub struct Fill {
     pub tolerance: f32,
 }
 
+/// `POST /api/local/pick` (the folder chosen, `None` if cancelled) and
+/// `PUT /api/projects/{id}/source` (the folder to read frames from; `None`: uploads again).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct FolderPath {
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
 /// An uploaded frame (or a partial upload).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct FrameFile {
@@ -206,6 +214,13 @@ pub struct Line {
     pub below: f32,
 }
 
+/// `GET /api/local`: what this server can do with the computer's own files.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct LocalInfo {
+    /// Projects can read their frames from a local folder (`…/source`, `/api/local/pick`).
+    pub folders: bool,
+}
+
 /// How a region's mask tile is rendered for the overlay (`?as=` on the tile URL): an 8-bit
 /// grey+alpha PNG whose alpha is the region, its inverse, or its outline.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -284,6 +299,10 @@ pub struct Project {
     /// Straighten and crop, applied last by the export (M4).
     #[serde(default)]
     pub framing: Framing,
+    /// A folder whose frames are stacked where they are, instead of uploaded copies (the
+    /// desktop app); nothing in it is ever written or deleted.
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 impl Project {

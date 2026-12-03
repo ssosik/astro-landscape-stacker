@@ -2,7 +2,8 @@
 //! private port of the loopback interface, and a native window (Tauri: the system's WebKit on
 //! macOS) shows the same UI as the Docker image. Projects live in the app's data folder
 //! (`~/Library/Application Support/<identifier>` on macOS); downloads (exports, masks) go to
-//! the Downloads folder.
+//! the Downloads folder. The server can show the native folder picker, so a project can read
+//! its frames from a folder in place instead of uploaded copies.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -12,6 +13,7 @@ use std::sync::mpsc;
 use anyhow::{Context, Result};
 use tauri::webview::DownloadEvent;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_dialog::DialogExt;
 
 fn main() {
     tracing_subscriber::fmt()
@@ -20,11 +22,22 @@ fn main() {
         )
         .init();
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data = app.path().app_data_dir().context("the app's data folder")?;
             std::fs::create_dir_all(&data).with_context(|| format!("creating {}", data.display()))?;
             let ui = ui_dir(app.path().resource_dir().ok());
-            let addr = start_server(data.clone(), ui)?;
+            // the native folder picker, for frames read in place (called off the main thread)
+            let handle = app.handle().clone();
+            let picker = server::FolderPicker(std::sync::Arc::new(move || {
+                handle
+                    .dialog()
+                    .file()
+                    .set_title("Choose the folder of frames to stack")
+                    .blocking_pick_folder()
+                    .and_then(|p| p.into_path().ok())
+            }));
+            let addr = start_server(data.clone(), ui, picker)?;
             tracing::info!("astro-stacker on http://{addr}, data in {}", data.display());
             let url = format!("http://{addr}/").parse().context("the server's address")?;
             let downloads = app.path().download_dir().ok();
@@ -54,12 +67,17 @@ fn main() {
 
 /// Start the server on its own runtime and thread, on a free port of 127.0.0.1; returns the
 /// address once it is listening.
-fn start_server(data: PathBuf, ui: Option<PathBuf>) -> Result<std::net::SocketAddr> {
+fn start_server(
+    data: PathBuf,
+    ui: Option<PathBuf>,
+    picker: server::FolderPicker,
+) -> Result<std::net::SocketAddr> {
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new().name("server".into()).spawn(move || {
         let run = async move {
             let mut cfg = server::Config::new(data);
             cfg.ui_dir = ui;
+            cfg.pick_folder = Some(picker);
             let state = server::start(cfg)?;
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
             tx.send(listener.local_addr()?).ok();
