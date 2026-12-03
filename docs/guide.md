@@ -159,7 +159,7 @@ before and after. Every slider resets on double-click.
 | Colour by hue | Hue, saturation and luminance for eight colour bands. |
 | Remove green | Caps green at the mean of red and blue (SCNR): green casts from airglow or light pollution. |
 | Sky background | **Fit** a smooth surface to the region (stars and the Milky Way core ignored) and take it out: light-pollution gradients and twilight glow. **Smoothness** 1 is a tilt, 2 a bowl; **Strength** below 1 keeps some glow; **Neutral** also greys the background. Best on a Sky layer. |
-| Detail | **Noise** and **Colour noise** reduction, **Sharpen** (see it at 1:1; below 0 it softens the fine detail instead, down to −1), **Local contrast** (structure in the Milky Way, up to 3). |
+| Detail | **Noise** and **Colour noise** reduction, **Sharpen** (see it at 1:1; below 0 it softens the fine detail instead, down to −1), **Soften** (blurs the region by about 4 px, brightness and colour, to fuzz it: rippled water, a dreamy foreground; separated stars stay sharp, and its edges are blurred too), **Local contrast** (structure in the Milky Way, up to 3). |
 
 ## The stretch and sky colour
 

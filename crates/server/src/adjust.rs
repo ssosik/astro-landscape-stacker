@@ -432,6 +432,7 @@ async fn put_adjust(
             || !(0.0..=1.0).contains(&l.params.detail.color_denoise)
             || !(-1.0..=2.0).contains(&l.params.detail.sharpen)
             || !(-1.0..=3.0).contains(&l.params.detail.clarity)
+            || !(0.0..=1.0).contains(&l.params.detail.soften)
             || l.params.background.as_ref().is_some_and(|b| {
                 !(1..=4).contains(&b.degree)
                     || !(0.0..=1.0).contains(&b.strength)

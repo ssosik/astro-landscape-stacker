@@ -264,7 +264,7 @@ async fn check_adjust(app: &Router, id: &str) {
 
     // detail (neighbourhood settings): a full-resolution tile is the same as that area of the
     // export (both rendered with margins), and the settings change the picture
-    let layer = json!([{"id": "d", "params": {"detail": {"clarity": 0.8, "denoise": 0.6, "sharpen": 0.5, "color_denoise": 0.5}}}]);
+    let layer = json!([{"id": "d", "params": {"detail": {"clarity": 0.8, "denoise": 0.6, "sharpen": 0.5, "color_denoise": 0.5, "soften": 0.4}}}]);
     let (s, p) = call_json(app, "PUT", &format!("/api/projects/{id}/adjust"), Some(layer)).await;
     assert_eq!(s, StatusCode::OK, "{p}");
     let tile = jpg(format!("/api/projects/{id}/adjusted/0/1_1.jpg?h=detail")).await;
@@ -280,11 +280,13 @@ async fn check_adjust(app: &Router, id: &str) {
     let changed =
         crop.iter().zip(&plain).map(|(a, b)| (*a as f64 - *b as f64).abs()).sum::<f64>() / plain.len() as f64;
     assert!(changed > 2.0, "the detail settings change the picture ({changed:.2})");
-    let bad = json!([{"id": "d", "params": {"detail": {"sharpen": 5.0}}}]);
-    assert_eq!(
-        call_json(app, "PUT", &format!("/api/projects/{id}/adjust"), Some(bad)).await.0,
-        StatusCode::BAD_REQUEST
-    );
+    for bad in [json!({"sharpen": 5.0}), json!({"soften": 2.0})] {
+        let bad = json!([{"id": "d", "params": {"detail": bad}}]);
+        assert_eq!(
+            call_json(app, "PUT", &format!("/api/projects/{id}/adjust"), Some(bad)).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
     assert_eq!(
         call_json(app, "PUT", &format!("/api/projects/{id}/adjust"), Some(json!([]))).await.0,
         StatusCode::OK

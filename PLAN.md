@@ -887,6 +887,10 @@ Desktop (8.3 GB VM, Linux), batch03b:
   up and down without a visible scrollbar, nothing sideways); every new region gets a layer
   (Trees from the Sky layer's settings), removed with it; Sharpen −1..2 (below 0 softens the
   1 px detail).
+- ~~**Soften slider**~~ Done (user, 2026-12-03): Detail → **Soften** 0..1, toward a 4 px blur
+  (`detail::SOFT`) of the brightness and the colour (fields `l_soft`, `chroma_soft`); the
+  renderers' margin grows to 3 × 4 px. batch03b's lake at 1.0: fine texture 0.0017 → 0.0007;
+  export time unchanged. Tested: a fine checker evened out; tile = export with it on.
 - **Fine controls on the sliders** (user, 2026-12-03): finer, more precise adjustment than
   dragging a slider allows. To confirm with the user; likely: type an exact value, nudge with
   the arrow keys (Shift for bigger steps, Alt for smaller), a slower drag with a modifier key,

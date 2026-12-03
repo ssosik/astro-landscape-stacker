@@ -16,9 +16,11 @@
 //! Per pixel, with `l` the log brightness of the input, `d = l − blur_fine(l)` and
 //! `D = l − guided_large(l)` (an edge-preserving base, so strong edges get no halo), the layer
 //! scales the pixel's colour by
-//! `exp(clarity·D + sharpen·d − denoise·w·d)`, `w = exp(−(d/0.15)²)` (only small differences,
-//! grain, are smoothed; stars and edges are kept), and moves its colour (each channel minus the
-//! brightness) toward the blurred colour by `color_denoise`.
+//! `exp(clarity·D + sharpen·d − denoise·w·d − soften·s)`, `w = exp(−(d/0.15)²)` (only small
+//! differences, grain, are smoothed; stars and edges are kept), `s = l − blur_soft(l)`, and
+//! moves its colour (each channel minus the brightness) toward the blurred colour by
+//! `color_denoise`, and toward the colour blurred at the soften scale by `soften`. Soften is
+//! a plain blur (`SOFT`, 4 px): it fuzzes everything in its region, edges too.
 
 use serde::{Deserialize, Serialize};
 
@@ -33,9 +35,11 @@ pub const FINE: f32 = 1.0;
 /// strong edges (trees against the sky, about ±2) stay in the base, so they get no halo.
 pub const GUIDE_EPS: f32 = 0.1;
 pub const LARGE: f32 = 100.0;
+/// The soften blur, image pixels (Gaussian sigma).
+pub const SOFT: f32 = 4.0;
 /// The padding a renderer needs around a block, in image pixels (3 sigma of the largest
 /// block-local blur; the large scale comes from `Coarse`).
-pub const MARGIN: f32 = 3.0 * COLOR;
+pub const MARGIN: f32 = 3.0 * SOFT;
 
 /// The large-scale base over the whole image: guided-filter coefficients on a coarse grid
 /// (the base at a pixel of log brightness `l` is `a·l + b`).
@@ -84,6 +88,8 @@ pub struct Detail {
     pub sharpen: f32,
     /// −1..3: large-scale local contrast (above 1: a strongly processed look).
     pub clarity: f32,
+    /// 0..1: soften, toward a blur of `SOFT` (brightness and colour).
+    pub soften: f32,
 }
 
 impl Detail {
@@ -101,6 +107,9 @@ pub struct Fields {
     /// Colour (channel − brightness), as it is and blurred, interleaved.
     pub chroma: Vec<f32>,
     pub chroma_blur: Vec<f32>,
+    /// Log brightness and colour blurred at the soften scale.
+    pub l_soft: Vec<f32>,
+    pub chroma_soft: Vec<f32>,
 }
 
 /// Apply a layer's detail settings to pixel `k` of the block (current colour `c`).
@@ -109,9 +118,20 @@ pub fn apply(d: &Detail, f: &Fields, k: usize, c: [f32; 3]) -> [f32; 3] {
     let fine = f.l[k] - f.l_fine[k];
     let large = f.l[k] - f.l_large[k];
     let w = (-(fine / 0.15).powi(2)).exp();
-    let e = d.clarity * large + d.sharpen * fine - d.denoise.clamp(0.0, 1.0) * w * fine;
+    let soften = if f.l_soft.is_empty() { 0.0 } else { d.soften.clamp(0.0, 1.0) };
+    let soft = if soften > 0.0 { f.l[k] - f.l_soft[k] } else { 0.0 };
+    let e = d.clarity * large + d.sharpen * fine - d.denoise.clamp(0.0, 1.0) * w * fine - soften * soft;
     let gain = e.clamp(-4.0, 4.0).exp();
     let mut c = c.map(|v| v * gain);
+    if soften > 0.0 {
+        // the colour too, scaled to the pixel's current brightness
+        let y = bright(&c);
+        let y0 = (f.l[k].exp() - EPS).max(EPS);
+        let s = soften * (y / y0).min(16.0);
+        for ch in 0..3 {
+            c[ch] = (c[ch] + s * (f.chroma_soft[k * 3 + ch] - f.chroma[k * 3 + ch])).max(0.0);
+        }
+    }
     if d.color_denoise > 0.0 {
         // the colour difference to remove, scaled to the pixel's current brightness
         let y = bright(&c);
@@ -225,7 +245,16 @@ pub fn fields(
             chroma_blur[i * 3 + ch] = v;
         }
     }
-    Fields { l, l_fine, l_large, chroma, chroma_blur }
+    // the soften blurs (brightness and colour)
+    let l_soft = blur(&l, w, h, SOFT / scale);
+    let mut chroma_soft = vec![0f32; chroma.len()];
+    for ch in 0..3 {
+        let plane: Vec<f32> = chroma.iter().skip(ch).step_by(3).copied().collect();
+        for (i, v) in blur(&plane, w, h, SOFT / scale).into_iter().enumerate() {
+            chroma_soft[i * 3 + ch] = v;
+        }
+    }
+    Fields { l, l_fine, l_large, chroma, chroma_blur, l_soft, chroma_soft }
 }
 
 /// He et al.'s guided filter of `v` guided by itself (edge-preserving smoothing), with
@@ -360,6 +389,30 @@ mod tests {
         let at = |k: usize| (((k % w) as f32 + 0.5) / w as f32, ((k / w) as f32 + 0.5) / h as f32);
         let f = fields(v, w, h, scale, &coarse, at);
         v.as_chunks::<3>().0.iter().enumerate().flat_map(|(k, c)| apply(&d, &f, k, *c)).collect()
+    }
+
+    #[test]
+    fn soften_blurs_brightness_and_colour() {
+        // a fine checker of two colours: soften pulls both toward their average
+        let (w, h) = (40, 40);
+        let v: Vec<f32> = (0..w * h)
+            .flat_map(
+                |i| if ((i % w) / 2 + (i / w) / 2) % 2 == 0 { [0.4f32, 0.1, 0.1] } else { [0.1, 0.1, 0.4] },
+            )
+            .collect();
+        let spread = |s: f32| {
+            let out = run(Detail { soften: s, ..Default::default() }, &v, w, h, 1.0);
+            let px = |x: usize, y: usize| {
+                let i = (y * w + x) * 3;
+                [out[i], out[i + 1], out[i + 2]]
+            };
+            let (a, b) = (px(20, 20), px(22, 20));
+            ((a[0] - b[0]).abs(), (a[2] - b[2]).abs())
+        };
+        let (plain, half, full) = (spread(0.0), spread(0.5), spread(1.0));
+        assert!(plain.0 > 0.25, "{plain:?}");
+        assert!(half.0 < plain.0 && full.0 < half.0 && full.0 < 0.08, "red: {plain:?} {half:?} {full:?}");
+        assert!(full.1 < 0.08, "blue: {full:?}");
     }
 
     #[test]
