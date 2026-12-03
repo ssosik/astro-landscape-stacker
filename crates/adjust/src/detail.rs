@@ -82,7 +82,7 @@ pub struct Detail {
     pub color_denoise: f32,
     /// 0..2: fine-scale sharpening.
     pub sharpen: f32,
-    /// −1..1: large-scale local contrast.
+    /// −1..3: large-scale local contrast (above 1: a strongly processed look).
     pub clarity: f32,
 }
 

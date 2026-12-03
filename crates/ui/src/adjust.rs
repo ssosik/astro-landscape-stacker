@@ -796,7 +796,7 @@ pub fn AdjustPanel(
                                                 "Smooth fine grain in the brightness (stars and edges kept)"),
                                               ("Colour noise", |d| &mut d.color_denoise, 0.0, 1.0, "Smooth colour blotches (brightness kept)"),
                                               ("Sharpen", |d| &mut d.sharpen, 0.0, 2.0, "Fine-scale sharpening (1 px); see it at 1:1"),
-                                              ("Local contrast", |d| &mut d.clarity, -1.0, 1.0, "Large-scale contrast (25 px): structure in the Milky Way")]
+                                              ("Local contrast", |d| &mut d.clarity, -1.0, 3.0, "Large-scale contrast (25 px): structure in the Milky Way; above 1 for a strongly processed look")]
                                                 .into_iter().map(|(label, field, lo, hi, help)| {
                                                     let (w, g) = (w_d.clone(), g_d.clone());
                                                     let value = move || g().map_or(0.0, |mut x| *field(&mut x.params.detail));

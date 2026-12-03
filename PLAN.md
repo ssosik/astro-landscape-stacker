@@ -837,6 +837,17 @@ Desktop (8.3 GB VM, Linux), batch03b:
   exposure, black point, Keep colour and Colour boost, the Ground and Trees layers, noise
   reduction, star reduction), with the reasons for each.
 
+- **Matching a DxO PhotoLab edit** (user, 2026-12-03): batch03b's stack finished in DxO
+  (`A7400472_DxO-mwstack_DxO.tif`) reproduced with the app's own controls, fitted region by
+  region (the DxO image warped back onto the stack's grid; our pipeline's exposure, white
+  balance, black, contrast, saturation and an 8-point curve fitted per region on starless data
+  in display space; stars separated at −0.6 EV; Local contrast matched on the Milky Way's
+  8–60 px structure). Result: sky, lake, forest within 1–5% of DxO's brightness, Milky Way
+  core structure 0.0188 vs ~0.019, stars' prominence matched; remaining: the twilight band
+  ~12% brighter, the deepest forest shadows darker. Needed: Local contrast up to 3 (was 1;
+  DxO's look is ~2.7). Possible next: a "match a reference edit" feature doing this fit in
+  the app.
+
 ## Risks and open questions
 
 - **ECC port accuracy** (M1). Ground alignment is what makes tracked shots work. Mitigation:
