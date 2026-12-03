@@ -754,8 +754,15 @@ Desktop (8.3 GB VM, Linux), batch03b:
   fading out over 3% of the height below it, water taken out; `skyline` follows the lowest
   sky seen in each column, through the gaps under the branches). A new layer on Trees starts
   as a copy of the Sky layer; with Ground − Trees, the bands are gone and the distant
-  mountain loses its pale outline. Still to do: make the stack's foliage sharper at the source
-  (median or sharpest frames around foliage against the sky), and perhaps take Trees out of
+  mountain loses its pale outline. Sharper foliage at the source was tried (2026-12-02) and
+  dropped: near the skyline, where the frames disagree, the ground was rebuilt from the
+  frames agreeing with the one with the most detail (the anchor). On batch03b it barely
+  helped (partly-sky matte 2.05% → 1.97% of pixels) and left that area about 2.6 frames deep
+  instead of 8 (noisier). The reason (`astro-stack warp --dump`): every frame's branches are
+  already as soft as the stack's (blurred within each 25 s exposure; detail 1.22–1.36 across
+  frames, no offset between them at the tree), so no choice of frames is sharper. Crisper
+  trees need a short exposure for the foreground (e.g. a high-ISO frame through
+  `--ground-frame`), or the Trees region at edit time. Still to do: perhaps take Trees out of
   a detected Ground by default. (user, 2026-12-02): improve the transition band where
   the treeline and horizon meet the sky (the soft matte edge shows as a halo after edits).
 - ~~**Reorganise the project page layout**~~ Done (2026-12-02): Frames and Stack (with Settings
