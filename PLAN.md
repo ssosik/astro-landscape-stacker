@@ -848,6 +848,37 @@ Desktop (8.3 GB VM, Linux), batch03b:
   DxO's look is ~2.7). Possible next: a "match a reference edit" feature doing this fit in
   the app.
 
+- **"Match a reference edit"** (follow-up of the DxO match, 2026-12-03): in the app, take a
+  finished image of the same stack (e.g. a DxO PhotoLab export) and set each region's layer to
+  match it, ready to fine-tune. The steps exist as scripts (scratch, not in the repo): warp the
+  reference back onto the stack's grid (undo the straighten and crop; offset by phase
+  correlation against our own export), then per region fit exposure, white balance, black,
+  contrast, saturation and an 8-point curve on starless data in display space (robust least
+  squares, several starting exposures because a clipped start has no gradient), regions
+  inside another fitted on top of it (the horizon band on the sky); star brightness from
+  how far stars stand out of the sky, Local contrast from the Milky Way's 8–60 px structure.
+  Port the fit to Rust (server side, on the proxy) with an upload and a "Match" button.
+- **Fit determinism and the twilight band** (follow-up, 2026-12-03): refitting the Sky layer
+  on the same data gave a different curve in a second run (curve points at different
+  quantiles), and the Horizon band was then fitted on top of that curve, not the one in the
+  project; its curve caps the band's brightest tones at 0.60. The band stays ~12% brighter and
+  a little yellower than DxO's. Find why the refit differs, then refit the band on the Sky
+  layer as applied.
+- **The far-left tree's matte** (follow-up, 2026-12-03): batch03b's matte keys the big tree's
+  visible sky gaps as only 0–30% sky, so edits there follow the ground's settings; strong
+  Local contrast (2.7, as in the DxO match) then shows pale blotches in those gaps. The brush
+  snapping evaluation found the brush correct and the matte wrong there. Improve the matte's
+  crown key for canopy gaps against twilight sky (see the soft matte guards in M1).
+- **Water patch between the near bushes** (follow-up, 2026-12-03): water detection still
+  misses the small patch of open water between batch03b's near bushes (bottom centre); Grow +
+  takes it in a click. Possibly: grow detected water into smooth areas whose colour matches
+  the water already found, not only the mirror's.
+- **Fine controls on the sliders** (user, 2026-12-03): finer, more precise adjustment than
+  dragging a slider allows. To confirm with the user; likely: type an exact value, nudge with
+  the arrow keys (Shift for bigger steps, Alt for smaller), a slower drag with a modifier key,
+  and finer steps near zero for the sensitive ones (exposure, temperature, tint, Local
+  contrast).
+
 ## Risks and open questions
 
 - **ECC port accuracy** (M1). Ground alignment is what makes tracked shots work. Mitigation:
