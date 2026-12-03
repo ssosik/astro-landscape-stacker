@@ -44,7 +44,7 @@ const TOLERANCE: f32 = 0.10;
 
 /// How regions are drawn over the image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Draw {
+pub enum Draw {
     Off,
     Tint,
     Outline,
@@ -53,9 +53,9 @@ enum Draw {
 }
 
 impl Draw {
-    const ALL: [Draw; 4] = [Draw::Tint, Draw::Outline, Draw::Solo, Draw::Off];
+    pub const ALL: [Draw; 4] = [Draw::Tint, Draw::Outline, Draw::Solo, Draw::Off];
 
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Draw::Off => "Hidden",
             Draw::Tint => "Tint",
@@ -92,8 +92,9 @@ pub fn RegionsPanel(
     tool: RwSignal<Option<ViewerTool>>,
     /// Finished gestures from the viewer, applied here to the selected region.
     gestures: RwSignal<Option<Gesture>>,
+    /// How regions are drawn over the image (chosen above the image).
+    show: RwSignal<Draw>,
 ) -> impl IntoView {
-    let show = RwSignal::new(Draw::Tint);
     let hidden = RwSignal::new(HashSet::<String>::new());
     let selected = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
@@ -519,11 +520,6 @@ pub fn RegionsPanel(
                     <a class="small" href=zip_url.clone() download=""
                         title="Every region's full-resolution mask (PNG, 255 = inside) in one ZIP, named after the regions">"Download all masks"</a>
                 </Show>
-                <span class="spacer"></span>
-                <span class="muted small">"Show:"</span>
-                {Draw::ALL.iter().map(|&m| view! {
-                    <button class:active=move || show.get() == m on:click=move |_| show.set(m)>{m.label()}</button>
-                }).collect_view()}
             </div>
             <Show when=move || regions.with(Vec::is_empty)>
                 <p class="muted small">"No regions yet. Detect: adds sky, ground, water, the horizon band or trees in one click (Add all adds them all)."</p>

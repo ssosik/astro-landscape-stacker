@@ -188,3 +188,15 @@ svg.curve .pt { fill: var(--accent, #7aa2ff); stroke: #0e1118; stroke-width: 1.5
 .detect-row .detect { display: inline-flex; align-items: center; gap: 6px; }
 .detect-row .dot { width: 0.7em; height: 0.7em; border-radius: 50%; display: inline-block; }
 .detect-row .detect:disabled .dot { opacity: 0.4; }
+
+/* the side panel: everything shrinks to its width (a range input won't go below ~129 px by
+   itself), rows wrap, nothing scrolls sideways; it still scrolls up and down (wheel, touch)
+   but without a visible scrollbar */
+.result-side { overflow-x: hidden; scrollbar-width: none; }
+.result-side::-webkit-scrollbar { display: none; }
+.result-side input[type=range] { min-width: 0; width: 100%; }
+.result-side select, .result-side input[type=number] { max-width: 100%; min-width: 0; }
+.result-side .row { flex-wrap: wrap; min-width: 0; }
+.result-side .slider { grid-template-columns: minmax(70px, 92px) minmax(0, 1fr) 46px; }
+.result-side .slider.inline { grid-template-columns: minmax(70px, 92px) minmax(0, 1fr) 46px; }
+.result-side svg { max-width: 100%; }

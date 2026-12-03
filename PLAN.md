@@ -881,6 +881,12 @@ Desktop (8.3 GB VM, Linux), batch03b:
   lift), and a layer's Black point goes to −0.2 (lifts the shadows; slider −0.1..0.3).
   Refitted Ground, Water and Trees: Ground's 10th percentile 0.009 → 0.023 (DxO 0.025), Trees'
   0.024 (DxO 0.019); the guide's example updated.
+- ~~**UI: region display above the image, side panel fit, layers per region, softening**~~
+  Done (user, 2026-12-03): the Tint / Outline / Solo / Hidden buttons moved above the image
+  (right); the side panel fits its width (range inputs and rows shrink and wrap; it scrolls
+  up and down without a visible scrollbar, nothing sideways); every new region gets a layer
+  (Trees from the Sky layer's settings), removed with it; Sharpen −1..2 (below 0 softens the
+  1 px detail).
 - **Fine controls on the sliders** (user, 2026-12-03): finer, more precise adjustment than
   dragging a slider allows. To confirm with the user; likely: type an exact value, nudge with
   the arrow keys (Shift for bigger steps, Alt for smaller), a slower drag with a modifier key,

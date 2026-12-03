@@ -514,32 +514,21 @@ pub fn AdjustPanel(
         layers.update(|ls| ls.push(AdjustLayer { id, region, enabled: true, params, tone }));
     };
     let add = move |_| add_layer(Some(new_region.get_untracked()).filter(|r| !r.is_empty()));
-    // a newly detected Trees region comes out of the ground (the server subtracts it), so it
-    // gets a layer of its own at once, from the sky's settings, when the sky has a layer
+    // a new region gets an adjustment layer (a tab) at once; a removed one takes its layers
+    // with it (above). Trees start from the sky's settings (`add_layer`)
     let known =
         StoredValue::new(project.with_untracked(|p| {
             p.as_ref().map(|p| p.regions.iter().map(|r| r.id.clone()).collect::<Vec<_>>())
         }));
     Effect::new(move |_| {
-        let regions: Option<Vec<(String, RegionKind, bool)>> = project
-            .with(|p| p.as_ref().map(|p| p.regions.iter().map(|r| (r.id.clone(), r.kind, r.auto)).collect()));
+        let regions: Option<Vec<String>> =
+            project.with(|p| p.as_ref().map(|p| p.regions.iter().map(|r| r.id.clone()).collect()));
         let Some(regions) = regions else { return };
         let before = known.get_value();
-        known.set_value(Some(regions.iter().map(|r| r.0.clone()).collect()));
+        known.set_value(Some(regions.clone()));
         let Some(before) = before else { return }; // the first list: nothing is new
-        let kinds: Vec<(String, RegionKind)> = regions.iter().map(|r| (r.0.clone(), r.1)).collect();
-        let kind_of = |rid: &String| kinds.iter().find(|(id, _)| id == rid).map(|(_, k)| *k);
-        for (rid, kind, auto) in &regions {
-            if *kind != RegionKind::Trees || !*auto || before.contains(rid) {
-                continue;
-            }
-            let (has_sky, has_own) = layers.with_untracked(|ls| {
-                (
-                    ls.iter().any(|l| l.region.as_ref().and_then(kind_of) == Some(RegionKind::Sky)),
-                    ls.iter().any(|l| l.region.as_ref() == Some(rid)),
-                )
-            });
-            if has_sky && !has_own {
+        for rid in regions.iter().filter(|r| !before.contains(r)) {
+            if !layers.with_untracked(|ls| ls.iter().any(|l| l.region.as_ref() == Some(rid))) {
                 add_layer(Some(rid.clone()));
             }
         }
@@ -802,7 +791,7 @@ pub fn AdjustPanel(
                                             {[("Noise", (|d| &mut d.denoise) as fn(&mut api::Detail) -> &mut f32, 0.0f32, 1.0f32,
                                                 "Smooth fine grain in the brightness (stars and edges kept)"),
                                               ("Colour noise", |d| &mut d.color_denoise, 0.0, 1.0, "Smooth colour blotches (brightness kept)"),
-                                              ("Sharpen", |d| &mut d.sharpen, 0.0, 2.0, "Fine-scale sharpening (1 px); see it at 1:1"),
+                                              ("Sharpen", |d| &mut d.sharpen, -1.0, 2.0, "Fine-scale sharpening (1 px); below 0 softens instead (−1: the fine detail blurred away); see it at 1:1"),
                                               ("Local contrast", |d| &mut d.clarity, -1.0, 3.0, "Large-scale contrast (25 px): structure in the Milky Way; above 1 for a strongly processed look")]
                                                 .into_iter().map(|(label, field, lo, hi, help)| {
                                                     let (w, g) = (w_d.clone(), g_d.clone());

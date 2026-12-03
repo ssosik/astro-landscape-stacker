@@ -15,7 +15,7 @@ use wasm_bindgen::JsCast;
 use crate::adjust::AdjustPanel;
 use crate::api::{self as http, Output};
 use crate::framing::FramingPanel;
-use crate::regions::RegionsPanel;
+use crate::regions::{Draw, RegionsPanel};
 use crate::upload::{is_frame, upload_file};
 use crate::viewer::{Gesture, Overlay, Tool, Viewer};
 use crate::{fmt, projects::job_label};
@@ -225,6 +225,8 @@ pub fn ProjectPage() -> impl IntoView {
 
     // regions drawn over the viewer (set by the regions panel)
     let overlays = RwSignal::new(Vec::<Overlay>::new());
+    // how regions are drawn over the image
+    let region_show = RwSignal::new(Draw::Tint);
     // the region tool (chosen in the regions panel) and the gestures made with it in the viewer
     let tool = RwSignal::new(None::<Tool>);
     let gestures = RwSignal::new(None::<Gesture>);
@@ -481,6 +483,13 @@ pub fn ProjectPage() -> impl IntoView {
                 <h2>"Result"</h2>
                 <div class="result-grid" class:side-closed=move || !side_open.get()>
                     <div class="result-main">
+                        <div class="row small region-show">
+                            <span class="spacer"></span>
+                            <span class="muted" title="How the regions are drawn over the image">"Regions:"</span>
+                            {Draw::ALL.iter().map(|&m| view! {
+                                <button class="small" class:active=move || region_show.get() == m on:click=move |_| region_show.set(m)>{m.label()}</button>
+                            }).collect_view()}
+                        </div>
                         <Viewer pid=pid.clone() version overlays tool=viewer_tool on_gesture canvas preview adjusted crop_frame=frame/>
                         <div class="row small">
                             "Download: "
@@ -492,7 +501,7 @@ pub fn ProjectPage() -> impl IntoView {
                         </div>
                         <details class="regions-box" open>
                             <summary><h3 class="inline">"Regions"</h3><span class="muted small">" and the tools to edit them"</span></summary>
-                            <RegionsPanel pid=pid2.clone() project error overlays tool gestures/>
+                            <RegionsPanel pid=pid2.clone() project error overlays tool gestures show=region_show/>
                         </details>
                     </div>
                     <aside class="result-side">

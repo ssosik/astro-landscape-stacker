@@ -80,7 +80,7 @@ pub struct Detail {
     pub denoise: f32,
     /// 0..1: smooth colour noise.
     pub color_denoise: f32,
-    /// 0..2: fine-scale sharpening.
+    /// −1..2: fine-scale sharpening; below 0 softening (−1: the fine detail blurred away).
     pub sharpen: f32,
     /// −1..3: large-scale local contrast (above 1: a strongly processed look).
     pub clarity: f32,
@@ -360,6 +360,21 @@ mod tests {
         let at = |k: usize| (((k % w) as f32 + 0.5) / w as f32, ((k / w) as f32 + 0.5) / h as f32);
         let f = fields(v, w, h, scale, &coarse, at);
         v.as_chunks::<3>().0.iter().enumerate().flat_map(|(k, c)| apply(&d, &f, k, *c)).collect()
+    }
+
+    #[test]
+    fn negative_sharpen_softens() {
+        // a step edge: sharpening raises the contrast next to it, a negative value lowers it,
+        // and −1 is the edge blurred at the fine scale
+        let (w, h) = (40, 10);
+        let v: Vec<f32> = (0..w * h).flat_map(|i| if i % w < 20 { [0.1f32; 3] } else { [0.4; 3] }).collect();
+        let step = |s: f32| {
+            let out = run(Detail { sharpen: s, ..Default::default() }, &v, w, h, 1.0);
+            let at = |x: usize| out[(5 * w + x) * 3];
+            at(20) - at(19)
+        };
+        let (plain, sharp, soft) = (step(0.0), step(1.0), step(-1.0));
+        assert!(sharp > plain && soft < plain && soft > 0.0, "{soft} {plain} {sharp}");
     }
 
     #[test]

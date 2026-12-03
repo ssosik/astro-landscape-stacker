@@ -101,8 +101,13 @@ layer it gives Trees a layer with the Sky layer's settings (see the
 [worked example](#suggested-edits-a-worked-example)). Undo on Ground puts the trees back.
 
 Detected regions are detected again after every new stack. Each region's row has **Show**,
-its colour, **Tint** or **Outline**, **Solo**, its mask as a PNG, and **Remove**; "✎ N edits"
-marks hand edits. **Show all** toggles every region; **Download all masks** gets a ZIP.
+its colour, its mask as a PNG, and **Remove**; "✎ N edits" marks hand edits. **Show all**
+toggles every region; **Download all masks** gets a ZIP. How regions are drawn over the image
+is chosen above the image, at the right: **Regions: Tint**, **Outline**, **Solo** (only the
+selected region, the rest darkened) or **Hidden**.
+
+A new region gets an adjustment layer (its own tab) at once, and removing a region removes its
+layers.
 
 ### Editing a region
 
@@ -138,8 +143,8 @@ gives a clean treeline.
 
 ## Adjustment layers
 
-Under **Adjustments**, pick a region (or **Whole image**) and click **+ Layer**. Each
-layer has its own tab; layers apply in order, first tab first (**Move up / Move down**).
+Each region gets a layer when it is added; for another (or one on the **Whole image**), pick
+it under **Adjustments** and click **+ Layer**. Each layer has its own tab; layers apply in order, first tab first (**Move up / Move down**).
 **Solo** shows only that layer's effect, **On / off** disables it, and **Show edits** compares
 before and after. Every slider resets on double-click.
 
@@ -154,7 +159,7 @@ before and after. Every slider resets on double-click.
 | Colour by hue | Hue, saturation and luminance for eight colour bands. |
 | Remove green | Caps green at the mean of red and blue (SCNR): green casts from airglow or light pollution. |
 | Sky background | **Fit** a smooth surface to the region (stars and the Milky Way core ignored) and take it out: light-pollution gradients and twilight glow. **Smoothness** 1 is a tilt, 2 a bowl; **Strength** below 1 keeps some glow; **Neutral** also greys the background. Best on a Sky layer. |
-| Detail | **Noise** and **Colour noise** reduction, **Sharpen** (see it at 1:1), **Local contrast** (structure in the Milky Way). |
+| Detail | **Noise** and **Colour noise** reduction, **Sharpen** (see it at 1:1; below 0 it softens the fine detail instead, down to −1), **Local contrast** (structure in the Milky Way, up to 3). |
 
 ## The stretch and sky colour
 
