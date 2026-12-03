@@ -18,7 +18,8 @@ export, then suggests edits to start from.
 9. [Straighten and crop](#straighten-and-crop)
 10. [Export](#export)
 11. [Suggested edits: a worked example](#suggested-edits-a-worked-example)
-12. [Troubleshooting](#troubleshooting)
+12. [Example: matching a DxO PhotoLab edit](#example-matching-a-dxo-photolab-edit)
+13. [Troubleshooting](#troubleshooting)
 
 ## Before you shoot
 
@@ -241,6 +242,51 @@ of the same stack; use them as a starting point and adjust by eye.
 Why this order: regions first (layers need them), stars before the sky layer (so sky edits see
 the starless sky), the background fit before exposure and colour (it changes what they act
 on), the stretch and colour last.
+
+## Example: matching a DxO PhotoLab edit
+
+The same lake stack (batch03b, 8 × 25 s), edited to look like a finished DxO PhotoLab version
+of it: a deep blue sky, a strongly structured Milky Way with warm dust and dark lanes, many
+crisp stars, a dim lake and dark forest, clean tree edges. These values were fitted region by
+region to the DxO image, then checked by exporting from the app: sky, lake and forest come
+within a few percent of DxO's brightness, and the Milky Way's structure and the stars match.
+On another batch, use them as a starting point and adjust by eye.
+
+1. **Stack** with the default settings.
+2. **Regions** (kind, from **detection**, **Add region**): **Sky**, **Ground**, **Water**,
+   **Horizon**, **Trees** (adding Trees takes it out of Ground for you). Then take the water
+   out of the ground: select Ground → **Combine with** Water → **Subtract**. Optionally
+   **Grow +** on Water to add open water that detection missed (the patch between the near
+   bushes).
+3. **Stars:** **Separate stars** on, **Brightness** −0.6; Reduce and Colour at 0. Processing
+   the sky without its stars and adding them back is what gives the many crisp stars.
+4. **Stretch:** the default (Asinh, Strength 8, Keep colour 0, Colour boost 0).
+5. **Layers**, in this order (all other sliders at 0):
+
+   | Layer | Exposure | Temperature | Tint | Contrast | Saturation | Also |
+   |---|---|---|---|---|---|---|
+   | Sky | −2.10 | +0.04 | −0.07 | +0.24 | +1.00 | Curve (below); Detail: Noise 0.5, Colour noise 0.5, **Local contrast 2.7** |
+   | Ground | −1.63 | −0.02 | −0.32 | −0.45 | −0.13 | |
+   | Water | −2.09 | −0.06 | −0.05 | −0.48 | −0.21 | |
+   | Horizon band | +0.57 | +0.18 | +0.14 | +1.02 | −0.48 | Black point 0.06; curve (below) |
+   | Trees | −2.69 | −0.52 | −1.02 | −0.50 | −0.17 | |
+
+   - **Sky curve:** lift the black end, otherwise nearly straight: (0, 0.26), (0.32, 0.35),
+     (0.38, 0.41), (0.46, 0.48), (1, 1). The darkest sky stays off black while the Milky Way's
+     dust lanes keep their contrast.
+   - **Horizon band curve:** (0, 0.48), (0.46, 0.48), (0.55, 0.51), (0.6, 0.54), (1, 0.60).
+     This is the least certain part of the fit and it caps the band's brightest tones; try the
+     layer without it first and judge the twilight glow by eye.
+   - The order matters for the Horizon band: its values assume the Sky layer has already
+     applied (the band lies inside the sky).
+6. **Straighten & crop:** angle 3.2° (or **Straighten** along the far shore), **Full crop**.
+7. **Export:** sRGB, 16-bit TIFF.
+
+What makes the look: separated stars at −0.6 EV; the sky darkened by two stops with full
+saturation; strong local contrast (2.7) for the Milky Way's structure; and the ground, water
+and trees each darkened by 1.6–2.7 stops with less contrast, which keeps the lake dim and the
+forest dark without a pale band at the tree edges. Still a little different from DxO's: the
+twilight band (about 12% brighter here) and the deepest forest shadows (darker here).
 
 ## Troubleshooting
 
