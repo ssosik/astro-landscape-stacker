@@ -109,6 +109,13 @@ Select a region, then a tool:
   alike (**Reset** goes back to 0.10). **Sample at start** compares with the colour where the
   stroke starts: start on a sky gap and paint over the canopy to add only the gaps.
 - **Fill + / Fill −:** click to add or remove the connected area of similar colour.
+- **Grow + / Grow −:** click to grow outward through the connected pixels like the clicked
+  spot, with a soft edge. Its sliders set what "like" means: **Brightness**, **Colour**
+  (whatever its brightness), **Hue** and **Texture** (smooth water vs leaves) are weights from
+  0 to 1, **Sensitivity** sets how far it reaches, **Feather** the edge's softness in pixels.
+  Clicking the bright part of a lake adds the bright water and stops at the dark reflection;
+  with Brightness at 0, colour alone takes the dark water too. Each click is one edit (undo
+  takes it back).
 - **Gradient:** drag from full strength to none, **Linear** or **Radial**, to add, subtract or
   intersect (e.g. keep only the lower part of the sky).
 - **Line:** click points along the horizon, double-click or Enter to finish; the band fades out
@@ -239,8 +246,8 @@ on), the stretch and colour last.
   exposures closer.
 - **Ghosted or doubled trees:** check the **Ground light excess** line and the
   **Matte** view; a bumped frame can be left out under **Frames**.
-- **Water region takes in dark bushes:** subtract them with **Paint −** (Snap to edges on), or a
-  **Gradient** subtract from the bottom edge.
+- **Water region takes in dark bushes, or misses some water:** **Grow −** on the bushes or
+  **Grow +** on the missed water; **Paint −** (Snap to edges on) for small bits.
 - **Trails left in the sky:** lower **Rejection (σ)** to 2.5 and stack again.
 - **The colour boost turns the sky too blue:** use **Boost about: Sky**.
 - **Preview and export differ slightly:** the preview is a reduced copy; noise reduction and

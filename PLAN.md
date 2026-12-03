@@ -714,7 +714,15 @@ Desktop (8.3 GB VM, Linux), batch03b:
   region's full-resolution `mask.png`, named after the regions.
 - ~~**Reset button for the brush/fill Tolerance slider**~~ Done (2026-12-02), with the value shown. (user, 2026-12-02): back to the default
   0.10.
-- **Flow-style region growing** (user, 2026-12-02): click to grow a region outward with
+- ~~**Flow-style region growing**~~ Done (2026-12-03): **Grow + / Grow −** (`Edit::Grow`,
+  `engine::edits::grow`). Worked at ~2000 px wide: brightness, colour relative to brightness
+  (opponent colour / (L + 0.05)), hue (only where there is colour) and texture (5x5 brightness
+  spread) against the clicked 5x5 patch, weighted 0..1 by the sliders; similarity falls to one
+  half at a distance set by Sensitivity; the 8-connected area more than half similar from the
+  click, plus partly similar pixels just outside it, feathered, scaled up into the mask. 0.19 s
+  a click on batch03b; clicking the bright open water takes it and stops at the dark
+  reflection, and also takes the patch between the near bushes that water detection misses.
+  (user, 2026-12-02): click to grow a region outward with
   selection sliders for feathering, sensitivity, hue, colour, brightness and texture. Use
   case: the water has light and dark parts; clicking a bright part of the water should add the
   bright water.

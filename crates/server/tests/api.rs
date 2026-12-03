@@ -531,6 +531,18 @@ async fn check_regions(app: &Router, id: &str) {
     assert_eq!(s, StatusCode::OK, "{p}");
     let m = custom_mask().await;
     assert_eq!((m[1300 * 1600 + 800], m[100 * 1600 + 800]), (255, 0));
+    // click-grow in the lake, then taken out again with the same click; bad settings refused
+    let (s, p) = stroke(json!({"op": "grow", "add": true, "point": [800, 1300]})).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    let m = custom_mask().await;
+    assert_eq!((m[1300 * 1600 + 800], m[100 * 1600 + 800]), (255, 0), "the lake, not the sky");
+    let grow_out = json!({"op": "grow", "add": false, "point": [800, 1300], "params": {"sensitivity": 0.8}});
+    assert_eq!(stroke(grow_out).await.0, StatusCode::OK);
+    assert_eq!(custom_mask().await[1300 * 1600 + 800], 0);
+    let bad = json!({"op": "grow", "add": true, "point": [800, 1300], "params": {"hue": 2.0}});
+    assert_eq!(stroke(bad).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(undo().await.0, StatusCode::OK);
+    assert_eq!(undo().await.0, StatusCode::OK);
     // gradient intersected: only the lower part of what was filled is kept
     let (s, _) = stroke(
         json!({"op": "gradient", "mode": "intersect", "shape": "linear", "from": [0, 1600], "to": [0, 1400]}),

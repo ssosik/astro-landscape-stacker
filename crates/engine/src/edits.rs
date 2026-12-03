@@ -10,6 +10,40 @@
 
 use rayon::prelude::*;
 
+/// Typical differences of each measure (display values 0..1): one unit of distance.
+const GROW_BRIGHTNESS: f32 = 0.08;
+const GROW_COLOUR: f32 = 0.1;
+const GROW_HUE: f32 = 0.5;
+// radians
+const GROW_TEXTURE: f32 = 0.03;
+
+/// Width the grow is worked out at (wider images are averaged down).
+const GROW_WIDTH: usize = 2000;
+
+/// How a grow judges which pixels are like the clicked one: weights 0..1 of each measure,
+/// how far it reaches, and the edge's softness (`api::Grow` on the wire).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GrowParams {
+    /// 0 (only very close pixels) .. 1 (far-reaching).
+    pub sensitivity: f32,
+    pub brightness: f32,
+    /// The colour as a whole (opponent colour relative to brightness: the same colour lit
+    /// more or less is the same).
+    pub colour: f32,
+    /// The hue alone (only where there is colour to have a hue).
+    pub hue: f32,
+    /// Local variation of brightness (smooth water vs leaves).
+    pub texture: f32,
+    /// Softness of the edge, image pixels.
+    pub feather: f32,
+}
+
+impl Default for GrowParams {
+    fn default() -> Self {
+        Self { sensitivity: 0.5, brightness: 1.0, colour: 0.5, hue: 0.5, texture: 0.5, feather: 4.0 }
+    }
+}
+
 /// 8-bit RGB rows `y0..y0 + rows` of an image `width` wide (interleaved).
 pub struct Guide<'a> {
     pub width: usize,
@@ -238,6 +272,128 @@ pub fn gradient(mask: &mut [u8], w: usize, h: usize, mode: Mode, radial: bool, f
     let _ = h;
 }
 
+/// Grow from `seed` (image pixels) through the connected pixels like the 5x5 patch there, and
+/// add the result to (or take it from) the mask. Each pixel's distance to the patch combines
+/// the measures by their weights; similarity falls to one half at a distance set by the
+/// sensitivity. The region is the connected area more than half similar, plus the partly
+/// similar pixels just outside it (soft edges along gradual changes), feathered. `guide` must
+/// hold the whole image.
+pub fn grow(mask: &mut [u8], w: usize, h: usize, add: bool, seed: [f32; 2], p: &GrowParams, guide: &Guide) {
+    use crate::blur::gaussian;
+    use crate::plane::Plane;
+    if !(seed[0] >= 0.0 && seed[1] >= 0.0 && seed[0] < w as f32 && seed[1] < h as f32) {
+        return;
+    }
+    // the working image: opponent colour, averaged over f x f blocks
+    let f = w.div_ceil(GROW_WIDTH).max(1);
+    let (gw, gh) = (w.div_ceil(f), h.div_ceil(f));
+    let feat: Vec<[f32; 3]> = (0..gw * gh)
+        .into_par_iter()
+        .map(|i| {
+            let (bx, by) = (i % gw * f, i / gw * f);
+            let mut acc = [0f32; 3];
+            let mut n = 0f32;
+            for y in by..(by + f).min(h) {
+                for x in bx..(bx + f).min(w) {
+                    let c = guide.px(x, y);
+                    acc[0] += 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+                    acc[1] += c[0] - c[1];
+                    acc[2] += 0.5 * (c[0] + c[1]) - c[2];
+                    n += 1.0;
+                }
+            }
+            // colour relative to brightness (the offset keeps near-black noise in bounds)
+            let l = acc[0] / n;
+            [l, acc[1] / n / (l + 0.05), acc[2] / n / (l + 0.05)]
+        })
+        .collect();
+    let lum: Vec<f32> = feat.iter().map(|c| c[0]).collect();
+    let (m1, m2) =
+        (box_mean(&lum, gw, gh, 2), box_mean(&lum.iter().map(|v| v * v).collect::<Vec<_>>(), gw, gh, 2));
+    let tex: Vec<f32> = (0..gw * gh).map(|i| (m2[i] - m1[i] * m1[i]).max(0.0).sqrt()).collect();
+    // the clicked patch
+    let (sx, sy) = ((seed[0] as usize / f).min(gw - 1), (seed[1] as usize / f).min(gh - 1));
+    let (mut r, mut n) = ([0f32; 4], 0f32);
+    for y in sy.saturating_sub(2)..(sy + 3).min(gh) {
+        for x in sx.saturating_sub(2)..(sx + 3).min(gw) {
+            let i = y * gw + x;
+            r = [r[0] + feat[i][0], r[1] + feat[i][1], r[2] + feat[i][2], r[3] + tex[i]];
+            n += 1.0;
+        }
+    }
+    let r = r.map(|v| v / n);
+    let r_chroma = r[1].hypot(r[2]);
+    let wsum = (p.brightness + p.colour + p.hue + p.texture).max(1e-3);
+    let reach = 0.25 + 2.75 * p.sensitivity.clamp(0.0, 1.0);
+    let sim: Vec<f32> = (0..gw * gh)
+        .into_par_iter()
+        .map(|i| {
+            let c = feat[i];
+            let db = (c[0] - r[0]) / GROW_BRIGHTNESS;
+            let dc = (c[1] - r[1]).hypot(c[2] - r[2]) / GROW_COLOUR;
+            // hue counts only where both have colour
+            let chroma = c[1].hypot(c[2]).min(r_chroma);
+            let ang = (c[2].atan2(c[1]) - r[2].atan2(r[1])).abs();
+            let ang = ang.min(std::f32::consts::TAU - ang);
+            let dh = ang / GROW_HUE * smoothstep(0.03, 0.1, chroma);
+            let dt = (tex[i] - r[3]) / GROW_TEXTURE;
+            let d2 =
+                (p.brightness * db * db + p.colour * dc * dc + p.hue * dh * dh + p.texture * dt * dt) / wsum;
+            (-(d2 / (reach * reach)) * std::f32::consts::LN_2).exp()
+        })
+        .collect();
+    // the connected area more than half similar (8-connected)
+    let mut core = vec![false; gw * gh];
+    let start = sy * gw + sx;
+    if sim[start] > 0.5 {
+        core[start] = true;
+        let mut queue = vec![start];
+        while let Some(i) = queue.pop() {
+            let (x, y) = ((i % gw) as isize, (i / gw) as isize);
+            for (dx, dy) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+                let (nx, ny) = (x + dx, y + dy);
+                if nx < 0 || ny < 0 || nx >= gw as isize || ny >= gh as isize {
+                    continue;
+                }
+                let j = ny as usize * gw + nx as usize;
+                if !core[j] && sim[j] > 0.5 {
+                    core[j] = true;
+                    queue.push(j);
+                }
+            }
+        }
+    }
+    // soft: the core feathered, and partly similar pixels within 3 working pixels of it
+    let corep = Plane::from_vec(gw, gh, core.iter().map(|&c| c as u8 as f32).collect());
+    let near = box_mean(&corep.data, gw, gh, 3);
+    let sigma = (p.feather / f as f32).max(0.0);
+    let soft = if sigma > 0.05 { gaussian(&corep, sigma as f64).data } else { corep.data.clone() };
+    let val: Vec<f32> = (0..gw * gh)
+        .map(|i| {
+            let edge = if near[i] > 0.0 && sim[i] > 0.2 { sim[i] } else { 0.0 };
+            soft[i].max(edge).max(core[i] as u8 as f32 * soft[i].max(0.5)).clamp(0.0, 1.0)
+        })
+        .collect();
+    // back to full size (bilinear) into the mask
+    let mode = if add { Mode::Add } else { Mode::Subtract };
+    mask.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        let fy = ((y as f32 + 0.5) / f as f32 - 0.5).clamp(0.0, (gh - 1) as f32);
+        let (y0, ty) = (fy.floor() as usize, fy - fy.floor());
+        let y1 = (y0 + 1).min(gh - 1);
+        for (x, m) in row.iter_mut().enumerate() {
+            let fx = ((x as f32 + 0.5) / f as f32 - 0.5).clamp(0.0, (gw - 1) as f32);
+            let (x0, tx) = (fx.floor() as usize, fx - fx.floor());
+            let x1 = (x0 + 1).min(gw - 1);
+            let top = val[y0 * gw + x0] * (1.0 - tx) + val[y0 * gw + x1] * tx;
+            let bot = val[y1 * gw + x0] * (1.0 - tx) + val[y1 * gw + x1] * tx;
+            let a = top * (1.0 - ty) + bot * ty;
+            if a > 0.0 {
+                combine(m, a, mode);
+            }
+        }
+    });
+}
+
 /// He et al.'s guided filter of `p` with grey guide `i` (`w x h`), box radius `r`.
 fn guided(i: &[f32], p: &[f32], w: usize, h: usize, r: usize, eps: f32) -> Vec<f32> {
     let mean = |v: &[f32]| box_mean(v, w, h, r);
@@ -438,6 +594,69 @@ mod tests {
         assert_eq!(m[25 * w + 50], 0);
         assert_eq!(m[57 * w + 50], 0, "below: a shorter feather");
         assert!(m[60 * w + 5] > 245, "extended flat beyond the ends");
+    }
+
+    /// Water (smooth, blue-grey, getting darker downwards over rows 60..100) at the left, leaves
+    /// (dark green, textured) at the right, and a patch of the same water colour inside the
+    /// leaves at x 170..190, y 10..30.
+    fn grow_scene() -> (usize, usize, Vec<u8>) {
+        let (w, h) = (200, 100);
+        let mut rgb = vec![0u8; w * h * 3];
+        for y in 0..h {
+            for x in 0..w {
+                let water = |dark: f32| [150.0 * dark, 160.0 * dark, 185.0 * dark];
+                let c = if x < 100 {
+                    water(if y < 60 { 1.0 } else { 1.0 - 0.5 * (y - 60) as f32 / 40.0 })
+                } else if (170..190).contains(&x) && (10..30).contains(&y) {
+                    water(1.0)
+                } else {
+                    let t = ((x * 7 + y * 13) % 5) as f32 * 12.0;
+                    [30.0 + t, 70.0 + t, 25.0 + t]
+                };
+                let i = (y * w + x) * 3;
+                rgb[i..i + 3].copy_from_slice(&c.map(|v| v as u8));
+            }
+        }
+        (w, h, rgb)
+    }
+
+    #[test]
+    fn grow_takes_the_connected_like_area() {
+        let (w, h, rgb) = grow_scene();
+        let guide = Guide { width: w, y0: 0, rgb: &rgb };
+        let p = GrowParams { feather: 0.0, ..Default::default() };
+        let mut m = vec![0u8; w * h];
+        grow(&mut m, w, h, true, [30.0, 20.0], &p, &guide);
+        let at = |m: &[u8], x: usize, y: usize| m[y * w + x];
+        assert_eq!(at(&m, 50, 30), 255, "the water");
+        assert_eq!(at(&m, 150, 50), 0, "the leaves");
+        assert_eq!(at(&m, 180, 20), 0, "like it, but not connected");
+        // the darker water further down: reached with more sensitivity, not with less
+        let reach = |s: f32| {
+            let mut m = vec![0u8; w * h];
+            grow(&mut m, w, h, true, [30.0, 20.0], &GrowParams { sensitivity: s, ..p }, &guide);
+            (0..h).filter(|&y| at(&m, 50, y) > 127).count()
+        };
+        let (low, high) = (reach(0.1), reach(1.0));
+        assert!(low < high && high > 90 && low < 85, "rows reached: {low} vs {high}");
+        // brightness weighted out: the whole ramp is the same water
+        let mut m2 = vec![0u8; w * h];
+        grow(
+            &mut m2,
+            w,
+            h,
+            true,
+            [30.0, 20.0],
+            &GrowParams { brightness: 0.0, sensitivity: 0.1, ..p },
+            &guide,
+        );
+        assert!(at(&m2, 50, 95) > 127, "colour alone reaches the dark water");
+        // subtract takes it out again; a click outside the image does nothing
+        grow(&mut m, w, h, false, [30.0, 20.0], &p, &guide);
+        assert_eq!(at(&m, 50, 30), 0);
+        let before = m.clone();
+        grow(&mut m, w, h, true, [-5.0, 20.0], &p, &guide);
+        assert_eq!(m, before);
     }
 
     #[test]

@@ -47,6 +47,9 @@ pub enum Edit {
     Stroke(Stroke),
     /// Click-select: the connected pixels around `point` within `tolerance` of its colour.
     Fill(Fill),
+    /// Click-grow: the connected pixels like the area around `point`, by brightness, colour,
+    /// hue and texture, with a soft edge.
+    Grow(Grow),
     Gradient(Gradient),
     /// A band along a polyline, feathered above and below it (the horizon line tool).
     Line(Line),
@@ -119,6 +122,36 @@ pub struct Gradient {
     pub shape: Shape,
     pub from: [f32; 2],
     pub to: [f32; 2],
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Grow {
+    pub add: bool,
+    pub point: [f32; 2],
+    #[serde(default)]
+    pub params: GrowParams,
+}
+
+/// How a grow judges likeness: weights 0..1 of each measure, its reach and its edge.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct GrowParams {
+    /// 0 (only very close) .. 1 (far-reaching).
+    pub sensitivity: f32,
+    pub brightness: f32,
+    /// The colour whatever its brightness.
+    pub colour: f32,
+    pub hue: f32,
+    /// Smooth vs textured.
+    pub texture: f32,
+    /// Edge softness, image pixels.
+    pub feather: f32,
+}
+
+impl Default for GrowParams {
+    fn default() -> Self {
+        Self { sensitivity: 0.5, brightness: 1.0, colour: 0.5, hue: 0.5, texture: 0.5, feather: 4.0 }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

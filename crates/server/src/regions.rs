@@ -159,6 +159,19 @@ fn apply_edits(mask: &mut [u8], w: usize, h: usize, edits: &[Edit], stack: &FsPa
                 let rows = guide_rows(0, h)?;
                 ed::fill(mask, w, h, f.add, f.point, f.tolerance, &ed::Guide { width: w, y0: 0, rgb: &rows });
             }
+            Edit::Grow(g) => {
+                let rows = guide_rows(0, h)?;
+                let p = &g.params;
+                let params = ed::GrowParams {
+                    sensitivity: p.sensitivity,
+                    brightness: p.brightness,
+                    colour: p.colour,
+                    hue: p.hue,
+                    texture: p.texture,
+                    feather: p.feather,
+                };
+                ed::grow(mask, w, h, g.add, g.point, &params, &ed::Guide { width: w, y0: 0, rgb: &rows });
+            }
             Edit::Gradient(g) => {
                 ed::gradient(mask, w, h, mode(g.mode), g.shape == Shape::Radial, g.from, g.to)
             }
@@ -830,6 +843,14 @@ fn valid_edit(e: &Edit) -> ApiResult<()> {
                 && tol(s.tolerance)
         }
         Edit::Fill(f) => finite(&f.point) && tol(f.tolerance),
+        Edit::Grow(g) => {
+            let p = &g.params;
+            finite(&g.point)
+                && [p.sensitivity, p.brightness, p.colour, p.hue, p.texture]
+                    .iter()
+                    .all(|v| (0.0..=1.0).contains(v))
+                && (0.0..=200.0).contains(&p.feather)
+        }
         Edit::Gradient(g) => finite(&g.from) && finite(&g.to) && g.from != g.to,
         Edit::Region(r) => !r.region.is_empty() && r.region.len() <= 64,
         Edit::Line(l) => {

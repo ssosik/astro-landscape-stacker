@@ -5,14 +5,35 @@
 use std::collections::HashSet;
 
 use api::{
-    Edit, Fill, Gradient, Line, MaskView, Mode, NewRegion, Project, RegionKind, RegionPatch, RegionRef,
-    RegionSource, Shape, Stroke,
+    Edit, Fill, Gradient, Grow, GrowParams, Line, MaskView, Mode, NewRegion, Project, RegionKind,
+    RegionPatch, RegionRef, RegionSource, Shape, Stroke,
 };
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::api as http;
 use crate::viewer::{Gesture, Overlay, Tool as ViewerTool};
+
+const GROW_SLIDERS: [GrowSlider; 6] = [
+    (
+        "Sensitivity",
+        |g| &mut g.sensitivity,
+        1.0,
+        0.01,
+        "How far the region reaches: higher takes in pixels less like the clicked spot",
+    ),
+    (
+        "Brightness",
+        |g| &mut g.brightness,
+        1.0,
+        0.05,
+        "How much brightness counts (0: dark and bright water alike)",
+    ),
+    ("Colour", |g| &mut g.colour, 1.0, 0.05, "How much the colour counts, whatever its brightness"),
+    ("Hue", |g| &mut g.hue, 1.0, 0.05, "How much the hue alone counts (only where there is colour)"),
+    ("Texture", |g| &mut g.texture, 1.0, 0.05, "How much smooth vs textured counts (water vs leaves)"),
+    ("Feather", |g| &mut g.feather, 40.0, 1.0, "Softness of the edge, in image pixels"),
+];
 
 /// The brush's and fill's default colour tolerance.
 const TOLERANCE: f32 = 0.10;
@@ -40,6 +61,9 @@ impl Draw {
     }
 }
 
+/// The grow tool's sliders: label, field, maximum, step, help.
+type GrowSlider = (&'static str, fn(&mut GrowParams) -> &mut f32, f32, f32, &'static str);
+
 /// What the pointer does in the viewer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tool {
@@ -48,6 +72,8 @@ enum Tool {
     Subtract,
     FillAdd,
     FillSubtract,
+    GrowAdd,
+    GrowSubtract,
     Gradient,
     Line,
 }
@@ -137,6 +163,7 @@ pub fn RegionsPanel(
     let tolerance = RwSignal::new(TOLERANCE);
     let mode = RwSignal::new(Mode::Add);
     let shape = RwSignal::new(Shape::Linear);
+    let grow = RwSignal::new(GrowParams::default());
     let above = RwSignal::new(600.0f32);
     let below = RwSignal::new(100.0f32);
     Effect::new(move |_| {
@@ -146,7 +173,9 @@ pub fn RegionsPanel(
             Tool::Pan => None,
             Tool::Add => Some(ViewerTool::Paint { add: true, radius: size.get(), color: "#ffffff" }),
             Tool::Subtract => Some(ViewerTool::Paint { add: false, radius: size.get(), color: "#ff6060" }),
-            Tool::FillAdd | Tool::FillSubtract => Some(ViewerTool::Click),
+            Tool::FillAdd | Tool::FillSubtract | Tool::GrowAdd | Tool::GrowSubtract => {
+                Some(ViewerTool::Click)
+            }
             Tool::Gradient => Some(ViewerTool::Drag { radial: shape.get() == Shape::Radial }),
             Tool::Line => Some(ViewerTool::Polyline),
         });
@@ -170,9 +199,12 @@ pub fn RegionsPanel(
                     sample_start: sample_start.get_untracked(),
                     points: s.points,
                 }),
-                Gesture::Click(point) => {
-                    Edit::Fill(Fill { add: tool.get_untracked() == Tool::FillAdd, point, tolerance: tol })
-                }
+                Gesture::Click(point) => match tool.get_untracked() {
+                    t @ (Tool::GrowAdd | Tool::GrowSubtract) => {
+                        Edit::Grow(Grow { add: t == Tool::GrowAdd, point, params: grow.get_untracked() })
+                    }
+                    t => Edit::Fill(Fill { add: t == Tool::FillAdd, point, tolerance: tol }),
+                },
                 Gesture::Drag(from, to) => Edit::Gradient(Gradient {
                     mode: mode.get_untracked(),
                     shape: shape.get_untracked(),
@@ -310,6 +342,8 @@ pub fn RegionsPanel(
                   (Tool::Subtract, "Paint −", "Paint away from the selected region (Shift+drag pans)"),
                   (Tool::FillAdd, "Fill +", "Click: add the connected area of similar colour (a drag pans)"),
                   (Tool::FillSubtract, "Fill −", "Click: remove the connected area of similar colour (a drag pans)"),
+                  (Tool::GrowAdd, "Grow +", "Click: add the connected area like the clicked spot, by brightness, colour, hue and texture, with a soft edge (a drag pans)"),
+                  (Tool::GrowSubtract, "Grow −", "Click: remove the connected area like the clicked spot (a drag pans)"),
                   (Tool::Gradient, "Gradient", "Drag from full strength to none (Shift+drag pans)"),
                   (Tool::Line, "Line", "Click points along a line, double-click or Enter to finish, Escape cancels; feathered above and below")]
                     .into_iter().map(|(t, l, title)| view! {
@@ -360,6 +394,24 @@ pub fn RegionsPanel(
                 <button class="small" title="Back to the default tolerance (0.10)"
                     disabled=move || (tolerance.get() - TOLERANCE).abs() < 1e-4
                     on:click=move |_| tolerance.set(TOLERANCE)>"Reset"</button>
+                </Show>
+                <Show when=move || matches!(tool.get(), Tool::GrowAdd | Tool::GrowSubtract)>
+                    {GROW_SLIDERS.into_iter().map(|(label, field, max, step, title)| {
+                        let value = move || { let mut g = grow.get(); *field(&mut g) };
+                        view! {
+                            <label class="small grow-slider" title=title>{label}" "
+                                <input type="range" min="0" max=max step=step prop:value=move || value().to_string()
+                                    on:input=move |ev| {
+                                        let v: f32 = event_target_value(&ev).parse().unwrap_or(0.0);
+                                        grow.update(|g| *field(g) = v);
+                                    }/>
+                                <span class="num">{move || if max > 1.0 { format!("{:.0}", value()) } else { format!("{:.2}", value()) }}</span>
+                            </label>
+                        }
+                    }).collect_view()}
+                    <button class="small" title="Back to the default grow settings"
+                        disabled=move || grow.get() == GrowParams::default()
+                        on:click=move |_| grow.set(GrowParams::default())>"Reset"</button>
                 </Show>
                 <Show when=move || matches!(tool.get(), Tool::Gradient)>
                     {[(Shape::Linear, "Linear"), (Shape::Radial, "Radial")].into_iter().map(|(sh, l)| view! {
