@@ -56,6 +56,8 @@ pub enum Tool {
     Click,
     /// A drag from one point to another (Shift+drag pans); `radial` previews a circle.
     Drag { radial: bool },
+    /// A drag drawing a box (Shift+drag pans); finished as a `Gesture::Drag` of two corners.
+    Box,
     /// Clicks add points to a polyline (a drag still pans); double-click or Enter finishes,
     /// Escape cancels.
     Polyline,
@@ -248,7 +250,7 @@ pub fn Viewer(
                 stroke.set(Some(StrokeDone { add, radius: (radius / scale) as f32, points: vec![pt] }));
                 return;
             }
-            (Some(Tool::Drag { .. }), Some((_, _, pt, _))) if !shift => {
+            (Some(Tool::Drag { .. } | Tool::Box), Some((_, _, pt, _))) if !shift => {
                 drag_line.set(Some((pt, pt)));
                 return;
             }
@@ -330,7 +332,15 @@ pub fn Viewer(
         let line = drag_line.get().map(|(a, b)| {
             let radial = matches!(tool.get(), Some(Tool::Drag { radial: true }));
             let r = (b[0] - a[0]).hypot(b[1] - a[1]);
-            if radial {
+            if matches!(tool.get(), Some(Tool::Box)) {
+                let (x, y) = (a[0].min(b[0]), a[1].min(b[1]));
+                view! {
+                    <g>
+                        <rect x=x y=y width=(b[0] - a[0]).abs() height=(b[1] - a[1]).abs() class="guide"/>
+                    </g>
+                }
+                .into_any()
+            } else if radial {
                 view! {
                     <g>
                         <circle cx=a[0] cy=a[1] r=r class="guide"/>
@@ -510,7 +520,7 @@ pub fn Viewer(
         </div>
         <div class="viewer" node_ref=frame class:dragging=move || drag.get().is_some()
             class:painting=move || paint().is_some()
-            class:picking=move || matches!(tool.get(), Some(Tool::Click | Tool::Drag { .. } | Tool::Polyline))
+            class:picking=move || matches!(tool.get(), Some(Tool::Click | Tool::Drag { .. } | Tool::Box | Tool::Polyline))
             on:dblclick=move |_| if tool.get_untracked() == Some(Tool::Polyline) { finish_poly() }
             on:wheel=on_wheel on:pointerdown=on_down on:pointermove=on_move on:pointerup=on_up on:pointercancel=on_up
             on:pointerleave=move |_| pointer.set(None)>

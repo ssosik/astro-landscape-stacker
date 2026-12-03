@@ -891,6 +891,16 @@ Desktop (8.3 GB VM, Linux), batch03b:
   (`detail::SOFT`) of the brightness and the colour (fields `l_soft`, `chroma_soft`); the
   renderers' margin grows to 3 × 4 px. batch03b's lake at 1.0: fine texture 0.0017 → 0.0007;
   export time unchanged. Tested: a fine checker evened out; tile = export with it on.
+- ~~**Push a region's edge**~~ Done (user, 2026-12-03: push the tree/sky boundary into the
+  tree so the lightened trees get no halo, limited by a box or a freehand shape):
+  `Edit::Push` (`engine::edits::push`: an exact Euclidean distance transform from the
+  region's outline, grow or shrink by a distance with a feathered edge, optionally only inside
+  a closed outline, computed on the area's bounds). `into` gives other regions a live Subtract
+  of the pushed one (skipped if it would loop). UI: **Push edge** tool (Distance, Feather,
+  Into, Where: Box / Freehand / Everywhere; a Box tool in the viewer). batch03b: Sky pushed
+  6 px into Trees with the trees lightened by 1 EV removed the pale rim along the far
+  treeline in 1.4 s; in the big tree's canopy every sky gap grows by the distance, so limit the
+  area there.
 - **Fine controls on the sliders** (user, 2026-12-03): finer, more precise adjustment than
   dragging a slider allows. To confirm with the user; likely: type an exact value, nudge with
   the arrow keys (Shift for bigger steps, Alt for smaller), a slower drag with a modifier key,

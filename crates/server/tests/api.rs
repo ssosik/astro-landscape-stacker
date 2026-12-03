@@ -384,6 +384,36 @@ async fn check_regions(app: &Router, id: &str) {
     assert_eq!(m_sky[10], 255, "top-left is sky");
     assert_eq!(m_ground[1599 * 1600 + 10], 255, "bottom-left is ground");
 
+    // push the sky's edge 10 px into the ground: the band just below the old edge changes
+    // hands (the ground gets a live subtract of the sky); undo puts both back
+    let col = 800;
+    let edge = (0..1600).find(|&y| m_sky[y * 1600 + col] < 128).expect("an edge in the column");
+    let push = json!({"op": "push", "amount": 10.0, "feather": 2.0, "into": [gid]});
+    let (s, p) = call_json(app, "POST", &format!("{base}/{rid}/edits"), Some(push)).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    assert_eq!(p["regions"][1]["uses"], json!([rid]), "the ground gives up what the sky gains");
+    let sky2 = read(call(app, "GET", &format!("{base}/{rid}/mask.png"), Body::empty(), false).await.1);
+    let ground2 = read(call(app, "GET", &format!("{base}/{gid}/mask.png"), Body::empty(), false).await.1);
+    let at = |m: &[u8], y: usize| m[y * 1600 + col];
+    assert!(at(&sky2, edge + 5) > 200 && at(&ground2, edge + 5) < 55, "the band changed hands");
+    assert!(at(&sky2, edge + 30) < 30 && at(&ground2, edge + 30) > 225, "beyond the push: as it was");
+    // limited to a box elsewhere: no change at this column
+    let boxed = json!({"op": "push", "amount": 10.0, "area": [[0, 0], [100, 0], [100, 100], [0, 100]]});
+    assert_eq!(call_json(app, "POST", &format!("{base}/{rid}/edits"), Some(boxed)).await.0, StatusCode::OK);
+    let sky3 = read(call(app, "GET", &format!("{base}/{rid}/mask.png"), Body::empty(), false).await.1);
+    assert_eq!(at(&sky3, edge + 12), at(&sky2, edge + 12));
+    for bad in [json!({"op": "push", "amount": 0.0}), json!({"op": "push", "amount": 10.0, "into": [rid]})] {
+        assert_eq!(
+            call_json(app, "POST", &format!("{base}/{rid}/edits"), Some(bad)).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    for r in [&gid, &rid, &rid] {
+        assert_eq!(call_json(app, "POST", &format!("{base}/{r}/undo"), None).await.0, StatusCode::OK);
+    }
+    let back = read(call(app, "GET", &format!("{base}/{rid}/mask.png"), Body::empty(), false).await.1);
+    assert_eq!(back, m_sky, "undo puts the sky back");
+
     // overlay tiles in each view, cached with ?v=
     for view in ["inside", "outside", "edge"] {
         let uri = format!("{base}/{rid}/tiles/0/0_1.png?as={view}&v=1");

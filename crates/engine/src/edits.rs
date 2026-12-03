@@ -220,6 +220,64 @@ fn dist3(a: [f32; 3], b: [f32; 3]) -> f32 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
 
+/// Squared Euclidean distance from each pixel to the nearest `set` pixel (0 on them), by
+/// Felzenszwalb and Huttenlocher's two passes of 1-D lower envelopes (rows, then columns).
+fn distance2(set: &[bool], w: usize, h: usize) -> Vec<f32> {
+    const INF: f32 = 1e20;
+    let mut d: Vec<f32> = set.iter().map(|&s| if s { 0.0 } else { INF }).collect();
+    d.par_chunks_mut(w).for_each(edt_1d);
+    // columns: transpose through a scratch buffer, in parallel over column blocks
+    let mut t = vec![0f32; w * h];
+    t.par_chunks_mut(h).enumerate().for_each(|(x, col)| {
+        for (y, c) in col.iter_mut().enumerate() {
+            *c = d[y * w + x];
+        }
+        edt_1d(col);
+    });
+    d.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        for (x, r) in row.iter_mut().enumerate() {
+            *r = t[x * h + y];
+        }
+    });
+    d
+}
+
+/// The 1-D squared distance transform of `f` (sampled function), in place.
+fn edt_1d(f: &mut [f32]) {
+    let n = f.len();
+    if n == 0 {
+        return;
+    }
+    let src = f.to_vec();
+    let mut v = vec![0usize; n];
+    let mut z = vec![0f32; n + 1];
+    let mut k = 0;
+    z[0] = f32::NEG_INFINITY;
+    z[1] = f32::INFINITY;
+    let sect = |q: usize, p: usize| {
+        ((src[q] + (q * q) as f32) - (src[p] + (p * p) as f32)) / (2.0 * q as f32 - 2.0 * p as f32)
+    };
+    for q in 1..n {
+        let mut s = sect(q, v[k]);
+        while s <= z[k] {
+            k -= 1;
+            s = sect(q, v[k]);
+        }
+        k += 1;
+        v[k] = q;
+        z[k] = s;
+        z[k + 1] = f32::INFINITY;
+    }
+    k = 0;
+    for (q, out) in f.iter_mut().enumerate() {
+        while z[k + 1] < q as f32 {
+            k += 1;
+        }
+        let dq = q as f32 - v[k] as f32;
+        *out = dq * dq + src[v[k]];
+    }
+}
+
 /// Click-select: the 4-connected pixels around `seed` whose colour (3x3 median) is within
 /// `tol` of the seed's, added to (or subtracted from) the mask, with a one-pixel soft edge.
 /// `guide` must hold the whole image.
@@ -480,6 +538,101 @@ fn median3(g: &Guide, x: usize, y: usize, h: usize) -> [f32; 3] {
     })
 }
 
+/// Which pixels of the box `(x0, y0, bw, bh)` have their centres inside the closed outline
+/// `poly` (even-odd rule, scanline crossings).
+fn polygon_mask(poly: &[[f32; 2]], x0: usize, y0: usize, bw: usize, bh: usize) -> Vec<bool> {
+    let mut out = vec![false; bw * bh];
+    out.par_chunks_mut(bw).enumerate().for_each(|(j, row)| {
+        let y = (y0 + j) as f32 + 0.5;
+        let mut xs: Vec<f32> = Vec::new();
+        for k in 0..poly.len() {
+            let (p, q) = (poly[k], poly[(k + 1) % poly.len()]);
+            if (p[1] <= y) != (q[1] <= y) {
+                xs.push(p[0] + (y - p[1]) / (q[1] - p[1]) * (q[0] - p[0]));
+            }
+        }
+        xs.sort_by(f32::total_cmp);
+        for pair in xs.as_chunks::<2>().0 {
+            let (a, b) = (pair[0] - x0 as f32 - 0.5, pair[1] - x0 as f32 - 0.5);
+            let (ia, ib) = (a.ceil().max(0.0) as usize, (b.floor() + 1.0).clamp(0.0, bw as f32) as usize);
+            for v in row.iter_mut().take(ib).skip(ia) {
+                *v = true;
+            }
+        }
+    });
+    out
+}
+
+/// Push the region's edge by `amount` image pixels: out (grow, `amount > 0`) or in (shrink),
+/// following its outline (the boundary at half strength), the new edge fading over `feather`
+/// pixels. Growing only adds and shrinking only takes away, so what was already inside (or
+/// outside) stays. With an `area` (a closed outline in image pixels: a box or a freehand
+/// shape), only the pixels inside it change; empty: everywhere.
+pub fn push(mask: &mut [u8], w: usize, h: usize, amount: f32, feather: f32, area: &[[f32; 2]]) {
+    if amount == 0.0 || mask.len() != w * h || (!area.is_empty() && area.len() < 3) {
+        return;
+    }
+    let (a, f) = (amount.abs(), feather.max(0.0));
+    // the part of the image to work on: the area's bounds, plus the reach of the push (the
+    // edge it moves from may lie outside the area)
+    let (x0, y0, x1, y1) = if area.is_empty() {
+        (0, 0, w, h)
+    } else {
+        let reach = a + f + 2.0;
+        let (mut bx0, mut by0, mut bx1, mut by1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for p in area {
+            (bx0, by0, bx1, by1) = (bx0.min(p[0]), by0.min(p[1]), bx1.max(p[0]), by1.max(p[1]));
+        }
+        let clip = |v: f32, n: usize| v.clamp(0.0, n as f32) as usize;
+        let b = (
+            clip((bx0 - reach).floor(), w),
+            clip((by0 - reach).floor(), h),
+            clip((bx1 + reach).ceil(), w),
+            clip((by1 + reach).ceil(), h),
+        );
+        if b.0 >= b.2 || b.1 >= b.3 {
+            return;
+        }
+        b
+    };
+    let (bw, bh) = (x1 - x0, y1 - y0);
+    let grow = amount > 0.0;
+    // distance from each pixel on the side the edge moves into to the other side
+    let target: Vec<bool> = (0..bw * bh)
+        .into_par_iter()
+        .map(|i| {
+            let m = mask[(y0 + i / bw) * w + x0 + i % bw];
+            if grow { m >= 128 } else { m < 128 }
+        })
+        .collect();
+    if !target.iter().any(|&t| t) {
+        return;
+    }
+    let d2 = distance2(&target, bw, bh);
+    let inside = (!area.is_empty()).then(|| polygon_mask(area, x0, y0, bw, bh));
+    let (lo, hi) = (a - f / 2.0, a + f / 2.0);
+    mask[y0 * w..y1 * w].par_chunks_mut(w).enumerate().for_each(|(j, row)| {
+        for i in 0..bw {
+            let k = j * bw + i;
+            if inside.as_ref().is_some_and(|m| !m[k]) {
+                continue;
+            }
+            let d = d2[k].sqrt();
+            // how much of the moved edge covers this pixel
+            let v = if f > 0.0 {
+                1.0 - smoothstep(lo.max(0.0), hi, d)
+            } else if d <= a {
+                1.0
+            } else {
+                0.0
+            };
+            if v > 0.0 {
+                combine(&mut row[x0 + i], v, if grow { Mode::Add } else { Mode::Subtract });
+            }
+        }
+    });
+}
+
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -738,6 +891,50 @@ mod tests {
         // the core is cleared; the soft rim, half added, is half taken away
         assert_eq!(m[50 * w + 100], 0);
         assert!(m.iter().all(|&v| v <= 128));
+    }
+
+    #[test]
+    fn push_moves_the_edge_by_its_distance() {
+        // a disc of radius 20 at (50, 50)
+        let (w, h) = (100, 100);
+        let disc = |r: f32| -> Vec<u8> {
+            (0..w * h)
+                .map(|i| {
+                    let (x, y) = ((i % w) as f32 + 0.5 - 50.0, (i / w) as f32 + 0.5 - 50.0);
+                    if (x * x + y * y).sqrt() <= r { 255 } else { 0 }
+                })
+                .collect()
+        };
+        let mut m = disc(20.0);
+        push(&mut m, w, h, 6.0, 0.0, &[]);
+        let r = |m: &[u8]| (50..w).take_while(|&x| m[50 * w + x] >= 128).count() as f32;
+        assert!((r(&m) - 26.0).abs() <= 1.0, "grown radius {}", r(&m));
+        // diagonally too (a true distance, not a square)
+        let diag = (0..50).take_while(|&k| m[(50 + k) * w + 50 + k] >= 128).count() as f32 * 2f32.sqrt();
+        assert!((diag - 26.0).abs() <= 1.5, "diagonal {diag}");
+        // shrinking, and a feathered edge is soft over about its width
+        let mut m = disc(20.0);
+        push(&mut m, w, h, -5.0, 0.0, &[]);
+        assert!((r(&m) - 15.0).abs() <= 1.0, "shrunk radius {}", r(&m));
+        let mut m = disc(20.0);
+        push(&mut m, w, h, 6.0, 4.0, &[]);
+        let soft = (50..w).filter(|&x| (20..235).contains(&m[50 * w + x])).count();
+        assert!((2..=5).contains(&soft), "feathered pixels {soft}");
+        // nothing to grow from: unchanged
+        let mut e = vec![0u8; w * h];
+        push(&mut e, w, h, 5.0, 2.0, &[]);
+        assert!(e.iter().all(|&v| v == 0));
+        // limited to a box over the right half: only there does the edge move
+        let mut m = disc(20.0);
+        push(&mut m, w, h, 6.0, 0.0, &[[50.0, 0.0], [100.0, 0.0], [100.0, 100.0], [50.0, 100.0]]);
+        assert!((r(&m) - 26.0).abs() <= 1.0, "right side grown: {}", r(&m));
+        let left = (0..50).rev().take_while(|&x| m[50 * w + x] >= 128).count() as f32;
+        assert!((left - 20.0).abs() <= 1.0, "left side as it was: {left}");
+        // a freehand (triangle) area that misses the edge changes nothing
+        let before = disc(20.0);
+        let mut m = before.clone();
+        push(&mut m, w, h, 6.0, 0.0, &[[2.0, 2.0], [12.0, 2.0], [2.0, 12.0]]);
+        assert_eq!(m, before);
     }
 
     #[test]

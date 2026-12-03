@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 
 use api::{
-    Edit, Fill, Gradient, Grow, GrowParams, Line, MaskView, Mode, NewRegion, Project, RegionKind,
+    Edit, Fill, Gradient, Grow, GrowParams, Line, MaskView, Mode, NewRegion, Project, Push, RegionKind,
     RegionPatch, RegionRef, RegionSource, Shape, Stroke,
 };
 use leptos::prelude::*;
@@ -68,6 +68,14 @@ impl Draw {
 /// The grow tool's sliders: label, field, maximum, step, help.
 type GrowSlider = (&'static str, fn(&mut GrowParams) -> &mut f32, f32, f32, &'static str);
 
+/// Where a push applies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PushArea {
+    Everywhere,
+    Box,
+    Freehand,
+}
+
 /// What the pointer does in the viewer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tool {
@@ -78,6 +86,7 @@ enum Tool {
     FillSubtract,
     GrowAdd,
     GrowSubtract,
+    Push,
     Gradient,
     Line,
 }
@@ -169,6 +178,10 @@ pub fn RegionsPanel(
     let mode = RwSignal::new(Mode::Add);
     let shape = RwSignal::new(Shape::Linear);
     let grow = RwSignal::new(GrowParams::default());
+    let push_amount = RwSignal::new(6.0f32);
+    let push_feather = RwSignal::new(2.0f32);
+    let push_into = RwSignal::new(None::<String>);
+    let push_area = RwSignal::new(PushArea::Box);
     let above = RwSignal::new(600.0f32);
     let below = RwSignal::new(100.0f32);
     Effect::new(move |_| {
@@ -181,6 +194,12 @@ pub fn RegionsPanel(
             Tool::FillAdd | Tool::FillSubtract | Tool::GrowAdd | Tool::GrowSubtract => {
                 Some(ViewerTool::Click)
             }
+            Tool::Push => match push_area.get() {
+                PushArea::Everywhere => None,
+                PushArea::Box => Some(ViewerTool::Box),
+                // a thin pen: the outline of the area
+                PushArea::Freehand => Some(ViewerTool::Paint { add: true, radius: 1.5, color: "#ffd060" }),
+            },
             Tool::Gradient => Some(ViewerTool::Drag { radial: shape.get() == Shape::Radial }),
             Tool::Line => Some(ViewerTool::Polyline),
         });
@@ -195,7 +214,25 @@ pub fn RegionsPanel(
             gestures.set(None);
             let Some(rid) = selected.get_untracked() else { return };
             let tol = tolerance.get_untracked();
+            let push = |area: Vec<[f32; 2]>| {
+                Edit::Push(Push {
+                    amount: push_amount.get_untracked(),
+                    feather: push_feather.get_untracked(),
+                    area,
+                    into: push_into.get_untracked().into_iter().collect(),
+                })
+            };
             let req = match g {
+                // the push tool's area: a freehand outline, or a box
+                Gesture::Stroke(s) if tool.get_untracked() == Tool::Push => {
+                    if s.points.len() < 3 {
+                        return;
+                    }
+                    push(s.points)
+                }
+                Gesture::Drag(a, b) if tool.get_untracked() == Tool::Push => {
+                    push(vec![a, [b[0], a[1]], b, [a[0], b[1]]])
+                }
                 Gesture::Stroke(s) => Edit::Stroke(Stroke {
                     add: s.add,
                     radius: s.radius,
@@ -247,6 +284,21 @@ pub fn RegionsPanel(
             let url = format!("{base}/{rid}/edits");
             let req = Edit::Region(RegionRef { mode: m, region: other });
             combine_with.set(None);
+            apply(Box::pin(async move { http::post_json::<_, Project>(&url, &req).await }));
+        }
+    };
+    // a push over the whole outline (the other areas come from the viewer)
+    let push_everywhere = {
+        let base = StoredValue::new(base.clone());
+        move || {
+            let Some(rid) = selected.get_untracked() else { return };
+            let url = format!("{}/{rid}/edits", base.get_value());
+            let req = Edit::Push(Push {
+                amount: push_amount.get_untracked(),
+                feather: push_feather.get_untracked(),
+                area: Vec::new(),
+                into: push_into.get_untracked().into_iter().collect(),
+            });
             apply(Box::pin(async move { http::post_json::<_, Project>(&url, &req).await }));
         }
     };
@@ -396,6 +448,7 @@ pub fn RegionsPanel(
                   (Tool::FillSubtract, "Fill −", "Click: remove the connected area of similar colour (a drag pans)"),
                   (Tool::GrowAdd, "Grow +", "Click: add the connected area like the clicked spot, by brightness, colour, hue and texture, with a soft edge (a drag pans)"),
                   (Tool::GrowSubtract, "Grow −", "Click: remove the connected area like the clicked spot (a drag pans)"),
+                  (Tool::Push, "Push edge", "Move the selected region's edge out (or in) by a distance, everywhere or inside a box or a freehand outline you draw; another region can give up what it gains"),
                   (Tool::Gradient, "Gradient", "Drag from full strength to none (Shift+drag pans)"),
                   (Tool::Line, "Line", "Click points along a line, double-click or Enter to finish, Escape cancels; feathered above and below")]
                     .into_iter().map(|(t, l, title)| view! {
@@ -446,6 +499,39 @@ pub fn RegionsPanel(
                 <button class="small" title="Back to the default tolerance (0.10)"
                     disabled=move || (tolerance.get() - TOLERANCE).abs() < 1e-4
                     on:click=move |_| tolerance.set(TOLERANCE)>"Reset"</button>
+                </Show>
+                <Show when=move || tool.get() == Tool::Push>
+                    <label class="small" title="How far the edge moves, in image pixels: positive grows the region, negative shrinks it">"Distance "
+                        <input type="number" class="num" step="1" min="-200" max="200" prop:value=move || push_amount.get().to_string()
+                            on:change=move |ev| push_amount.set(event_target_value(&ev).parse().unwrap_or(6.0))/>" px"
+                    </label>
+                    <label class="small" title="How gradually the new edge fades, in image pixels">"Feather "
+                        <input type="number" class="num" step="1" min="0" max="50" prop:value=move || push_feather.get().to_string()
+                            on:change=move |ev| push_feather.set(event_target_value(&ev).parse().unwrap_or(2.0))/>" px"
+                    </label>
+                    <label class="small" title="A region that gives up what this one gains (it gets a live Subtract of this one)">"Into "
+                        <select on:change=move |ev| push_into.set(Some(event_target_value(&ev)).filter(|v| !v.is_empty()))
+                            prop:value=move || push_into.get().unwrap_or_default()>
+                            <option value="">"(none)"</option>
+                            {move || {
+                                let sel = selected.get();
+                                regions.get().into_iter().filter(|r| Some(&r.id) != sel.as_ref()).map(|r| view! {
+                                    <option value=r.id.clone()>{r.name.clone()}</option>
+                                }).collect_view()
+                            }}
+                        </select>
+                    </label>
+                    <span class="muted small">"Where:"</span>
+                    {[(PushArea::Box, "Box", "Drag a box over the image: the edge moves only inside it"),
+                      (PushArea::Freehand, "Freehand", "Draw around the part to change: the edge moves only inside the outline"),
+                      (PushArea::Everywhere, "Everywhere", "The whole outline: press Push")]
+                        .into_iter().map(|(a, l, title)| view! {
+                            <button class="small" class:active=move || push_area.get() == a title=title on:click=move |_| push_area.set(a)>{l}</button>
+                        }).collect_view()}
+                    <Show when=move || push_area.get() == PushArea::Everywhere>
+                        <button class="small primary" disabled=move || busy.get() || selected.get().is_none()
+                            on:click=move |_| push_everywhere()>"Push"</button>
+                    </Show>
                 </Show>
                 <Show when=move || matches!(tool.get(), Tool::GrowAdd | Tool::GrowSubtract)>
                     {GROW_SLIDERS.into_iter().map(|(label, field, max, step, title)| {

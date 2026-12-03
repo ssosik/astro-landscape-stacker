@@ -35,11 +35,11 @@ pub const FINE: f32 = 1.0;
 /// strong edges (trees against the sky, about ±2) stay in the base, so they get no halo.
 pub const GUIDE_EPS: f32 = 0.1;
 pub const LARGE: f32 = 100.0;
-/// The soften blur, image pixels (Gaussian sigma).
-pub const SOFT: f32 = 4.0;
 /// The padding a renderer needs around a block, in image pixels (3 sigma of the largest
 /// block-local blur; the large scale comes from `Coarse`).
 pub const MARGIN: f32 = 3.0 * SOFT;
+/// The soften blur, image pixels (Gaussian sigma).
+pub const SOFT: f32 = 4.0;
 
 /// The large-scale base over the whole image: guided-filter coefficients on a coarse grid
 /// (the base at a pixel of log brightness `l` is `a·l + b`).
@@ -384,11 +384,37 @@ mod tests {
         assert!(amp(&out) > 1.15 * amp(&v), "{} vs {}", amp(&out), amp(&v));
     }
 
+    #[test]
+    fn negative_sharpen_softens() {
+        // a step edge: sharpening raises the contrast next to it, a negative value lowers it,
+        // and −1 is the edge blurred at the fine scale
+        let (w, h) = (40, 10);
+        let v: Vec<f32> = (0..w * h).flat_map(|i| if i % w < 20 { [0.1f32; 3] } else { [0.4; 3] }).collect();
+        let step = |s: f32| {
+            let out = run(Detail { sharpen: s, ..Default::default() }, &v, w, h, 1.0);
+            let at = |x: usize| out[(5 * w + x) * 3];
+            at(20) - at(19)
+        };
+        let (plain, sharp, soft) = (step(0.0), step(1.0), step(-1.0));
+        assert!(sharp > plain && soft < plain && soft > 0.0, "{soft} {plain} {sharp}");
+    }
+
     fn run(d: Detail, v: &[f32], w: usize, h: usize, scale: f32) -> Vec<f32> {
         let coarse = Coarse::new(v, w, h, scale);
         let at = |k: usize| (((k % w) as f32 + 0.5) / w as f32, ((k / w) as f32 + 0.5) / h as f32);
         let f = fields(v, w, h, scale, &coarse, at);
         v.as_chunks::<3>().0.iter().enumerate().flat_map(|(k, c)| apply(&d, &f, k, *c)).collect()
+    }
+
+    #[test]
+    fn sharpen_and_clarity_raise_contrast_at_edges() {
+        let (w, h) = (100, 80);
+        let v = block(w, h);
+        let at = |o: &[f32], x: usize| o[(40 * w + x) * 3];
+        let sharp = run(Detail { sharpen: 1.0, ..Default::default() }, &v, w, h, 1.0);
+        assert!(grain(&sharp, w) > grain(&v, w), "fine detail up");
+        let clear = run(Detail { clarity: 1.0, ..Default::default() }, &v, w, h, 1.0);
+        assert!(at(&clear, 48) < at(&v, 48) && at(&clear, 52) > at(&v, 52), "the edge's sides pushed apart");
     }
 
     #[test]
@@ -413,31 +439,5 @@ mod tests {
         assert!(plain.0 > 0.25, "{plain:?}");
         assert!(half.0 < plain.0 && full.0 < half.0 && full.0 < 0.08, "red: {plain:?} {half:?} {full:?}");
         assert!(full.1 < 0.08, "blue: {full:?}");
-    }
-
-    #[test]
-    fn negative_sharpen_softens() {
-        // a step edge: sharpening raises the contrast next to it, a negative value lowers it,
-        // and −1 is the edge blurred at the fine scale
-        let (w, h) = (40, 10);
-        let v: Vec<f32> = (0..w * h).flat_map(|i| if i % w < 20 { [0.1f32; 3] } else { [0.4; 3] }).collect();
-        let step = |s: f32| {
-            let out = run(Detail { sharpen: s, ..Default::default() }, &v, w, h, 1.0);
-            let at = |x: usize| out[(5 * w + x) * 3];
-            at(20) - at(19)
-        };
-        let (plain, sharp, soft) = (step(0.0), step(1.0), step(-1.0));
-        assert!(sharp > plain && soft < plain && soft > 0.0, "{soft} {plain} {sharp}");
-    }
-
-    #[test]
-    fn sharpen_and_clarity_raise_contrast_at_edges() {
-        let (w, h) = (100, 80);
-        let v = block(w, h);
-        let at = |o: &[f32], x: usize| o[(40 * w + x) * 3];
-        let sharp = run(Detail { sharpen: 1.0, ..Default::default() }, &v, w, h, 1.0);
-        assert!(grain(&sharp, w) > grain(&v, w), "fine detail up");
-        let clear = run(Detail { clarity: 1.0, ..Default::default() }, &v, w, h, 1.0);
-        assert!(at(&clear, 48) < at(&v, 48) && at(&clear, 52) > at(&v, 52), "the edge's sides pushed apart");
     }
 }

@@ -128,6 +128,15 @@ Select a region, then a tool:
   Clicking the bright part of a lake adds the bright water and stops at the dark reflection;
   with Brightness at 0, colour alone takes the dark water too. Each click is one edit (undo
   takes it back).
+- **Push edge:** moves the selected region's edge out by a **Distance** (negative moves it
+  in), following its outline, the new edge fading over **Feather** pixels. **Into** names a
+  region that gives up what this one gains (it gets a live Subtract of this region). **Where:**
+  **Box** (drag a box on the image) or **Freehand** (draw around the part to change) limits
+  the push to that area; **Everywhere** pushes the whole outline (press **Push**). Use it to
+  hand the soft, partly-sky band around trees to the sky: select Sky, push 4–8 px into Trees,
+  and the trees can then be lightened without a pale rim. Where the sky shows through a
+  canopy in many small gaps, push with a box or freehand area that leaves the canopy out (or a
+  smaller distance there): every gap grows by the distance.
 - **Gradient:** drag from full strength to none, **Linear** or **Radial**, to add, subtract or
   intersect (e.g. keep only the lower part of the sky).
 - **Line:** click points along the horizon, double-click or Enter to finish; the band fades out
@@ -300,8 +309,8 @@ darkest corner under the big tree (up to ~20% darker here).
 ## Troubleshooting
 
 - **A pale band around trees after editing:** sky and ground layers that are far apart in
-  brightness show the soft matte edge. Add the Trees region (above), or make the two layers'
-  exposures closer.
+  brightness show the soft matte edge. **Push edge** the Sky a few pixels into Trees (or
+  Ground), add the Trees region (above), or make the two layers' exposures closer.
 - **Ghosted or doubled trees:** check the **Ground light excess** line and the
   **Matte** view; a bumped frame can be left out under **Frames**.
 - **Water region takes in dark bushes, or misses some water:** **Grow −** on the bushes or

@@ -50,6 +50,9 @@ pub enum Edit {
     /// Click-grow: the connected pixels like the area around `point`, by brightness, colour,
     /// hue and texture, with a soft edge.
     Grow(Grow),
+    /// Push the region's edge out (or in) by a distance, optionally only inside an area, and
+    /// have other regions give up what it gains.
+    Push(Push),
     Gradient(Gradient),
     /// A band along a polyline, feathered above and below it (the horizon line tool).
     Line(Line),
@@ -298,6 +301,22 @@ pub struct ProxyInfo {
     pub stretch: adjust::Stretch,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Push {
+    /// Image pixels: > 0 grows the region, < 0 shrinks it.
+    pub amount: f32,
+    /// Softness of the new edge, image pixels.
+    #[serde(default = "default_push_feather")]
+    pub feather: f32,
+    /// A closed outline (a box or a freehand shape) limiting the push; empty: everywhere.
+    #[serde(default)]
+    pub area: Vec<[f32; 2]>,
+    /// Regions that give up what this one gains: each gets a live Subtract of this region
+    /// (when it doesn't have one yet). Applied when the edit is made, not on replay.
+    #[serde(default)]
+    pub into: Vec<String>,
+}
+
 /// A tile pyramid (`…/tiles/{layer}/info.json`): level 0 is full resolution, each further level
 /// half the size; tiles are `tile` px square, smaller at the right and bottom edges.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -473,6 +492,10 @@ pub struct Stroke {
     #[serde(default)]
     pub sample_start: bool,
     pub points: Vec<[f32; 2]>,
+}
+
+fn default_push_feather() -> f32 {
+    2.0
 }
 
 fn default_tolerance() -> f32 {

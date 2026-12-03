@@ -159,6 +159,7 @@ fn apply_edits(mask: &mut [u8], w: usize, h: usize, edits: &[Edit], stack: &FsPa
                 let rows = guide_rows(0, h)?;
                 ed::fill(mask, w, h, f.add, f.point, f.tolerance, &ed::Guide { width: w, y0: 0, rgb: &rows });
             }
+            Edit::Push(p) => ed::push(mask, w, h, p.amount, p.feather, &p.area),
             Edit::Grow(g) => {
                 let rows = guide_rows(0, h)?;
                 let p = &g.params;
@@ -335,18 +336,51 @@ async fn edit(
             return Err(bad_request("a region can't use itself, or a region that uses it"));
         }
     }
+    // a push names regions that give up what this one gains
+    let into: Vec<String> = match &st {
+        Edit::Push(p) => p.into.clone(),
+        _ => Vec::new(),
+    };
+    if let Some(r) = into.iter().find(|r| !rids.contains(r) || **r == rid) {
+        return Err(bad_request(format!("can't push into {r}")));
+    }
     let stack = s.store.stack_dir(&id).map_err(internal)?;
-    let done = tokio::task::spawn_blocking(move || -> Result<Done> {
+    let (done, gave_up) = tokio::task::spawn_blocking(move || -> Result<(Done, Vec<String>)> {
         let _g = EDITS.lock().unwrap();
-        let changed = push_edit(&dir, &rids, &rid, st, &stack)?;
+        let mut gave_up = Vec::new();
+        let mut changed = push_edit(&dir, &rids, &rid, st, &stack)?;
         // a new edit ends what could be redone
         write_undone(&dir.join(&rid), &[])?;
-        Ok(Done { changed, redo: 0 })
+        for other in &into {
+            let has = read_edits(&dir.join(other))?
+                .iter()
+                .any(|e| matches!(e, Edit::Region(r) if r.region == rid && r.mode == Mode::Subtract));
+            // a subtract this region already depends on would make a loop: skipped
+            if has || reaches(&uses_graph(&dir, &rids)?, &rid, other) {
+                continue;
+            }
+            let sub = Edit::Region(RegionRef { mode: Mode::Subtract, region: rid.clone() });
+            changed.extend(push_edit(&dir, &rids, other, sub, &stack)?);
+            write_undone(&dir.join(other), &[])?;
+            gave_up.push(other.clone());
+        }
+        Ok((Done { changed, redo: 0 }, gave_up))
     })
     .await
     .map_err(internal)?
     .map_err(internal)?;
-    Ok(Json(record(&s, &id, &rid2, &done)?))
+    let mut p = record(&s, &id, &rid2, &done)?;
+    if !gave_up.is_empty() {
+        // their new subtract ended what they could redo
+        (p, ()) = s
+            .store
+            .update(&id, |p| {
+                p.regions.iter_mut().filter(|r| gave_up.contains(&r.id)).for_each(|r| r.redo = 0);
+                Ok(())
+            })
+            .map_err(not_found)?;
+    }
+    Ok(Json(p))
 }
 
 /// The brush's guide image of a stack, written from `stack.tif` if the stack predates it.
@@ -843,6 +877,16 @@ fn valid_edit(e: &Edit) -> ApiResult<()> {
                 && tol(s.tolerance)
         }
         Edit::Fill(f) => finite(&f.point) && tol(f.tolerance),
+        Edit::Push(p) => {
+            p.amount.is_finite()
+                && p.amount != 0.0
+                && p.amount.abs() <= 500.0
+                && (0.0..=200.0).contains(&p.feather)
+                && (p.area.is_empty() || (3..=20_000).contains(&p.area.len()))
+                && p.area.iter().all(finite)
+                && p.into.len() <= 16
+                && p.into.iter().all(|r| !r.is_empty() && r.len() <= 64)
+        }
         Edit::Grow(g) => {
             let p = &g.params;
             finite(&g.point)
