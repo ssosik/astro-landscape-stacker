@@ -327,22 +327,33 @@ pub fn render(look: &Look, rgb: &[f32], start: usize, grid: &Grid, out: &mut [f3
             let adj = p.apply_full(c, u, v, k, look.fields);
             c = if a >= 1.0 { adj } else { std::array::from_fn(|ch| c[ch] + (adj[ch] - c[ch]) * a) };
         }
-        // and back, processed (or shown alone)
+        // and back, processed (or shown alone); how much of the pixel is sky, not star, spares
+        // the stars from the stretch's colour boost
+        let mut sky = 1.0;
         if let (Some(s), Some((_, cfg))) = (star, stars) {
             let s = cfg.process(s);
             c = match cfg.view {
-                StarView::All => std::array::from_fn(|ch| c[ch] + s[ch]),
+                StarView::All => {
+                    let (ls, lc) = (luma(s).max(0.0), luma(c).max(0.0));
+                    if ls > 0.0 {
+                        sky = lc / (lc + ls);
+                    }
+                    std::array::from_fn(|ch| c[ch] + s[ch])
+                }
                 StarView::Starless => c,
-                StarView::Stars => s,
+                StarView::Stars => {
+                    sky = 0.0;
+                    s
+                }
             };
         }
-        let mut d = lut.apply(c);
+        let mut d = lut.apply_with(c, sky);
         for (l, mask) in &stretches {
             let a = mask.map_or(1.0, |m| m[i] as f32 / 255.0);
             if a <= 0.0 {
                 continue;
             }
-            let own = l.apply(c);
+            let own = l.apply_with(c, sky);
             d = if a >= 1.0 { own } else { std::array::from_fn(|ch| d[ch] + (own[ch] - d[ch]) * a) };
         }
         *o = d;

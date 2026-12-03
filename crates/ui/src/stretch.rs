@@ -1,5 +1,5 @@
-//! Stretch controls (black and white points, Asinh or GHS, preserve colour), for the
-//! project's stretch and for a layer's own.
+//! Stretch controls (black and white points, Asinh or GHS, keep colour, colour boost), for
+//! the project's stretch and for a layer's own.
 
 use api::{Curve, Tone};
 use leptos::prelude::*;
@@ -31,6 +31,13 @@ const GHS: [Slider; 5] = [
     ("Shadows LP", |t| &mut t.ghs.lp, (0.0, 1.0, 0.001, 0.0), "Shadow protection: linear below (≤ SP)"),
     ("Highlights HP", |t| &mut t.ghs.hp, (0.0, 1.0, 0.001, 1.0), "Highlight protection: linear above (≥ SP)"),
 ];
+
+const SATURATION: Slider = (
+    "Colour boost",
+    |t| &mut t.saturation,
+    (-1.0, 2.0, 0.01, 0.0),
+    "Colour of the stretched mid-tones (the Milky Way, airglow); the dark background, the highlights and separated stars are spared",
+);
 
 /// One slider: label, field, (min, max, step, default), help.
 type Slider = (&'static str, fn(&mut Tone) -> &mut f32, (f32, f32, f32, f32), &'static str);
@@ -71,7 +78,9 @@ pub fn StretchControls(
         }
     };
     let strength_list = format!("{key}-strength");
+    let keep_list = format!("{key}-keep-colour");
     let ghs_slider = slider.clone();
+    let sat_slider = slider.clone();
     view! {
         <div class="row">
             <strong title=help>{title}</strong>
@@ -79,11 +88,6 @@ pub fn StretchControls(
                 title="Arcsinh: lifts faint light, compresses bright; one strength">"Asinh"</button>
             <button class="small" class:active=move || curve_is(Curve::Ghs) on:click=move |_| update(&|t| t.curve = Curve::Ghs)
                 title="Generalized Hyperbolic Stretch: puts contrast where you choose (SP), with shadow and highlight protection">"GHS"</button>
-            <label class="small" title="Stretch the brightness and keep each pixel's colour ratios (no washed-out colours)">
-                <input type="checkbox" prop:checked=move || tone.with(|t| t.preserve_color)
-                    on:change=move |ev| { let on = event_target_checked(&ev); update(&|t| t.preserve_color = on) }/>
-                " Preserve colour"
-            </label>
             <span class="spacer"></span>
             <button class="small" on:click=move |_| set.run(Tone::default()) title="Back to the default stretch">"Reset"</button>
         </div>
@@ -103,6 +107,16 @@ pub fn StretchControls(
             <Show when=move || curve_is(Curve::Ghs)>
                 {GHS.into_iter().map(ghs_slider.clone()).collect_view()}
             </Show>
+            <label class="slider" title="0: stretch each channel (colours wash out as they brighten); 1: stretch the brightness and keep each pixel's colour ratios (double-click to reset)">
+                <span>"Keep colour"</span>
+                <input type="range" min="0" max="1" step="0.01" list=keep_list.clone()
+                    prop:value=move || tone.with(|t| t.keep()).to_string()
+                    on:input=move |ev| { let v: f32 = event_target_value(&ev).parse().unwrap_or(0.0); update(&|t| { t.keep_color = v; t.preserve_color = false; }) }
+                    on:dblclick=move |_| update(&|t| { t.keep_color = 0.0; t.preserve_color = false; })/>
+                <span class="num">{move || format!("{:.2}", tone.with(|t| t.keep()))}</span>
+                <datalist id=keep_list.clone()><option value="0"></option></datalist>
+            </label>
+            {sat_slider(SATURATION)}
         </div>
     }
 }

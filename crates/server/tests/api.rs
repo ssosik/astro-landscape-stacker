@@ -167,7 +167,28 @@ async fn check_adjust(app: &Router, id: &str) {
     assert!(mean(&stretched) > mean(&full) + 10.0, "{} vs {}", mean(&stretched), mean(&full));
     let ghs = json!({"curve": "ghs", "ghs": {"d": 3.0, "b": 2.0, "sp": 0.05, "lp": 0.0, "hp": 1.0}});
     assert_eq!(call_json(app, "PUT", &tone_uri, Some(ghs)).await.0, StatusCode::OK);
-    for bad in [json!({"black": 0.5, "white": 0.4}), json!({"factor": 0.0}), json!({"ghs": {"sp": 2.0}})] {
+    // colour: keep the colour and boost it, and the export is more colourful
+    let chroma = |img: &[u8]| {
+        img.as_chunks::<3>()
+            .0
+            .iter()
+            .map(|p| (p.iter().max().unwrap() - p.iter().min().unwrap()) as f64)
+            .sum::<f64>()
+            / (img.len() / 3) as f64
+    };
+    let (s, p) = call_json(app, "PUT", &tone_uri, Some(json!({"keep_color": 1.0, "saturation": 1.0}))).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    let (_, jpg_colour) = export("export.jpg").await;
+    let colour =
+        zune_jpeg::JpegDecoder::new(zune_core::bytestream::ZCursor::new(jpg_colour)).decode().unwrap();
+    assert!(chroma(&colour) > chroma(&full) * 1.2, "{} vs {}", chroma(&colour), chroma(&full));
+    for bad in [
+        json!({"black": 0.5, "white": 0.4}),
+        json!({"factor": 0.0}),
+        json!({"ghs": {"sp": 2.0}}),
+        json!({"keep_color": 1.5}),
+        json!({"saturation": 3.0}),
+    ] {
         assert_eq!(
             call_json(app, "PUT", &tone_uri, Some(bad.clone())).await.0,
             StatusCode::BAD_REQUEST,

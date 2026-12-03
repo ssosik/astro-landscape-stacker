@@ -685,8 +685,18 @@ Desktop (8.3 GB VM, Linux), batch03b:
   background fit per layer (M4). Automatic background fit on the starless sky (light pollution,
   twilight glow), subtracted or divided out. This is the plan's "background flatten", made
   automatic. M4.
-- **Stretch the sky colours.** A colour-preserving stretch and saturation boost for the
-  Milky Way core and airglow, applied to the starless sky. M4.
+- ~~**Stretch the sky colours.**~~ Done (2026-12-02), in the stretch (the project's or a
+  layer's own, e.g. Sky's): **Keep colour** 0..1 (from stretching each channel to stretching
+  the luminance with the colour ratios kept; the old "Preserve colour" switch reads as 1) and
+  **Colour boost** −1..2 on the display values, luminance kept and never out of gamut, in the
+  mid-tones only (it fades in over display luminance 0.02–0.12, out over 0.7–1) and scaled by
+  the pixel's sky (not star) share when stars are separated. batch03b, Sky at keep 0.6 /
+  boost 0.8: sky chroma ×2, the Milky Way core's dust and the horizon glow come out, stars
+  stay white, the dark background barely changes; the blue twilight sky gets bluer too, since
+  the boost is about grey. Possible next: boost about the sky background's colour instead of
+  grey (only the Milky Way and airglow gain colour). The request was: a colour-preserving
+  stretch and saturation boost for the Milky Way core and airglow, applied to the starless
+  sky. M4.
 - ~~**Redo** for region edits~~ Done (2026-12-02): `undone.json` per region, kept until a new
   edit (and across rebuilds after a stack); Redo button, Cmd/Ctrl+Shift+Z or Ctrl+Y. A redone
   combine is refused if its other region was removed or now uses this one. (user, 2026-12-02): undone edits kept until a new edit, so they

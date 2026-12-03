@@ -865,16 +865,20 @@ async fn stars_proxy(State(s): State<AppState>, Path(id): Path<String>) -> ApiRe
         .into_response())
 }
 
-/// White above black, a positive asinh factor, GHS points within 0..1, all finite.
+/// White above black, a positive asinh factor, GHS points within 0..1, colour settings in
+/// range, all finite.
 fn valid_tone(tone: &api::Tone) -> bool {
     let g = &tone.ghs;
-    let vals = [tone.black, tone.white, tone.factor, g.d, g.b, g.sp, g.lp, g.hp];
+    let vals =
+        [tone.black, tone.white, tone.factor, g.d, g.b, g.sp, g.lp, g.hp, tone.keep_color, tone.saturation];
     vals.iter().all(|v| v.is_finite() && v.abs() <= 1000.0)
         && tone.white > tone.black
         && tone.factor > 0.0
         && (0.0..=1.0).contains(&g.sp)
         && (0.0..=1.0).contains(&g.lp)
         && (0.0..=1.0).contains(&g.hp)
+        && (0.0..=1.0).contains(&tone.keep_color)
+        && (-1.0..=2.0).contains(&tone.saturation)
 }
 
 /// An image as f16 linear RGB rows (16-byte header `ALF1`, width, height), written aside, then renamed.
