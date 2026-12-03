@@ -46,6 +46,8 @@ type Slider = (&'static str, fn(&mut Tone) -> &mut f32, (f32, f32, f32, f32), &'
 pub fn StretchControls(
     #[prop(into)] tone: Signal<Tone>,
     set: Callback<Tone>,
+    /// Measures the sky background's colour (for the colour boost to work about).
+    sky_hue: Callback<(), Option<[f32; 3]>>,
     /// Unique per instance (the sliders' default-tick lists are named after it).
     key: String,
     title: &'static str,
@@ -117,6 +119,20 @@ pub fn StretchControls(
                 <datalist id=keep_list.clone()><option value="0"></option></datalist>
             </label>
             {sat_slider(SATURATION)}
+            <div class="row small" title="What the colour boost pushes colours away from: grey, or the sky background's colour (then a blue twilight sky stays as it is and only what differs from it, the Milky Way and airglow, gains colour)">
+                <span class="muted">"Boost about"</span>
+                <button class="small" class:active=move || tone.with(|t| t.sat_about.is_none())
+                    on:click=move |_| update(&|t| t.sat_about = None)>"Grey"</button>
+                <button class="small" class:active=move || tone.with(|t| t.sat_about.is_some())
+                    title="Measure the sky background's colour in the preview (click again to measure again)"
+                    on:click=move |_| if let Some(h) = sky_hue.run(()) { update(&|t| t.sat_about = Some(h)) }>"Sky"</button>
+                {move || tone.with(|t| t.sat_about).map(|a| {
+                    let k = 0.35;
+                    let c = a.map(|v| ((v * k).clamp(0.0, 1.0) * 255.0) as u8);
+                    view! { <span class="swatch" title="The measured sky colour"
+                        style=format!("background: rgb({}, {}, {})", c[0], c[1], c[2])></span> }
+                })}
+            </div>
         </div>
     }
 }

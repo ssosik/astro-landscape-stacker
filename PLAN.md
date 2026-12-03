@@ -693,8 +693,14 @@ Desktop (8.3 GB VM, Linux), batch03b:
   the pixel's sky (not star) share when stars are separated. batch03b, Sky at keep 0.6 /
   boost 0.8: sky chroma ×2, the Milky Way core's dust and the horizon glow come out, stars
   stay white, the dark background barely changes; the blue twilight sky gets bluer too, since
-  the boost is about grey. Possible next: boost about the sky background's colour instead of
-  grey (only the Milky Way and airglow gain colour). The request was: a colour-preserving
+  the boost is about grey. Then (2026-12-02) **Boost about: Grey | Sky**: `Tone::sat_about`,
+  the colour the boost pushes away from at each pixel's luminance (RGB ratios, luminance 1);
+  "Sky" measures it with `adjust::tone::background_hue` (median ratios of the darker half of
+  the boost's range) in the preview rendered without any boost, inside the layer's region (the
+  project stretch: the first Sky region), so the export uses the same value. batch03b, Sky at
+  keep 0.6 / boost 0.8 about the sky: the blue background stays (mean blue 0.33 → 0.35,
+  about grey 0.47), the Milky Way turns warm (red − blue −0.12 → −0.05, about grey −0.23), the
+  horizon glow turns strongly yellow-orange. The request was: a colour-preserving
   stretch and saturation boost for the Milky Way core and airglow, applied to the starless
   sky. M4.
 - ~~**Redo** for region edits~~ Done (2026-12-02): `undone.json` per region, kept until a new

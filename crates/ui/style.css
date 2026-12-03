@@ -155,3 +155,13 @@ svg.curve .pt { fill: var(--accent, #7aa2ff); stroke: #0e1118; stroke-width: 1.5
 .band-0::before { color: #e5484d; } .band-1::before { color: #f76b15; } .band-2::before { color: #f5d90a; }
 .band-3::before { color: #46a758; } .band-4::before { color: #12a594; } .band-5::before { color: #3e63dd; }
 .band-6::before { color: #8e4ec6; } .band-7::before { color: #d6409f; }
+
+/* a measured colour, shown beside its control */
+.swatch {
+  display: inline-block;
+  width: 1.1em;
+  height: 1.1em;
+  border-radius: 3px;
+  border: 1px solid var(--line);
+  vertical-align: middle;
+}

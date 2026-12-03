@@ -136,15 +136,14 @@ pub fn AdjustPanel(
         });
     }
 
-    // render the preview, at most once per animation frame
-    let scheduled = StoredValue::new(false);
-    let draw = move || {
-        scheduled.set_value(false);
-        let Some(c) = canvas.get_untracked() else { return };
+    // the proxy rendered with the current settings: display values, `w x h`. `measure`: every
+    // layer (no solo) and no colour boost, to measure the sky's own colour in
+    let render_proxy = move |measure: bool| -> Option<(usize, usize, Vec<f32>)> {
         proxy.with_value(|px| {
-            let Some(px) = px else { return };
+            let px = px.as_ref()?;
             let (w, h) = (px.info.width, px.info.height);
-            let only = solo.get_untracked();
+            let only = if measure { None } else { solo.get_untracked() };
+            let unboosted = |t: Tone| if measure { Tone { saturation: 0.0, ..t } } else { t };
             let ls: Vec<AdjustLayer> = layers
                 .get_untracked()
                 .into_iter()
@@ -156,7 +155,7 @@ pub fn AdjustPanel(
                     .iter()
                     .filter(|l| l.enabled)
                     .map(|l| adjust::Layer {
-                        tone: l.tone,
+                        tone: l.tone.map(unboosted),
                         params: l.params,
                         mask: l.region.as_ref().and_then(|r| {
                             let m = ms.get(r).map(|(_, m)| m.as_slice()).filter(|m| m.len() == w * h);
@@ -166,7 +165,7 @@ pub fn AdjustPanel(
                     })
                     .collect();
                 if !ok {
-                    return; // a mask is still on its way
+                    return None; // a mask is still on its way
                 }
                 let mut out = vec![0f32; w * h * 3];
                 star_proxy.with_value(|sp| {
@@ -188,7 +187,7 @@ pub fn AdjustPanel(
                     fields.with_value(|f| {
                         let look = adjust::Look {
                             stretch: px.info.stretch,
-                            tone: tone.get_untracked(),
+                            tone: unboosted(tone.get_untracked()),
                             layers: &parts,
                             stars: star_layer.map(|s| (s, st)),
                             fields: f.as_ref().map(|(_, f)| f).filter(|_| adjust::needs_fields(&parts)),
@@ -196,27 +195,34 @@ pub fn AdjustPanel(
                         adjust::render(&look, &px.rgb, 0, &adjust::Grid::image(w, h, 0), &mut out);
                     });
                 });
-                let mut rgba = vec![255u8; w * h * 4];
-                for (o, p) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(out.as_chunks::<3>().0) {
-                    for k in 0..3 {
-                        o[k] = (p[k] * 255.0 + 0.5) as u8;
-                    }
-                }
-                c.set_width(w as u32);
-                c.set_height(h as u32);
-                let ctx = c
-                    .get_context("2d")
-                    .ok()
-                    .flatten()
-                    .and_then(|x| x.dyn_into::<web_sys::CanvasRenderingContext2d>().ok());
-                if let (Some(ctx), Ok(img)) = (
-                    ctx,
-                    web_sys::ImageData::new_with_u8_clamped_array_and_sh(Clamped(&rgba), w as u32, h as u32),
-                ) {
-                    let _ = ctx.put_image_data(&img, 0.0, 0.0);
-                }
-            });
-        });
+                Some((w, h, out))
+            })
+        })
+    };
+    // render the preview, at most once per animation frame
+    let scheduled = StoredValue::new(false);
+    let draw = move || {
+        scheduled.set_value(false);
+        let Some(c) = canvas.get_untracked() else { return };
+        let Some((w, h, out)) = render_proxy(false) else { return };
+        let mut rgba = vec![255u8; w * h * 4];
+        for (o, p) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(out.as_chunks::<3>().0) {
+            for k in 0..3 {
+                o[k] = (p[k] * 255.0 + 0.5) as u8;
+            }
+        }
+        c.set_width(w as u32);
+        c.set_height(h as u32);
+        let ctx = c
+            .get_context("2d")
+            .ok()
+            .flatten()
+            .and_then(|x| x.dyn_into::<web_sys::CanvasRenderingContext2d>().ok());
+        if let (Some(ctx), Ok(img)) =
+            (ctx, web_sys::ImageData::new_with_u8_clamped_array_and_sh(Clamped(&rgba), w as u32, h as u32))
+        {
+            let _ = ctx.put_image_data(&img, 0.0, 0.0);
+        }
     };
     Effect::new(move |_| {
         layers.track();
@@ -415,6 +421,30 @@ pub fn AdjustPanel(
 
     let regions =
         Memo::new(move |_| project.with(|p| p.as_ref().map(|p| p.regions.clone()).unwrap_or_default()));
+    // the sky background's colour in the preview, inside a layer's region (the project's
+    // stretch: the first Sky region), for the colour boost to work about
+    let sky_hue = move |region: Option<String>| -> Option<[f32; 3]> {
+        let region = region.or_else(|| {
+            project.with_untracked(|p| {
+                p.as_ref()?.regions.iter().find(|r| r.kind == RegionKind::Sky).map(|r| r.id.clone())
+            })
+        });
+        let mask: Option<Vec<u8>> =
+            region.as_ref().and_then(|r| masks.with_value(|m| m.get(r).map(|(_, v)| v.clone())));
+        if region.is_some() && mask.is_none() {
+            error.set(Some("the region's mask is still loading; try again in a moment".into()));
+            return None;
+        }
+        // measured without any colour boost: the sky's own colour
+        let hue = render_proxy(true).and_then(|(w, h, out)| {
+            let mask = mask.as_deref().filter(|m| m.len() == w * h);
+            adjust::tone::background_hue(&out, mask)
+        });
+        if hue.is_none() {
+            error.set(Some("the preview is still loading, or there is too little sky to measure".into()));
+        }
+        hue
+    };
     let pid_export = StoredValue::new(pid.clone());
     // the export's colour space, and the stack's source profile (if it has a usable one)
     let space = RwSignal::new(api::ExportSpace::Srgb);
@@ -655,6 +685,7 @@ pub fn AdjustPanel(
             </div>
             <div class="layer stretch" style:display=move || if tab.get().is_none() { "block" } else { "none" }>
                 <StretchControls tone=tone set=Callback::new(move |t| tone.set(t)) key="global".to_string()
+                    sky_hue=Callback::new(move |()| sky_hue(None))
                     title="Stretch" help="From linear light to display values, after the layers; a layer can have its own"/>
                 <Show when=move || layers.with(Vec::is_empty)>
                     <p class="muted small">"No layers yet. Add one for the whole image or for a region; layers apply in order, first tab first."</p>
@@ -857,6 +888,7 @@ pub fn AdjustPanel(
                                                 tone=Signal::derive(move || g().and_then(|x| x.tone).unwrap_or_default())
                                                 set=Callback::new({let w = w.clone(); move |t: Tone| w(&|x| x.tone = Some(t))})
                                                 key=format!("layer-{}", l.id) title="Own stretch"
+                                                sky_hue=Callback::new({let r = l.region.clone(); move |()| sky_hue(r.clone())})
                                                 help="This region's stretch, instead of the global one"/>
                                         </div>
                                     }

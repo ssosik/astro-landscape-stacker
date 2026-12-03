@@ -15,7 +15,10 @@
 //! `saturation` then boosts (or mutes) the colour of the display values, in the mid-tones: it
 //! fades out in the dark background (where it would only colour the noise) and in the
 //! highlights, and spares the stars when they are separated, so the Milky Way and airglow gain
-//! colour without blotchy shadows or rainbow stars.
+//! colour without blotchy shadows or rainbow stars. It pushes colours away from grey, or with
+//! `sat_about` away from that colour (the sky background's, from `background_hue`): a blue
+//! twilight sky then stays as it is, and only what differs from it (the Milky Way's dust,
+//! airglow, the horizon glow) gains colour.
 
 use serde::{Deserialize, Serialize};
 
@@ -74,6 +77,9 @@ pub struct Tone {
     pub keep_color: f32,
     /// Colour in the display values' mid-tones: −1 (grey) .. 0 (none) .. 2.
     pub saturation: f32,
+    /// The colour the boost pushes away from, as RGB ratios with a luminance of 1 (`None`:
+    /// grey).
+    pub sat_about: Option<[f32; 3]>,
 }
 
 impl Tone {
@@ -94,6 +100,7 @@ impl Default for Tone {
             preserve_color: false,
             keep_color: 0.0,
             saturation: 0.0,
+            sat_about: None,
         }
     }
 }
@@ -105,6 +112,7 @@ pub struct ToneLut {
     inv_range: f32,
     keep: f32,
     saturation: f32,
+    about: [f32; 3],
 }
 
 impl ToneLut {
@@ -173,29 +181,73 @@ impl ToneLut {
             inv_range: 1.0 / range,
             keep: t.keep(),
             saturation: t.saturation.clamp(-1.0, 2.0),
+            about: t.sat_about.filter(valid_about).unwrap_or([1.0; 3]),
         }
     }
 
-    /// The colour boost on display values (luminance kept, no channel pushed out of 0..1).
+    /// The colour boost on display values: away from the reference colour at the pixel's
+    /// luminance (grey, or `sat_about`), luminance kept, no channel pushed out of 0..1.
     #[inline]
     fn saturate(&self, d: [f32; 3], sky: f32) -> [f32; 3] {
         let y = luma(d);
         let w = sky.clamp(0.0, 1.0) * smoothstep(SAT_SHADOWS, y) * (1.0 - smoothstep(SAT_HIGHLIGHTS, y));
+        if w <= 0.0 {
+            return d;
+        }
+        // the reference at this luminance, scaled back into 0..1 toward grey if needed
+        let mut r = self.about.map(|a| a * y);
+        let mx = r[0].max(r[1]).max(r[2]);
+        if mx > 1.0 {
+            let k = (1.0 - y) / (mx - y).max(1e-6);
+            r = r.map(|v| y + (v - y) * k);
+        }
         let mut f = 1.0 + self.saturation * w;
         if f > 1.0 {
             // as far as the first channel reaching 0 or 1
-            for v in d {
-                let dv = v - y;
+            for (v, rv) in d.into_iter().zip(r) {
+                let dv = v - rv;
                 if dv > 1e-6 {
-                    f = f.min((1.0 - y) / dv);
+                    f = f.min((1.0 - rv) / dv);
                 } else if dv < -1e-6 {
-                    f = f.min(y / -dv);
+                    f = f.min(rv / -dv);
                 }
             }
             f = f.max(1.0);
         }
-        d.map(|v| (y + (v - y) * f.max(0.0)).clamp(0.0, 1.0))
+        let out: [f32; 3] = std::array::from_fn(|i| r[i] + (d[i] - r[i]) * f.max(0.0));
+        // keep the luminance (the reference's own may differ slightly once scaled)
+        let k = y - luma(out);
+        out.map(|v| (v + k).clamp(0.0, 1.0))
     }
+}
+
+/// The colour of the background in display values `rgb` (interleaved), inside `mask` (255 =
+/// in; `None`: everywhere), for `sat_about`: the median RGB ratios of the darker half of the
+/// pixels in the colour boost's range (the background, not the Milky Way or stars), scaled to
+/// a luminance of 1. `None` with too few pixels.
+pub fn background_hue(rgb: &[f32], mask: Option<&[u8]>) -> Option<[f32; 3]> {
+    let mut px: Vec<(f32, [f32; 3])> = rgb
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| mask.is_none_or(|m| m.get(*i).is_some_and(|&v| v >= 128)))
+        .map(|(_, p)| (luma(*p), *p))
+        .filter(|(y, _)| *y > SAT_SHADOWS.0 && *y < SAT_HIGHLIGHTS.0)
+        .collect();
+    if px.len() < 100 {
+        return None;
+    }
+    px.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let dark = &px[px.len() / 10..px.len() / 2];
+    let med = |c: usize| {
+        let mut v: Vec<f32> = dark.iter().map(|(y, p)| p[c] / y).collect();
+        let m = v.len() / 2;
+        *v.select_nth_unstable_by(m, f32::total_cmp).1
+    };
+    let a = [med(0), med(1), med(2)];
+    let l = luma(a);
+    (l > 0.0).then(|| a.map(|v| v / l)).filter(valid_about)
 }
 
 /// The GHS curve on 0..1 (identity when `d` is 0).
@@ -260,9 +312,33 @@ fn smoothstep(e: (f32, f32), x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// A usable `sat_about`: finite, not negative, luminance about 1.
+pub fn valid_about(a: &[f32; 3]) -> bool {
+    a.iter().all(|v| v.is_finite() && (0.0..=20.0).contains(v)) && (luma(*a) - 1.0).abs() < 0.05
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_hue_is_the_darker_sky() {
+        // a bluish background with a brighter, warmer band (the Milky Way) in a quarter
+        let mut rgb = Vec::new();
+        for i in 0..4000 {
+            let p = if i % 4 == 0 { [0.5, 0.42, 0.38] } else { [0.18, 0.22, 0.36] };
+            let n = ((i * 37 % 11) as f32 - 5.0) * 0.002;
+            rgb.extend(p.map(|v| v + n));
+        }
+        let h = background_hue(&rgb, None).unwrap();
+        let want = [0.18f32, 0.22, 0.36].map(|v| v / luma([0.18, 0.22, 0.36]));
+        assert!(h.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.03), "{h:?} vs {want:?}");
+        // the mask picks the part to sample; too few pixels: none
+        let mask: Vec<u8> = (0..4000).map(|i| if i % 4 == 0 { 255 } else { 0 }).collect();
+        let warm = background_hue(&rgb, Some(&mask)).unwrap();
+        assert!(warm[0] > warm[2]);
+        assert!(background_hue(&rgb[..30], None).is_none());
+    }
 
     #[test]
     fn black_and_white_points() {
@@ -352,7 +428,31 @@ mod tests {
         assert_eq!(sat(1.0).apply(bright), sat(0.0).apply(bright));
         // star light is spared
         assert_eq!(sat(1.0).apply_with(px, 0.0), plain);
+        // about the pixel's own colour: unchanged; about grey it moved
+        let about = |a: [f32; 3]| lut(Tone { saturation: 1.0, sat_about: Some(a), ..Default::default() });
+        let own = plain.map(|v| v / luma(plain));
+        let kept = about(own).apply(px);
+        assert!(kept.iter().zip(plain).all(|(a, b)| (a - b).abs() < 1e-4), "{plain:?} -> {kept:?}");
+        // about a blue sky, a reddish pixel at the same luminance gains red, the blue sky none
+        let sky_px = [0.10, 0.13, 0.25];
+        let sky_plain = sat(0.0).apply(sky_px);
+        let sky_hue = sky_plain.map(|v| v / luma(sky_plain));
+        let b = about(sky_hue);
+        let s2 = b.apply(sky_px);
+        assert!(s2.iter().zip(sky_plain).all(|(a, c)| (a - c).abs() < 1e-4), "the sky stays");
+        assert!(spread(sat(1.0).apply(sky_px)) > spread(sky_plain) * 1.5, "about grey it gets bluer");
+        let warm = [0.2, 0.13, 0.12];
+        let (w0, w1) = (sat(0.0).apply(warm), b.apply(warm));
+        assert!(w1[0] - w1[2] > w0[0] - w0[2], "{w0:?} -> {w1:?}");
+        assert!((luma(w1) - luma(w0)).abs() < 1e-4);
         // never out of 0..1
+        let vivid = lut(Tone {
+            saturation: 2.0,
+            sat_about: Some([0.6, 0.9, 2.5].map(|v| v / luma([0.6, 0.9, 2.5]))),
+            ..Default::default()
+        })
+        .apply([0.2, 0.01, 0.005]);
+        assert!(vivid.iter().all(|v| (0.0..=1.0).contains(v)), "{vivid:?}");
         let vivid = sat(2.0).apply([0.2, 0.01, 0.005]);
         assert!(vivid.iter().all(|v| (0.0..=1.0).contains(v)), "{vivid:?}");
     }

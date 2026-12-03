@@ -879,6 +879,7 @@ fn valid_tone(tone: &api::Tone) -> bool {
         && (0.0..=1.0).contains(&g.hp)
         && (0.0..=1.0).contains(&tone.keep_color)
         && (-1.0..=2.0).contains(&tone.saturation)
+        && tone.sat_about.as_ref().is_none_or(adjust::tone::valid_about)
 }
 
 /// An image as f16 linear RGB rows (16-byte header `ALF1`, width, height), written aside, then renamed.
