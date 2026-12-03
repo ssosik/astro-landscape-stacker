@@ -66,6 +66,22 @@ pub enum Mode {
     Intersect,
 }
 
+/// The mask before a stroke, which tells the stroke what it is after: adding takes pixels like
+/// those the region already holds nearby, subtracting pixels like those it already leaves out.
+struct Prior<'a> {
+    mask: &'a [u8],
+    width: usize,
+    add: bool,
+}
+
+/// The colours a snapping stroke chooses between at one point of its centre line: the one it
+/// takes (`take`), and, when the brush covers a clearly different one too, that one (`other`).
+#[derive(Clone, Copy)]
+struct Refs {
+    take: [f32; 3],
+    other: Option<[f32; 3]>,
+}
+
 /// One brush stroke, in full-resolution image pixels (`api::Stroke` on the wire).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stroke {
@@ -141,7 +157,8 @@ pub fn apply(mask: &mut [u8], w: usize, h: usize, s: &Stroke, guide: Option<&Gui
     let alpha: Vec<f32> = match (s.snap, guide) {
         (true, Some(g)) => {
             let near = if s.sample_start { vec![0; near.len()] } else { near };
-            snap(g, &pts, &dist, &near, (x0, y0, bw, bh), r, s.tolerance.max(1e-3))
+            let prior = Prior { mask, width: w, add: s.add };
+            snap(g, &pts, &dist, &near, (x0, y0, bw, bh), r, s.tolerance.max(1e-3), &prior)
         }
         _ => vec![1.0; bw * bh],
     };
@@ -197,6 +214,10 @@ fn combine(m: &mut u8, a: f32, mode: Mode) {
 /// Combine the mask with another of the same size, value by value.
 pub fn combine_masks(mask: &mut [u8], other: &[u8], mode: Mode) {
     mask.par_iter_mut().zip(other.par_iter()).for_each(|(m, &o)| combine(m, o as f32 / 255.0, mode));
+}
+
+fn dist3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
 
 /// Click-select: the 4-connected pixels around `seed` whose colour (3x3 median) is within
@@ -464,8 +485,17 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Which pixels of the box belong with the colour under the centre line: a soft decision on the
-/// colour difference, then a guided filter on the guide's luminance to follow its edges.
+/// Which pixels of the box belong with what the stroke takes, softly.
+///
+/// The colour taken at each centre point: the mean of the pixels within twice the brush's
+/// radius that the region already holds (adding) or leaves out (subtracting), so a stroke centred on the edge
+/// of the sky still takes the sky; with too few such pixels, the colour under the centre point
+/// (or where the stroke starts, with `sample_start`). When the brush also covers a clearly
+/// different colour (the trees), a pixel between the two takes the fraction of the way from
+/// that colour to the taken one: the soft band of wind-blurred branches and small sky gaps
+/// come out partly taken, as in the matte. Otherwise a soft decision on the colour difference.
+/// A guided filter on the luminance then lays the result along the image's edges.
+#[allow(clippy::too_many_arguments)]
 fn snap(
     g: &Guide,
     pts: &[[f32; 2]],
@@ -474,39 +504,64 @@ fn snap(
     (x0, y0, bw, bh): (usize, usize, usize, usize),
     r: f32,
     tol: f32,
+    prior: &Prior,
 ) -> Vec<f32> {
     let width = g.width;
     let rows = g.rgb.len() / 3 / width;
-    // reference colour of each centre point: mean over a small disc around it
-    let rc = (r * 0.25).clamp(1.0, 6.0) as isize;
-    let refc: Vec<[f32; 3]> = pts
-        .iter()
-        .map(|p| {
-            let (cx, cy) = (p[0] as isize, p[1] as isize);
-            let (mut s, mut n) = ([0f32; 3], 0f32);
-            for dy in -rc..=rc {
-                for dx in -rc..=rc {
-                    let (x, y) = (cx + dx, cy + dy);
-                    if dx * dx + dy * dy > rc * rc
-                        || x < 0
-                        || x >= width as isize
-                        || y < g.y0 as isize
-                        || y >= (g.y0 + rows) as isize
-                    {
-                        continue;
-                    }
-                    let c = g.px(x as usize, y as usize);
-                    for k in 0..3 {
-                        s[k] += c[k];
-                    }
-                    n += 1.0;
+    let inside =
+        |x: isize, y: isize| x >= 0 && x < width as isize && y >= g.y0 as isize && y < (g.y0 + rows) as isize;
+    // the colours of the brush's disc around a point (sampled at most ~60 a side)
+    let step = ((r / 30.0).ceil() as isize).max(1);
+    let disc = |p: [f32; 2], rad: f32| -> Vec<([f32; 3], u8)> {
+        let (cx, cy, ri) = (p[0] as isize, p[1] as isize, rad.ceil() as isize);
+        let mut out = Vec::new();
+        let mut dy = -ri;
+        while dy <= ri {
+            let mut dx = -ri;
+            while dx <= ri {
+                let (x, y) = (cx + dx, cy + dy);
+                if (dx * dx + dy * dy) as f32 <= rad * rad && inside(x, y) {
+                    let m = prior.mask[y as usize * prior.width + x as usize];
+                    out.push((g.px(x as usize, y as usize), m));
                 }
+                dx += step;
             }
-            if n == 0.0 { [0.0; 3] } else { s.map(|v| v / n) }
+            dy += step;
+        }
+        out
+    };
+    let mean = |v: &[[f32; 3]]| {
+        let n = v.len().max(1) as f32;
+        let s = v.iter().fold([0f32; 3], |a, c| [a[0] + c[0], a[1] + c[1], a[2] + c[2]]);
+        s.map(|x| x / n)
+    };
+    let rc = (r * 0.25).clamp(1.0, 6.0);
+    let refs: Vec<Refs> = pts
+        .iter()
+        .map(|&p| {
+            let all = disc(p, r);
+            // what the region holds (or leaves out) within twice the brush's reach
+            let around = disc(p, 2.0 * r);
+            let held: Vec<[f32; 3]> = around
+                .iter()
+                .filter(|(_, m)| if prior.add { *m >= 230 } else { *m <= 25 })
+                .map(|(c, _)| *c)
+                .collect();
+            let take = if held.len() >= 20.max(all.len() / 30) {
+                mean(&held)
+            } else {
+                mean(&disc(p, rc).into_iter().map(|(c, _)| c).collect::<Vec<_>>())
+            };
+            let far: Vec<[f32; 3]> =
+                all.iter().map(|(c, _)| *c).filter(|c| dist3(*c, take) > 1.5 * tol).collect();
+            let other = (far.len() >= all.len() / 20 && far.len() >= 10)
+                .then(|| mean(&far))
+                .filter(|o| dist3(*o, take) > 2.0 * tol);
+            Refs { take, other }
         })
         .collect();
     // each pixel's colour (3x3 median per channel: removes the noise of dark areas, keeps
-    // edges) against the nearest reference
+    // edges) against the nearest point's colours
     let raw = |x: usize, y: usize| g.px(x.min(width - 1), y.clamp(g.y0, g.y0 + rows - 1));
     let col = |x: usize, y: usize| {
         let mut n = [[0f32; 9]; 3];
@@ -533,9 +588,18 @@ fn snap(
             if dist[i] == f32::MAX {
                 continue;
             }
-            let rf = refc[near[i] as usize];
-            let d = ((c[0] - rf[0]).powi(2) + (c[1] - rf[1]).powi(2) + (c[2] - rf[2]).powi(2)).sqrt();
-            p[i] = 1.0 - smoothstep(0.5 * tol, 1.5 * tol, d);
+            let rf = refs[near[i] as usize];
+            let mut a = 1.0 - smoothstep(0.5 * tol, 1.5 * tol, dist3(c, rf.take));
+            if let Some(o) = rf.other {
+                // the fraction of the way from the other colour to the taken one, for colours
+                // near the line between them
+                let d: [f32; 3] = std::array::from_fn(|k| rf.take[k] - o[k]);
+                let dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+                let t = ((0..3).map(|k| (c[k] - o[k]) * d[k]).sum::<f32>() / dd).clamp(0.0, 1.0);
+                let on = std::array::from_fn(|k| o[k] + t * d[k]);
+                a = a.max(t * (1.0 - smoothstep(tol, 2.0 * tol, dist3(c, on))));
+            }
+            p[i] = a;
         }
     }
     let gr = ((r / 16.0).round() as usize).clamp(2, 8);
@@ -691,6 +755,39 @@ mod tests {
         apply(&mut m, w, h, &s, Some(&g));
         assert!(m[20 * w + 45] > 200, "a gap far along the stroke: {}", m[20 * w + 45]);
         assert!(m[20 * w + 55] < 40, "canopy between gaps: {}", m[20 * w + 55]);
+    }
+
+    #[test]
+    fn snapping_on_the_edge_takes_what_the_region_holds() {
+        // sky (x < 100) and trees (x >= 104), with a blend band at x 100..104; the region
+        // already holds the sky left of x = 70. A stroke centred on the edge takes the sky up to
+        // the trees, the band partly, and no trees; centred there with an empty region, it can't
+        // tell which side is meant
+        let (w, h) = (200, 100);
+        let sky = [140.0f32, 150.0, 190.0];
+        let tree = [20.0f32, 30.0, 22.0];
+        let rgb: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let t = (((i % w) as f32 - 100.0) / 4.0).clamp(0.0, 1.0);
+                std::array::from_fn::<u8, 3, _>(|k| (sky[k] + (tree[k] - sky[k]) * t) as u8)
+            })
+            .collect();
+        let g = Guide { width: w, y0: 0, rgb: &rgb };
+        let held: Vec<u8> = (0..w * h).map(|i| if i % w < 70 { 255 } else { 0 }).collect();
+        let on_edge = vec![[101.0, 10.0], [101.0, 90.0]];
+        let mut m = held.clone();
+        apply(&mut m, w, h, &stroke(true, true, on_edge.clone()), Some(&g));
+        assert!(m[50 * w + 90] > 245, "the sky next to the region: {}", m[50 * w + 90]);
+        assert!(m[50 * w + 97] > 220, "up to the band: {}", m[50 * w + 97]);
+        assert!((60..200).contains(&m[50 * w + 102]), "the band, partly: {}", m[50 * w + 102]);
+        assert!(m[50 * w + 108] < 15, "no trees: {}", m[50 * w + 108]);
+        // subtracting from a region holding the trees: the trees' own colour decides
+        let trees: Vec<u8> = (0..w * h).map(|i| if i % w >= 104 { 255 } else { 0 }).collect();
+        let mut m = trees.clone();
+        let mut s = stroke(false, true, on_edge);
+        s.radius = 40.0;
+        apply(&mut m, w, h, &s, Some(&g));
+        assert_eq!(m[50 * w + 120], 255, "the trees stay");
     }
 
     #[test]

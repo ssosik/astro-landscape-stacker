@@ -104,9 +104,12 @@ marks hand edits. **Show all** toggles every region; **Download all masks** gets
 
 Select a region, then a tool:
 
-- **Paint + / Paint −:** a brush; `[` and `]` change its size. With **Snap to edges**, it only takes
-  pixels like the ones under its centre and follows the image's edges; **Tolerance** sets how
-  alike (**Reset** goes back to 0.10). **Sample at start** compares with the colour where the
+- **Paint + / Paint −:** a brush; `[` and `]` change its size. With **Snap to edges**, it only
+  takes pixels like the ones the region already holds nearby (Paint +) or already leaves out
+  (Paint −), so you can paint right along an edge: painting the sky down to a treeline takes
+  the sky and stops at the trees, with the soft band of blurred branches taken partly. Where
+  the region holds nothing nearby, it compares with the colour under the brush's centre.
+  **Tolerance** sets how alike (**Reset** goes back to 0.10). **Sample at start** compares with the colour where the
   stroke starts: start on a sky gap and paint over the canopy to add only the gaps.
 - **Fill + / Fill −:** click to add or remove the connected area of similar colour.
 - **Grow + / Grow −:** click to grow outward through the connected pixels like the clicked

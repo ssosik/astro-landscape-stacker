@@ -811,7 +811,17 @@ Desktop (8.3 GB VM, Linux), batch03b:
   takes in dark foreground (batch03b's bottom-left bushes) and misses rippled or darker
   reflections at some tolerances; trees against the sky are detected now (see the halo item); the matte keys the far-left
   tree's deep canopy gaps as only 0–30% sky.
-- **Better edge snapping for the brush.** Snapping works but needs improvement (user, 2026-12-01).
+- ~~**Better edge snapping for the brush.**~~ Done (2026-12-03), measured with
+  `cargo run --release -p cli --example snap_eval -- <stack dir>` (snapped strokes along the
+  treeline against the stack's matte). Two changes: the colour a stroke takes comes from what
+  the region already holds within twice the brush radius (adding; what it leaves out when
+  subtracting), so a stroke centred on the edge takes the sky instead of a sky/tree average,
+  and when the brush also covers a clearly different colour, pixels between the two take the
+  fraction of the way (soft band, sky gaps). batch03b, radius 60: region holding sky above,
+  stroke centred on the edge: error 0.377 → 0.086, sky missed 54% → 5%; stroke 0.4 r into the
+  sky: error 0.104 → 0.070, soft-band error 0.29 → 0.13. The remaining "sky on ground" is the
+  far-left tree, where the matte itself is wrong (its canopy gaps). Same speed. Snapping
+  works but needs improvement (user, 2026-12-01).
   Ideas: compare colours in a perceptual space and on a local scale rather than one tolerance;
   take the reference from the start of the stroke or a sampled patch, not only the centre line;
   include the soft transition band at the treetops; use texture as well as colour (dark bushes
