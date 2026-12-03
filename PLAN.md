@@ -907,6 +907,21 @@ Desktop (8.3 GB VM, Linux), batch03b:
   Local contrast; the stretch Strength, Keep colour, Colour boost; the stars Brightness,
   Reduce; the regions Pan, Paint ±, Grow ± (Sensitivity), Push edge and the Detect row. Any
   setting away from its default always shows. Ground tab: 27 controls → 8.
+- **Mac app** (user, 2026-12-03): started. `crates/desktop` (own workspace, out of CI and
+  Docker): Tauri 2 starts the `server` crate on 127.0.0.1 (a free port) with its data in the
+  app's data folder and the bundled UI, and opens it in a native window (WebKit); downloads
+  (exports, masks) go to Downloads; dropped files reach the page. `cargo tauri build` makes
+  the `.app` and `.dmg`, signed ad hoc (runs on the building Mac). Next:
+  1. Open frames in place: a native folder picker, frames read where they are (no upload
+     copy, no 2-hour raw deletion; restack any time) — a desktop-only server route taking
+     paths, and the UI offering it when it runs in the app.
+  2. Native menus (About, Preferences for the data folder, Reveal export in Finder).
+  3. Signing for sharing: an Apple Developer ID (the user has none yet, 2026-12-03), then
+     `signingIdentity`, hardened runtime, notarisation (`xcrun notarytool`) and stapling, in
+     a release script; a universal binary (arm64 + x86_64) if Intel Macs matter.
+  4. Check the UI in Safari/WebKit (the app's renderer): viewer, sliders, drag tools.
+  5. The loopback port is open to other local processes: add a per-launch token the page
+     must send, before sharing the app.
 - **Fine controls on the sliders** (user, 2026-12-03): finer, more precise adjustment than
   dragging a slider allows. To confirm with the user; likely: type an exact value, nudge with
   the arrow keys (Shift for bigger steps, Alt for smaller), a slower drag with a modifier key,

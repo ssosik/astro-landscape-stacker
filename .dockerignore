@@ -6,3 +6,4 @@
 **/.DS_Store
 /crates/ui/target
 /crates/ui/dist
+/crates/desktop/target

@@ -23,7 +23,17 @@ target/release/astro-stack stack --help                                # all opt
 docker compose up --build                                              # web UI on http://localhost:8080
 
 cd crates/ui && trunk build --release                                  # the UI for a local astro-server
+
+cargo install tauri-cli --version "^2" --locked                        # once
+cd crates/ui && trunk build --release && cd ../desktop && cargo tauri build   # the Mac app
 ```
+
+The **Mac app** (`crates/desktop`, Tauri) runs the same server inside the app on a private
+local port and shows the UI in a native window; projects live in
+`~/Library/Application Support/app.astrostacker.desktop`, exports go to Downloads. The build
+writes `crates/desktop/target/release/bundle/macos/astro-stacker.app` and a `.dmg`. It is
+signed ad hoc, which runs on the Mac that built it; giving it to others needs an Apple
+Developer ID and notarisation (see PLAN.md).
 
 `stack` does what `reference/python/milky_way_stack.py` does, with the same options and outputs:
 `<first>-mwstack.tif` (16-bit, encoded like the input exports, or sRGB) and `-preview.jpg`;

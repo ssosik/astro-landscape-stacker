@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["crates/*"]
 # the browser UI builds for wasm32 only (trunk), in its own workspace: crates/ui/Cargo.toml
-exclude = ["crates/ui"]
+exclude = ["crates/ui", "crates/desktop"]
 
 [workspace.package]
 version = "0.1.0"

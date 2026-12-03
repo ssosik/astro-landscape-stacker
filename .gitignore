@@ -7,3 +7,7 @@
 .DS_Store
 /crates/ui/dist/
 /crates/ui/target/
+
+# the desktop app (own workspace): build output and generated schemas
+/crates/desktop/target
+/crates/desktop/gen
