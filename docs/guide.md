@@ -1,0 +1,248 @@
+# astro-stacker guide
+
+astro-stacker turns a batch of night-sky frames into one low-noise image. It aligns the sky on
+the stars and the ground on the horizon separately, joins them with a soft matte, and gives you
+region-based adjustments for finishing. This guide walks through one batch from upload to
+export, then suggests edits to start from.
+
+## Contents
+
+1. [Before you shoot](#before-you-shoot)
+2. [Create a project and add frames](#create-a-project-and-add-frames)
+3. [Stack](#stack)
+4. [Look at the result](#look-at-the-result)
+5. [Regions](#regions)
+6. [Adjustment layers](#adjustment-layers)
+7. [The stretch and sky colour](#the-stretch-and-sky-colour)
+8. [Stars](#stars)
+9. [Straighten and crop](#straighten-and-crop)
+10. [Export](#export)
+11. [Suggested edits: a worked example](#suggested-edits-a-worked-example)
+12. [Troubleshooting](#troubleshooting)
+
+## Before you shoot
+
+- **Frames:** 6–20 exposures of the same composition, on a tripod or a tracker. Raws (ARW, CR2,
+  CR3, NEF, RAF, ORF, RW2, PEF, SRW), DNGs, or 16-bit TIFFs exported from a raw developer.
+  DxO PhotoLab's DNGs with "denoising and optical corrections only" work best today; raws that
+  need demosaicing (an ARW straight from the camera) are not supported yet.
+- **Keep the settings the same** across the batch (shutter, ISO, aperture, focal length).
+- **Wind:** branches that move during an exposure are soft in every frame, so stacking can't
+  sharpen them. For crisp trees, also shoot one short exposure of the foreground (2–5 s at high
+  ISO, on a calm moment) and use it as the **Ground frame** (see [Stack](#stack)).
+- **Lights:** frames with a headlamp or a car on the foreground are fine; the stacker leaves
+  them out of the ground (they still count for the sky).
+- File names may use letters, digits, `.`, `_` and `-` only.
+
+## Create a project and add frames
+
+1. On **Projects**, type a name (one project per batch, e.g. "Lake, 11 Sep, batch 3") and
+   click **New project**.
+2. Under **Frames**, click **Add files…** or **Add a folder…**, or drop files on the section.
+   Uploads go in 16 MB pieces; if one is interrupted, add the same files again and it resumes.
+3. The table lists each frame's time, exposure, ISO, aperture and focal length. Untick
+   **Stack this frame** to leave a frame out (a test shot, a bumped frame).
+
+The raw files are kept for 2 hours after a stack, then deleted to save space; the results stay.
+Upload them again to restack.
+
+## Stack
+
+Click **Stack**. The log shows each stage; a batch of 8 full-size frames takes about a minute.
+The defaults under **Settings** suit most batches:
+
+| Setting | Default | What it does |
+|---|---|---|
+| Reference | the middle frame | Everything is aligned to this frame. |
+| Rejection (σ) | 3 | Samples further than this from the median are dropped: planes, satellites, noise spikes. Lower removes more, but also real detail. |
+| Ground light tolerance (%) | 20 | Frames whose ground is more than this much brighter than the darkest frame's are left out of the ground. |
+| Skyline margin (px) | 6 | How far a frame's ground is grown before its sky is used, so no ground leaks into the sky. |
+| Background matching scale (px) | 32 | Evens out each frame's sky background before combining; 0 turns it off. |
+| Keep trails | off | Puts satellite, plane and meteor trails back in instead of removing them. |
+| Hard mask | off | Joins sky and ground with a sharp mask instead of the soft matte. Use it only if the soft matte fails. |
+| Ground frame | none | Takes the whole ground from one frame, aligned on the horizon: a short exposure with sharp trees. |
+
+The log line **Ground light excess** lists each frame's ground brightness; frames marked `*`
+were used for the ground.
+
+## Look at the result
+
+The viewer opens on the **Result**. Scroll to zoom, drag to pan; **Fit** shows the whole image
+and **1:1** one image pixel per screen pixel. **View only** switches to the parts of the stack:
+
+- **Sky layer** and **Ground layer**: the two stacks before they are joined.
+- **Matte**: how much of each pixel is sky (white) or ground (black). Grey is partly both:
+  edges, gaps in the canopy, blurred branches.
+- **Sky frames**: how many frames saw sky at each pixel (fewer near the horizon).
+
+The **Exposure** and **Display contrast** sliders above the image only brighten what you see,
+to paint in dark areas; they don't change the image.
+
+## Regions
+
+Regions are masks that adjustment layers apply through. Add one under **Regions**: choose its
+kind and what it starts from, then **Add region**.
+
+| Kind | Detected as |
+|---|---|
+| Sky | the stack's matte |
+| Ground | everything that isn't sky |
+| Water | the reflection of the sky in a lake (light below the horizon that mirrors it) |
+| Horizon | a band of sky just above the skyline (twilight glow, light pollution) |
+| Trees | ground that stands against the sky, above the far skyline (with its soft, wind-blurred edges) |
+| Custom | nothing: start **empty** or **full** and paint it |
+
+**Adding Trees** also takes the trees out of a detected Ground region, and when there is a Sky
+layer it gives Trees a layer with the Sky layer's settings (see the
+[worked example](#suggested-edits-a-worked-example)). Undo on Ground puts the trees back.
+
+Detected regions are detected again after every new stack. Each region's row has **Show**,
+its colour, **Tint** or **Outline**, **Solo**, its mask as a PNG, and **Remove**; "✎ N edits"
+marks hand edits. **Show all** toggles every region; **Download all masks** gets a ZIP.
+
+### Editing a region
+
+Select a region, then a tool:
+
+- **Paint + / Paint −:** a brush; `[` and `]` change its size. With **Snap to edges**, it only takes
+  pixels like the ones under its centre and follows the image's edges; **Tolerance** sets how
+  alike (**Reset** goes back to 0.10). **Sample at start** compares with the colour where the
+  stroke starts: start on a sky gap and paint over the canopy to add only the gaps.
+- **Fill + / Fill −:** click to add or remove the connected area of similar colour.
+- **Gradient:** drag from full strength to none, **Linear** or **Radial**, to add, subtract or
+  intersect (e.g. keep only the lower part of the sky).
+- **Line:** click points along the horizon, double-click or Enter to finish; the band fades out
+  over **Above** and **Below** pixels.
+- **Combine with** another region: **Subtract** (Ground minus Water), **Add** or **Intersect**.
+  The combination stays up to date when the other region changes.
+
+**Undo** (Cmd/Ctrl+Z) and **Redo** (Cmd/Ctrl+Shift+Z) work per region; a new edit ends the
+redo. Shift+drag pans while painting.
+
+Masks are refined at the image's edges before adjustments use them, so a rough mask still
+gives a clean treeline.
+
+## Adjustment layers
+
+Under **Adjustments**, pick a region (or **Whole image**) and click **+ Layer**. Each
+layer has its own tab; layers apply in order, first tab first (**Move up / Move down**).
+**Solo** shows only that layer's effect, **On / off** disables it, and **Show edits** compares
+before and after. Every slider resets on double-click.
+
+| Setting | What it does |
+|---|---|
+| Exposure | Brightness in stops. |
+| Black point | Sets the faintest part to black; lifts haze. |
+| Temperature, Tint | White balance: blue to amber, green to magenta. |
+| Contrast, Pivot | Contrast around a brightness (0.18 by default), colours kept. |
+| Saturation, Vibrance | Colour; vibrance favours dull colours. |
+| Curve | A tone curve on the brightness: drag points, click to add, double-click to remove. |
+| Colour by hue | Hue, saturation and luminance for eight colour bands. |
+| Remove green | Caps green at the mean of red and blue (SCNR): green casts from airglow or light pollution. |
+| Sky background | **Fit** a smooth surface to the region (stars and the Milky Way core ignored) and take it out: light-pollution gradients and twilight glow. **Smoothness** 1 is a tilt, 2 a bowl; **Strength** below 1 keeps some glow; **Neutral** also greys the background. Best on a Sky layer. |
+| Detail | **Noise** and **Colour noise** reduction, **Sharpen** (see it at 1:1), **Local contrast** (structure in the Milky Way). |
+
+## The stretch and sky colour
+
+The **Stretch** tab turns the stack's linear light into display brightness, after the layers.
+A layer can have its **Own stretch**, which replaces the global one inside its region.
+
+- **Black point / White point:** where black and white fall.
+- **Asinh** (default, **Strength** 8) lifts faint light and compresses bright; **GHS** puts the
+  contrast where you choose (**SP**, at the sky background), with shadow (**LP**) and highlight
+  (**HP**) protection.
+- **Keep colour** (0–1): at 0 each channel is stretched on its own, so colours wash out as
+  they brighten; at 1 the brightness is stretched and each pixel's colour kept.
+- **Colour boost** (−1 to 2): more colour in the mid-tones (the Milky Way, airglow), keeping
+  the brightness. The dark background, the highlights and separated stars are spared, so the
+  noise and the stars don't turn colourful.
+- **Boost about: Grey | Sky:** what the boost pushes colours away from. With **Grey**, a blue
+  twilight sky gets bluer along with everything else. **Sky** measures the sky background's
+  colour (the swatch); then the background keeps its colour and only what differs from it
+  gains colour: the Milky Way's dust turns warm, airglow and the horizon glow come out. Click
+  **Sky** again to measure again after changing other settings.
+
+## Stars
+
+In the **Stars** tab, **Separate stars** takes the stars out before the layers and adds them back
+after, so sky edits (background removal, colour, stretch) leave them alone. Then:
+
+- **Reduce** shrinks the stars: their dim halos fade much more than their cores.
+- **Brightness** in stops, **Colour** for their saturation.
+- **Show:** **Both**, **Starless** or **Stars only**, to check the split.
+
+## Straighten and crop
+
+Open **Straighten & crop**:
+
+- **Straighten:** drag along the horizon in the image (or along something plumb); the angle is
+  set so it's level. Or use the **Angle** slider and field (positive turns clockwise).
+- **Draw crop:** drag a rectangle; choose an aspect (**Free**, **Original**, 3:2, 16:9, 4:5,
+  1:1, …). A crop is kept inside the turned picture, so there are no empty corners.
+- **Full crop** is the largest crop of the image's shape; **Reset** undoes both.
+
+The viewer shows the crop as a frame with thirds lines; the export applies it.
+
+## Export
+
+Choose the colour space, then **JPEG** or **16-bit TIFF**. Both are full resolution with every
+saved adjustment, straightened and cropped.
+
+- **sRGB** (default): for the web and sharing.
+- **Display P3:** for wide-gamut screens (recent Macs and phones).
+- **Source:** the source TIFFs' own profile (shown only when the frames were TIFFs with one).
+
+The profile is embedded, so editors and browsers read the colours correctly. Use the TIFF for
+further editing elsewhere.
+
+## Suggested edits: a worked example
+
+A lake at dusk: Milky Way above a treeline, twilight on the horizon, a big tree on the left,
+the sky reflected in the water. These are the settings that matched a careful DxO PhotoLab edit
+of the same stack; use them as a starting point and adjust by eye.
+
+1. **Regions:** detect **Sky**, **Ground**, **Water**, **Horizon** and **Trees**. Subtract
+   Water from Ground (Ground → Combine with Water → Subtract). Trees is taken out of Ground for
+   you.
+2. **Stars:** **Separate stars** on, **Brightness** −1.5 (the stars stay pinpoints while the sky is
+   brightened), **Reduce** 0–0.3 to taste.
+3. **Sky layer:**
+   - **Sky background → Fit** (smoothness 2), strength 1: takes out the light-pollution
+     gradient.
+   - Exposure −1.5: a dark sky, so the Milky Way stands out.
+   - Black point 0.03: removes the haze floor.
+   - Contrast −0.1: keeps the twilight from clipping.
+   - Saturation −0.14 and Vibrance +0.4: tames the strong blue, lifts the dull colours.
+   - Detail: Noise 0.5, Colour noise 0.5, Local contrast 0.75 (Milky Way structure).
+   - Own stretch: **Keep colour** 0.6, **Colour boost** 0.3–0.5 **about Sky**: a warm Milky
+     Way core without turning the sky bluer.
+4. **Ground layer:** Exposure +0.6 (shows the forest), Tint −0.3 (removes a magenta cast),
+   Contrast −0.17, Saturation +0.4, Vibrance +0.2, Noise 0.5, Colour noise 0.5. The ground is
+   much darker than the sky, so it needs more noise reduction for the same look.
+5. **Water layer:** Exposure +0.4, Contrast −0.12, Saturation +0.3: a reflection a little
+   brighter than the treeline above it.
+6. **Horizon layer:** Exposure −0.1, Saturation +0.3: brings out the twilight band.
+7. **Trees layer:** starts with the Sky settings, so the soft edges of wind-blurred branches
+   darken with the sky instead of showing a pale halo. The tree then looks nearly black; raise
+   its **Exposure** until it reads as a tree again.
+8. **Straighten:** drag along the lake's far shore (3.2° here), keep the full crop.
+9. **Export** a 16-bit TIFF in sRGB.
+
+Why this order: regions first (layers need them), stars before the sky layer (so sky edits see
+the starless sky), the background fit before exposure and colour (it changes what they act
+on), the stretch and colour last.
+
+## Troubleshooting
+
+- **A pale band around trees after editing:** sky and ground layers that are far apart in
+  brightness show the soft matte edge. Add the Trees region (above), or make the two layers'
+  exposures closer.
+- **Ghosted or doubled trees:** check the **Ground light excess** line and the
+  **Matte** view; a bumped frame can be left out under **Frames**.
+- **Water region takes in dark bushes:** subtract them with **Paint −** (Snap to edges on), or a
+  **Gradient** subtract from the bottom edge.
+- **Trails left in the sky:** lower **Rejection (σ)** to 2.5 and stack again.
+- **The colour boost turns the sky too blue:** use **Boost about: Sky**.
+- **Preview and export differ slightly:** the preview is a reduced copy; noise reduction and
+  sharpening show their true effect when zoomed in, where the viewer renders full-resolution
+  tiles.

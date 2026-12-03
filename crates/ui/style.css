@@ -165,3 +165,15 @@ svg.curve .pt { fill: var(--accent, #7aa2ff); stroke: #0e1118; stroke-width: 1.5
   border: 1px solid var(--line);
   vertical-align: middle;
 }
+
+/* the usage guide (docs/guide.md) */
+.guide { max-width: 860px; margin: 0 auto 24px; line-height: 1.6; }
+.guide h1 { margin-top: 0; }
+.guide h2 { margin-top: 2em; padding-top: 0.4em; border-top: 1px solid var(--line); scroll-margin-top: 12px; }
+.guide h3 { margin-top: 1.5em; scroll-margin-top: 12px; }
+.guide table { border-collapse: collapse; width: 100%; margin: 1em 0; font-size: 14px; }
+.guide th, .guide td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: top; }
+.guide th { background: #0e1118; }
+.guide code { background: #0e1118; border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; font-size: 0.92em; }
+.guide li { margin: 0.25em 0; }
+@media (max-width: 700px) { .guide table { display: block; overflow-x: auto; } }

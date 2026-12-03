@@ -798,7 +798,9 @@ Desktop (8.3 GB VM, Linux), batch03b:
   vs dark reflections); a wider guided-filter radius for hair-like edges.
 - ~~**Viewing boost while painting.**~~ Done: exposure (−2 to +5 EV) and contrast sliders in
   the viewer, display only (a CSS filter on the image tiles, not on the region overlays).
-- **Usage guide with suggested edits** (user, 2026-12-02): a guide to using the app, covering
+- ~~**Usage guide with suggested edits**~~ Done (2026-12-03): `docs/guide.md`, also the app's
+  **Guide** page (`/guide`: the same file built in, rendered with `pulldown-cmark`; a test
+  checks every contents link has its heading). The worked example is batch03b's settings. (user, 2026-12-02): a guide to using the app, covering
   the workflow from frames to export (stack, regions, layers, stretch, stars, straighten and
   crop, export colour space), and suggested edits for a typical nightscape: which regions to
   make, which layers to add, and the slider changes to start from (for example the Sky layer's

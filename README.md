@@ -6,7 +6,11 @@ A self-hosted nightscape stacker with a web UI, in Rust, packaged as a Docker co
 - mark and adjust the sky, water, trees and horizon;
 - export.
 
-Status: M1 (engine parity) done; M2 (server and UI) in progress. See [PLAN.md](PLAN.md).
+Status: M0–M4 (engine, server and UI, regions, adjustments) done; M5 (raw development without
+DxO) postponed. See [PLAN.md](PLAN.md).
+
+**Using it:** [docs/guide.md](docs/guide.md) walks through a batch from upload to export, with
+suggested edits; the app shows the same guide under **Guide**.
 
 ## Quick start
 
