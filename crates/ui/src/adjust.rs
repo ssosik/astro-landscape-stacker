@@ -14,6 +14,9 @@ use crate::api as http;
 use crate::curve::CurveEditor;
 use crate::stretch::StretchControls;
 
+/// The layer sliders shown without the advanced settings.
+const BASIC_FIELDS: [&str; 6] = ["Exposure", "Black point", "Temperature", "Tint", "Contrast", "Saturation"];
+
 const FIELDS: [Field; 8] = [
     ("Exposure", |p| &mut p.exposure, -3.0, 3.0, 0.05, "Stops"),
     (
@@ -58,6 +61,9 @@ pub fn AdjustPanel(
 ) -> impl IntoView {
     let layers =
         RwSignal::new(project.with_untracked(|p| p.as_ref().map(|p| p.adjust.clone()).unwrap_or_default()));
+    // advanced settings show when asked for, or when set away from their defaults
+    let advanced = crate::project::advanced();
+    let show_if = move |in_use: bool| if advanced.get() || in_use { "" } else { "none" };
     let tone = RwSignal::new(project.with_untracked(|p| p.as_ref().map(|p| p.tone).unwrap_or_default()));
     let saved_tone = RwSignal::new(true);
     let stars = RwSignal::new(project.with_untracked(|p| p.as_ref().map(|p| p.stars).unwrap_or_default()));
@@ -647,7 +653,7 @@ pub fn AdjustPanel(
                     <button class="small" title="Back to the defaults (separation stays as it is)"
                         on:click=move |_| stars.update(|s| *s = api::Stars { separate: s.separate, ..Default::default() })>"Reset"</button>
                 </div>
-                <div class="row small">
+                <div class="row small" style:display=move || show_if(stars.with(|s| s.view != api::StarView::All))>
                     <span class="muted">"View:"</span>
                     {[(api::StarView::All, "Both", "The image"), (api::StarView::Starless, "Starless", "The image without its stars"),
                       (api::StarView::Stars, "Stars only", "Just the stars")]
@@ -664,8 +670,10 @@ pub fn AdjustPanel(
                       ("Colour", |s| &mut s.saturation, -1.0, 1.0, 0.01, "The stars' colour saturation")]
                         .into_iter().map(|(label, field, lo, hi, step, help)| {
                             let value = move || { let mut s = stars.get(); *field(&mut s) };
+                            let basic = label != "Colour";
                             view! {
-                                <label class="slider" title=format!("{help} (double-click to reset)")>
+                                <label class="slider" title=format!("{help} (double-click to reset)")
+                                    style:display=move || show_if(basic || value() != 0.0)>
                                     <span>{label}</span>
                                     <input type="range" min=lo max=hi step=step list="adjust-default"
                                         disabled=move || !stars.with(|s| s.separate)
@@ -733,9 +741,12 @@ pub fn AdjustPanel(
                                     let (w, g) = (w3.clone(), get.clone());
                                     let value = move || g().map_or(0.0, |mut x| *field(&mut x.params));
                                     let value2 = value.clone();
+                                    let value3 = value.clone();
                                     let wreset = w.clone();
+                                    let basic = BASIC_FIELDS.contains(&label);
                                     view! {
-                                        <label class="slider" title=format!("{help} (double-click to reset)")>
+                                        <label class="slider" title=format!("{help} (double-click to reset)")
+                                            style:display=move || show_if(basic || value3() != 0.0)>
                                             <span>{label}</span>
                                             <input type="range" min=lo max=hi step=step list="adjust-default" prop:value=move || value().to_string()
                                                 on:input=move |ev| { let v: f32 = event_target_value(&ev).parse().unwrap_or(0.0); w(&|x| *field(&mut x.params) = v) }
@@ -754,12 +765,14 @@ pub fn AdjustPanel(
                                 let (g_h, g_s) = (g.clone(), g.clone());
                                 let (w_d, g_d) = (w.clone(), g.clone());
                                 view! {
-                                    <details class="sub" open=move || false>
+                                    <details class="sub" open=move || false
+                                        style:display={let g = g.clone(); move || show_if(g().is_some_and(|x| x.params.curve.n >= 2))}>
                                         <summary title="A curve on the brightness (colours kept): drag points, click to add, double-click to remove">"Tone curve"</summary>
                                         <CurveEditor curve set=set_curve/>
                                         <button class="small" on:click=move |_| w_r(&|x| x.params.curve = Default::default())>"Straight"</button>
                                     </details>
-                                    <details class="sub">
+                                    <details class="sub"
+                                        style:display={let g = g.clone(); move || show_if(g().is_some_and(|x| !x.params.hsl.is_identity()))}>
                                         <summary title="Hue, saturation and luminance per colour band">"Colour by hue"</summary>
                                         <div class="row small">
                                             {["Hue", "Saturation", "Luminance"].into_iter().enumerate().map(|(k, l)| view! {
@@ -798,9 +811,12 @@ pub fn AdjustPanel(
                                                     let (w, g) = (w_d.clone(), g_d.clone());
                                                     let value = move || g().map_or(0.0, |mut x| *field(&mut x.params.detail));
                                                     let value2 = value.clone();
+                                                    let value3 = value.clone();
                                                     let wr = w.clone();
+                                                    let basic = matches!(label, "Noise" | "Local contrast");
                                                     view! {
-                                                        <label class="slider" title=format!("{help} (double-click to reset)")>
+                                                        <label class="slider" title=format!("{help} (double-click to reset)")
+                                                            style:display=move || show_if(basic || value3() != 0.0)>
                                                             <span>{label}</span>
                                                             <input type="range" min=lo max=hi step="0.01" list="adjust-default"
                                                                 prop:value=move || value().to_string()
@@ -812,7 +828,8 @@ pub fn AdjustPanel(
                                                 }).collect_view()}
                                         </div>
                                     </details>
-                                    <label class="slider" title="Green-cast removal (SCNR, average neutral): green capped at the mean of red and blue (double-click to reset)">
+                                    <label class="slider" title="Green-cast removal (SCNR, average neutral): green capped at the mean of red and blue (double-click to reset)"
+                                        style:display={let g = g_s.clone(); move || show_if(g().is_some_and(|x| x.params.scnr != 0.0))}>
                                         <span>"Remove green"</span>
                                         <input type="range" min="0" max="1" step="0.01" list="adjust-default"
                                             prop:value={let g = g_s.clone(); move || g().map_or(0.0, |x| x.params.scnr).to_string()}
@@ -829,10 +846,11 @@ pub fn AdjustPanel(
                                 let has = {let g = g.clone(); move || g().is_some_and(|x| x.params.background.is_some())};
                                 let bg = {let g = g.clone(); move || g().and_then(|x| x.params.background)};
                                 let bg2 = bg.clone();
+                                let has_bg = has.clone();
                                 let (w_s, w_n, w_c) = (w.clone(), w.clone(), w.clone());
                                 let id2 = id.clone();
                                 view! {
-                                    <div class="row small background">
+                                    <div class="row small background" style:display=move || show_if(has_bg())>
                                         <span title="A smooth surface fitted to this layer's region (stars and the Milky Way core ignored) and taken out: light pollution, gradients">"Sky background:"</span>
                                         <button class="small" title="Fit the background in this layer's region (best on the sky)"
                                             on:click=move |_| fit_background(id.clone(), degree.get_untracked())>
@@ -866,7 +884,8 @@ pub fn AdjustPanel(
                                     </div>
                                 }
                             }
-                            <label class="small own-stretch" title="Give this layer's region its own stretch, replacing the global one there (blended at soft edges)">
+                            <label class="small own-stretch" title="Give this layer's region its own stretch, replacing the global one there (blended at soft edges)"
+                                style:display={let g = get.clone(); move || show_if(g().is_some_and(|x| x.tone.is_some()))}>
                                 <input type="checkbox" prop:checked={let g = get.clone(); move || g().is_some_and(|x| x.tone.is_some())}
                                     on:change={let w = w3.clone(); move |ev| {
                                         let on = event_target_checked(&ev);

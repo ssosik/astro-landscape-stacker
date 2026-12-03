@@ -901,6 +901,12 @@ Desktop (8.3 GB VM, Linux), batch03b:
   6 px into Trees with the trees lightened by 1 EV removed the pale rim along the far
   treeline in 1.4 s; in the big tree's canopy every sky gap grows by the distance, so limit the
   area there.
+- ~~**Advanced settings toggle**~~ Done (user, 2026-12-03: simplify the dialogs, show only
+  the minimum for a decent edit by default): one checkbox above the image (local storage);
+  off, the layers show Exposure, Black point, Temperature, Tint, Contrast, Saturation, Noise,
+  Local contrast; the stretch Strength, Keep colour, Colour boost; the stars Brightness,
+  Reduce; the regions Pan, Paint ±, Grow ± (Sensitivity), Push edge and the Detect row. Any
+  setting away from its default always shows. Ground tab: 27 controls → 8.
 - **Fine controls on the sliders** (user, 2026-12-03): finer, more precise adjustment than
   dragging a slider allows. To confirm with the user; likely: type an exact value, nudge with
   the arrow keys (Shift for bigger steps, Alt for smaller), a slower drag with a modifier key,

@@ -79,6 +79,16 @@ and **1:1** one image pixel per screen pixel. **View only** switches to the part
 The **Exposure** and **Display contrast** sliders above the image only brighten what you see,
 to paint in dark areas; they don't change the image.
 
+**Advanced settings** (the checkbox above the image, remembered in this browser): off, the
+panels show only what a good edit needs: the layers' Exposure, Black point, Temperature,
+Tint, Contrast and Saturation, Noise and Local contrast; the stretch's Strength, Keep colour
+and Colour boost; the stars' Brightness and Reduce; and the Pan, Paint, Grow and Push edge
+tools. On, everything else too: Pivot, Vibrance, the tone curve, colour by hue, Remove green,
+the sky background fit, Colour noise, Sharpen, Soften, a layer's own stretch, the GHS curve,
+the black and white points of the stretch, the stars' colour and view, the Fill, Gradient and
+Line tools, Combine with and the custom-region form. A setting you have changed always shows,
+whichever way the checkbox is.
+
 ## Regions
 
 Regions are masks that adjustment layers apply through. The **Detect** row under the regions
@@ -141,7 +151,8 @@ Select a region, then a tool:
   intersect (e.g. keep only the lower part of the sky).
 - **Line:** click points along the horizon, double-click or Enter to finish; the band fades out
   over **Above** and **Below** pixels.
-- **Combine with** another region: **Subtract** (Ground minus Water), **Add** or **Intersect**.
+- **Combine with** another region (with **Advanced settings** on): **Subtract** (Ground minus
+  Water), **Add** or **Intersect**.
   The combination stays up to date when the other region changes.
 
 **Undo** (Cmd/Ctrl+Z) and **Redo** (Cmd/Ctrl+Shift+Z) work per region; a new edit ends the
@@ -230,7 +241,7 @@ the sky reflected in the water. These are the settings that matched a careful Dx
 of the same stack; use them as a starting point and adjust by eye.
 
 1. **Regions:** **Detect → Add all** (Sky, Ground, Water, Horizon band, Trees). Subtract
-   Water from Ground (Ground → Combine with Water → Subtract). Trees is taken out of Ground for
+   Water from Ground (**Advanced settings** on, Ground → Combine with Water → Subtract). Trees is taken out of Ground for
    you.
 2. **Stars:** **Separate stars** on, **Brightness** −1.5 (the stars stay pinpoints while the sky is
    brightened), **Reduce** 0–0.3 to taste.
@@ -272,7 +283,8 @@ On another batch, use them as a starting point and adjust by eye.
 1. **Stack** with the default settings.
 2. **Regions:** **Detect → Add all** (Sky, Ground, Water, Horizon band, Trees; adding Trees
    takes it out of Ground for you). Then take the water
-   out of the ground: select Ground → **Combine with** Water → **Subtract**. Optionally
+   out of the ground: turn on **Advanced settings**, select Ground → **Combine with** Water →
+   **Subtract**. Optionally
    **Grow +** on Water to add open water that detection missed (the patch between the near
    bushes).
 3. **Stars:** **Separate stars** on, **Brightness** −0.6; Reduce and Colour at 0. Processing

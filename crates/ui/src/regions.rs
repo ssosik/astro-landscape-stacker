@@ -178,6 +178,9 @@ pub fn RegionsPanel(
     let mode = RwSignal::new(Mode::Add);
     let shape = RwSignal::new(Shape::Linear);
     let grow = RwSignal::new(GrowParams::default());
+    // advanced tools and settings show when asked for, or when in use
+    let advanced = crate::project::advanced();
+    let show_if = move |in_use: bool| if advanced.get() || in_use { "" } else { "none" };
     let push_amount = RwSignal::new(6.0f32);
     let push_feather = RwSignal::new(2.0f32);
     let push_into = RwSignal::new(None::<String>);
@@ -451,8 +454,12 @@ pub fn RegionsPanel(
                   (Tool::Push, "Push edge", "Move the selected region's edge out (or in) by a distance, everywhere or inside a box or a freehand outline you draw; another region can give up what it gains"),
                   (Tool::Gradient, "Gradient", "Drag from full strength to none (Shift+drag pans)"),
                   (Tool::Line, "Line", "Click points along a line, double-click or Enter to finish, Escape cancels; feathered above and below")]
-                    .into_iter().map(|(t, l, title)| view! {
-                        <button class:active=move || tool.get() == t title=title on:click=move |_| tool.set(t)>{l}</button>
+                    .into_iter().map(|(t, l, title)| {
+                        let basic = !matches!(t, Tool::FillAdd | Tool::FillSubtract | Tool::Gradient | Tool::Line);
+                        view! {
+                            <button class:active=move || tool.get() == t title=title on:click=move |_| tool.set(t)
+                                style:display=move || show_if(basic || tool.get() == t)>{l}</button>
+                        }
                     }).collect_view()}
                 <button on:click={let undo = undo.clone(); move |_| undo(())} disabled=move || busy.get() || selected_region.with(|r| r.as_ref().is_none_or(|r| r.edits == 0))
                     title="Take back the selected region's last edit (Cmd/Ctrl+Z)">
@@ -483,20 +490,22 @@ pub fn RegionsPanel(
                     <input type="checkbox" prop:checked=move || snap.get() on:change=move |ev| snap.set(event_target_checked(&ev))/>
                     " Snap to edges"
                 </label>
-                <label class="small" title="Compare with the colour where the stroke starts (start on a sky gap and paint over the canopy to add only the gaps), instead of the colour along the stroke">
+                <label class="small" style:display=move || show_if(sample_start.get()) title="Compare with the colour where the stroke starts (start on a sky gap and paint over the canopy to add only the gaps), instead of the colour along the stroke">
                     <input type="checkbox" prop:checked=move || sample_start.get() disabled=move || !snap.get()
                         on:change=move |ev| sample_start.set(event_target_checked(&ev))/>
                     " Sample at start"
                 </label>
                 </Show>
                 <Show when=move || matches!(tool.get(), Tool::Add | Tool::Subtract | Tool::FillAdd | Tool::FillSubtract)>
-                <label class="small" title="How different a colour may be from the one under the brush's centre or the clicked point">"Tolerance "
+                <label class="small" style:display=move || show_if(matches!(tool.get(), Tool::FillAdd | Tool::FillSubtract) || (tolerance.get() - TOLERANCE).abs() > 1e-4)
+                    title="How different a colour may be from the one under the brush's centre or the clicked point">"Tolerance "
                     <input type="range" min="2" max="40" prop:value=move || ((tolerance.get() * 100.0).round()).to_string()
                         disabled=move || matches!(tool.get(), Tool::Add | Tool::Subtract) && !snap.get()
                         on:input=move |ev| tolerance.set(event_target_value(&ev).parse::<f32>().unwrap_or(10.0) / 100.0)/>
                     {move || format!(" {:.2}", tolerance.get())}
                 </label>
-                <button class="small" title="Back to the default tolerance (0.10)"
+                <button class="small" style:display=move || show_if(matches!(tool.get(), Tool::FillAdd | Tool::FillSubtract) || (tolerance.get() - TOLERANCE).abs() > 1e-4)
+                    title="Back to the default tolerance (0.10)"
                     disabled=move || (tolerance.get() - TOLERANCE).abs() < 1e-4
                     on:click=move |_| tolerance.set(TOLERANCE)>"Reset"</button>
                 </Show>
@@ -505,7 +514,8 @@ pub fn RegionsPanel(
                         <input type="number" class="num" step="1" min="-200" max="200" prop:value=move || push_amount.get().to_string()
                             on:change=move |ev| push_amount.set(event_target_value(&ev).parse().unwrap_or(6.0))/>" px"
                     </label>
-                    <label class="small" title="How gradually the new edge fades, in image pixels">"Feather "
+                    <label class="small" style:display=move || show_if(push_feather.get() != 2.0)
+                        title="How gradually the new edge fades, in image pixels">"Feather "
                         <input type="number" class="num" step="1" min="0" max="50" prop:value=move || push_feather.get().to_string()
                             on:change=move |ev| push_feather.set(event_target_value(&ev).parse().unwrap_or(2.0))/>" px"
                     </label>
@@ -536,8 +546,10 @@ pub fn RegionsPanel(
                 <Show when=move || matches!(tool.get(), Tool::GrowAdd | Tool::GrowSubtract)>
                     {GROW_SLIDERS.into_iter().map(|(label, field, max, step, title)| {
                         let value = move || { let mut g = grow.get(); *field(&mut g) };
+                        let default = { let mut g = GrowParams::default(); *field(&mut g) };
+                        let basic = label == "Sensitivity";
                         view! {
-                            <label class="small grow-slider" title=title>{label}" "
+                            <label class="small grow-slider" title=title style:display=move || show_if(basic || value() != default)>{label}" "
                                 <input type="range" min="0" max=max step=step prop:value=move || value().to_string()
                                     on:input=move |ev| {
                                         let v: f32 = event_target_value(&ev).parse().unwrap_or(0.0);
@@ -547,7 +559,8 @@ pub fn RegionsPanel(
                             </label>
                         }
                     }).collect_view()}
-                    <button class="small" title="Back to the default grow settings"
+                    <button class="small" style:display=move || show_if(grow.get() != GrowParams::default())
+                        title="Back to the default grow settings"
                         disabled=move || grow.get() == GrowParams::default()
                         on:click=move |_| grow.set(GrowParams::default())>"Reset"</button>
                 </Show>
@@ -577,7 +590,7 @@ pub fn RegionsPanel(
                     </label>
                 </Show>
             </div>
-            <div class="row brush-tools">
+            <div class="row brush-tools" style:display=move || show_if(combine_with.get().is_some())>
                 <span class="muted small" title="Combine the selected region with another region's mask; kept up to date when that region changes">"Combine with"</span>
                 <select on:change=move |ev| combine_with.set(Some(event_target_value(&ev)).filter(|v| !v.is_empty()))
                     prop:value=move || combine_with.get().unwrap_or_default()>
@@ -712,7 +725,7 @@ pub fn RegionsPanel(
                     title="Detect every kind not yet added, in order (trees come out of the ground)"
                     on:click={let detect_all = detect_all.clone(); move |_| detect_all()}>"Add all"</button>
             </div>
-            <form class="row" on:submit=add>
+            <form class="row" on:submit=add style:display=move || show_if(false)>
                 <select title="Kind of region" on:change=move |ev| {
                     let v = event_target_value(&ev);
                     if let Some(k) = RegionKind::ALL.iter().find(|k| format!("{k:?}") == v) { pick_kind(*k); }
