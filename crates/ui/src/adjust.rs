@@ -608,17 +608,18 @@ pub fn AdjustPanel(
     };
 
     view! {
-        <div class="adjust">
+        <details class="adjust" open>
             // a tick on every slider's track at its default (0 for all settings)
             <datalist id="adjust-default"><option value="0"></option></datalist>
             <datalist id="background-default"><option value="1"></option></datalist>
-            <div class="row">
-                <h3>"Adjustments"</h3>
+            <summary><h3 class="inline">"Adjustments"</h3>
+                <span class="muted small">{move || if proxy.with_value(Option::is_none) && loaded.get() == 0 { "loading the preview…" } else if saved.get() && saved_tone.get() && saved_stars.get() { "" } else { "saving…" }}</span>
+            </summary>
+            <div class="row small">
                 <label class="small" title="Before / after">
                     <input type="checkbox" prop:checked=move || show.get() on:change=move |ev| show.set(event_target_checked(&ev))/>
                     " Show edits"
                 </label>
-                <span class="muted small">{move || if proxy.with_value(Option::is_none) && loaded.get() == 0 { "loading the preview…" } else if saved.get() && saved_tone.get() && saved_stars.get() { "" } else { "saving…" }}</span>
             </div>
             // one tab for the stretch and one per layer (in the order they apply)
             <div class="tabs">
@@ -681,7 +682,7 @@ pub fn AdjustPanel(
                                         disabled=move || !stars.with(|s| s.separate)
                                         prop:value=move || value().to_string()
                                         on:input=move |ev| { let v: f32 = event_target_value(&ev).parse().unwrap_or(0.0); stars.update(|s| *field(s) = v) }
-                                        on:dblclick=move |_| stars.update(|s| *field(s) = 0.0)/>
+                                        on:dblclick=move |_| stars.update(|s| *field(s) = 0.0)/><crate::fine::Steppers/>
                                     <span class="num">{move || format!("{:+.2}", value())}</span>
                                 </label>
                             }
@@ -754,7 +755,7 @@ pub fn AdjustPanel(
                                             <span>{label}</span>
                                             <input type="range" min=lo max=hi step=step list="adjust-default" prop:value=move || value().to_string()
                                                 on:input=move |ev| { let v: f32 = event_target_value(&ev).parse().unwrap_or(0.0); w(&|x| *field(&mut x.params) = v) }
-                                                on:dblclick=move |_| wreset(&|x| *field(&mut x.params) = 0.0)/>
+                                                on:dblclick=move |_| wreset(&|x| *field(&mut x.params) = 0.0)/><crate::fine::Steppers/>
                                             <span class="num">{move || format!("{:+.2}", value2())}</span>
                                         </label>
                                     }
@@ -795,7 +796,7 @@ pub fn AdjustPanel(
                                                         <input type="range" min="-1" max="1" step="0.01" list="adjust-default"
                                                             prop:value=move || value().to_string()
                                                             on:input=move |ev| { let v: f32 = event_target_value(&ev).parse().unwrap_or(0.0); let k = hsl_mode.get_untracked(); w(&|x| x.params.hsl.bands[b][k] = v) }
-                                                            on:dblclick=move |_| { let k = hsl_mode.get_untracked(); wr(&|x| x.params.hsl.bands[b][k] = 0.0) }/>
+                                                            on:dblclick=move |_| { let k = hsl_mode.get_untracked(); wr(&|x| x.params.hsl.bands[b][k] = 0.0) }/><crate::fine::Steppers/>
                                                         <span class="num">{move || format!("{:+.2}", value2())}</span>
                                                     </label>
                                                 }
@@ -823,7 +824,7 @@ pub fn AdjustPanel(
                                                             <input type="range" min=lo max=hi step="0.01" list="adjust-default"
                                                                 prop:value=move || value().to_string()
                                                                 on:input=move |ev| { let v: f32 = event_target_value(&ev).parse().unwrap_or(0.0); w(&|x| *field(&mut x.params.detail) = v) }
-                                                                on:dblclick=move |_| wr(&|x| *field(&mut x.params.detail) = 0.0)/>
+                                                                on:dblclick=move |_| wr(&|x| *field(&mut x.params.detail) = 0.0)/><crate::fine::Steppers/>
                                                             <span class="num">{move || format!("{:+.2}", value2())}</span>
                                                         </label>
                                                     }
@@ -836,7 +837,7 @@ pub fn AdjustPanel(
                                         <input type="range" min="0" max="1" step="0.01" list="adjust-default"
                                             prop:value={let g = g_s.clone(); move || g().map_or(0.0, |x| x.params.scnr).to_string()}
                                             on:input={let w = w_s.clone(); move |ev| { let v: f32 = event_target_value(&ev).parse().unwrap_or(0.0); w(&|x| x.params.scnr = v) }}
-                                            on:dblclick={let w = w_s.clone(); move |_| w(&|x| x.params.scnr = 0.0)}/>
+                                            on:dblclick={let w = w_s.clone(); move |_| w(&|x| x.params.scnr = 0.0)}/><crate::fine::Steppers/>
                                         <span class="num">{let g = g_s.clone(); move || format!("{:.2}", g().map_or(0.0, |x| x.params.scnr))}</span>
                                     </label>
                                 }
@@ -872,7 +873,7 @@ pub fn AdjustPanel(
                                                 <input type="range" min="0" max="1" step="0.01" list="background-default"
                                                     prop:value={let bg = bg2.clone(); move || bg().map_or(1.0, |b| b.strength).to_string()}
                                                     on:input={let w = w_s.clone(); move |ev| { let v: f32 = event_target_value(&ev).parse().unwrap_or(1.0); w(&|x| if let Some(b) = &mut x.params.background { b.strength = v }) }}
-                                                    on:dblclick={let w = w_s.clone(); move |_| w(&|x| if let Some(b) = &mut x.params.background { b.strength = 1.0 })}/>
+                                                    on:dblclick={let w = w_s.clone(); move |_| w(&|x| if let Some(b) = &mut x.params.background { b.strength = 1.0 })}/><crate::fine::Steppers/>
                                                 <span class="num">{let bg = bg2.clone(); move || format!("{:.2}", bg().map_or(1.0, |b| b.strength))}</span>
                                             </label>
                                             <label title="Also make the background grey (equal channels)">
@@ -915,7 +916,7 @@ pub fn AdjustPanel(
                     }
                 }
             </For>
-        </div>
+        </details>
         // the export, last in the panel: the image with every edit above
         <details class="export-box">
             <summary><h3 class="inline">"Export"</h3>

@@ -315,3 +315,18 @@ details.sub.stack > summary h2 { font-size: 1.05rem; }
 .result-side .export-box h3 { margin: 0; font-size: 1rem; }
 .result-side .export-box .row { margin-top: 6px; gap: 6px; align-items: center; }
 .result-grid.side-closed .result-side .export-box { display: none; }
+
+/* Adjustments folds like the other sections */
+.result-side details.adjust > summary h3 { margin: 0; font-size: 1rem; }
+.result-side details.adjust > summary + .row { margin-top: 6px; }
+
+/* ▲ ▼ beside each slider: one step each (held: repeat) */
+.steppers { display: inline-flex; flex-direction: column; gap: 1px; vertical-align: middle; }
+.steppers button { padding: 0 4px; min-width: 0; font-size: 0.5rem; line-height: 0.85rem; height: 0.9rem;
+  border-radius: 3px; color: var(--muted); }
+.steppers button:hover { color: var(--text, inherit); }
+.adjust .slider { grid-template-columns: 90px 1fr auto 52px; }
+.adjust .slider.inline { grid-template-columns: auto 140px auto 40px; }
+.result-side .slider { grid-template-columns: 92px 1fr auto 50px; }
+.result-side .slider.inline { grid-template-columns: 92px 1fr auto 50px; }
+.rc-astro .slider { grid-template-columns: 92px 1fr auto 56px; }

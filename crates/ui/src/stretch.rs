@@ -73,7 +73,7 @@ pub fn StretchControls(
                     <span>{label}</span>
                     <input type="range" min=lo max=hi step=step list=list.clone() prop:value=move || value().to_string()
                         on:input=move |ev| { let v: f32 = event_target_value(&ev).parse().unwrap_or(default); update(&|t| *field(t) = v) }
-                        on:dblclick=move |_| update(&|t| *field(t) = default)/>
+                        on:dblclick=move |_| update(&|t| *field(t) = default)/><crate::fine::Steppers/>
                     <span class="num">{move || format!("{:.3}", value())}</span>
                     <datalist id=list><option value=default.to_string()></option></datalist>
                 </label>
@@ -104,7 +104,7 @@ pub fn StretchControls(
                     <input type="range" min="-0.7" max="6.2" step="0.01" list=strength_list.clone()
                         prop:value=move || tone.with(|t| t.factor.ln()).to_string()
                         on:input=move |ev| { let v: f32 = event_target_value(&ev).parse().unwrap_or(8f32.ln()); update(&|t| t.factor = v.exp()) }
-                        on:dblclick=move |_| update(&|t| t.factor = 8.0)/>
+                        on:dblclick=move |_| update(&|t| t.factor = 8.0)/><crate::fine::Steppers/>
                     <span class="num">{move || format!("{:.1}", tone.with(|t| t.factor))}</span>
                     <datalist id=strength_list.clone()><option value=8f32.ln().to_string()></option></datalist>
                 </label>
@@ -117,7 +117,7 @@ pub fn StretchControls(
                 <input type="range" min="0" max="1" step="0.01" list=keep_list.clone()
                     prop:value=move || tone.with(|t| t.keep()).to_string()
                     on:input=move |ev| { let v: f32 = event_target_value(&ev).parse().unwrap_or(0.0); update(&|t| { t.keep_color = v; t.preserve_color = false; }) }
-                    on:dblclick=move |_| update(&|t| { t.keep_color = 0.0; t.preserve_color = false; })/>
+                    on:dblclick=move |_| update(&|t| { t.keep_color = 0.0; t.preserve_color = false; })/><crate::fine::Steppers/>
                 <span class="num">{move || format!("{:.2}", tone.with(|t| t.keep()))}</span>
                 <datalist id=keep_list.clone()><option value="0"></option></datalist>
             </label>

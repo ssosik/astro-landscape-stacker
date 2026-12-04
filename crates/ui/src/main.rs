@@ -5,6 +5,7 @@
 mod adjust;
 mod api;
 mod curve;
+mod fine;
 mod fmt;
 mod framing;
 mod guide;
@@ -55,5 +56,6 @@ fn App() -> impl IntoView {
 
 fn main() {
     console_error_panic_hook::set_once();
+    fine::install();
     mount_to_body(App);
 }

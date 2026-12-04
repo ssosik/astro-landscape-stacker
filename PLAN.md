@@ -949,12 +949,16 @@ Desktop (8.3 GB VM, Linux), batch03b:
   keeps its place, also across restarts; contents links scroll the drawer; Esc closes); `/guide`
   stays as a page. **⛶** over the image: the image area fills the window (and the screen where
   the webview allows the Fullscreen API), refitted; Esc or the button leaves.
-- **Fine controls on the sliders** (user, 2026-12-03): finer, more precise adjustment than
-  dragging a slider allows. To confirm with the user; likely: type an exact value, nudge with
-  the arrow keys (Shift for bigger steps, Alt for smaller), a slower drag with a modifier key,
-  and finer steps near zero for the sensitive ones (exposure, temperature, tint, Local
-  contrast).
-
+- ~~**Fine controls on the sliders**~~ Done (user, 2026-12-04, as the user chose: a modifier +
+  scroll, and up/down arrows). `ui/src/fine.rs`: Option + scroll over any slider (or its row)
+  moves it one of its own steps per 40 px of scroll (a mouse notch; trackpads accumulate),
+  Option + Shift ten (Shift turns the wheel sideways on a Mac: the larger axis is taken);
+  `Steppers` (▲ ▼) after every range input, one step per press, repeating while held (400 ms,
+  then every 60 ms, as fast as the preview redraws). Both fire `input` per step and one
+  `change` at the end, so each slider's own handlers apply and save. Still open from the first
+  idea: typing an exact value, and finer steps near zero for the sensitive settings.
+- ~~**Adjustments folds**~~ Done (user, 2026-12-04): a `details` like the other sections
+  (Show edits on the first row inside it).
 - ~~**RC Astro tools: StarXTerminator, BlurXTerminator, NoiseXTerminator**~~ Done (user,
   2026-12-04), through RC Astro's own command-line tool (`/Applications/RC-Astro/CLI/rc-astro`,
   v2.6.9, format 6; its integration guide is `README-DEVS.md` beside it). Server `rcastro.rs`:

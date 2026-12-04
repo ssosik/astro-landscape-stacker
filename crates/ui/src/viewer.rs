@@ -556,12 +556,12 @@ pub fn Viewer(
             <label title="Brighten the display (not the image) to see into dark areas">
                 {move || format!("Exposure {:+.1} EV ", exposure.get())}
                 <input type="range" min="-2" max="5" step="0.1" prop:value=move || exposure.get().to_string()
-                    on:input=move |ev| exposure.set(event_target_value(&ev).parse().unwrap_or(0.0))/>
+                    on:input=move |ev| exposure.set(event_target_value(&ev).parse().unwrap_or(0.0))/><crate::fine::Steppers/>
             </label>
             <label title="Display contrast">
                 {move || format!("Contrast {:.1}× ", contrast.get())}
                 <input type="range" min="0.5" max="4" step="0.1" prop:value=move || contrast.get().to_string()
-                    on:input=move |ev| contrast.set(event_target_value(&ev).parse().unwrap_or(1.0))/>
+                    on:input=move |ev| contrast.set(event_target_value(&ev).parse().unwrap_or(1.0))/><crate::fine::Steppers/>
             </label>
             <button disabled=move || exposure.get() == 0.0 && contrast.get() == 1.0
                 on:click=move |_| { exposure.set(0.0); contrast.set(1.0); }>"Reset"</button>

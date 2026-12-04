@@ -356,7 +356,7 @@ fn setting(
                             let v: f64 = event_target_value(&ev).parse().unwrap_or(0.0);
                             put(if int { Value::from(v.round() as i64) } else { Value::from(v) })
                         }
-                        on:dblclick=move |_| reset()/>
+                        on:dblclick=move |_| reset()/><crate::fine::Steppers/>
                     <span class="num">{move || format!("{:.*}{unit}", digits, shown_value())}</span>
                 </label>
             }

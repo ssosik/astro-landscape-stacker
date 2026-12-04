@@ -492,7 +492,7 @@ pub fn RegionsPanel(
                 <Show when=move || matches!(tool.get(), Tool::Add | Tool::Subtract)>
                 <label class="small" title="Brush radius on screen ([ and ])">"Size "
                     <input type="range" min="4" max="150" prop:value=move || size.get().to_string()
-                        on:input=move |ev| size.set(event_target_value(&ev).parse().unwrap_or(30.0))/>
+                        on:input=move |ev| size.set(event_target_value(&ev).parse().unwrap_or(30.0))/><crate::fine::Steppers/>
                 </label>
                 <label class="small" title="Only take pixels like the ones under the brush's centre, and follow the image's edges">
                     <input type="checkbox" prop:checked=move || snap.get() on:change=move |ev| snap.set(event_target_checked(&ev))/>
@@ -509,7 +509,7 @@ pub fn RegionsPanel(
                     title="How different a colour may be from the one under the brush's centre or the clicked point">"Tolerance "
                     <input type="range" min="2" max="40" prop:value=move || ((tolerance.get() * 100.0).round()).to_string()
                         disabled=move || matches!(tool.get(), Tool::Add | Tool::Subtract) && !snap.get()
-                        on:input=move |ev| tolerance.set(event_target_value(&ev).parse::<f32>().unwrap_or(10.0) / 100.0)/>
+                        on:input=move |ev| tolerance.set(event_target_value(&ev).parse::<f32>().unwrap_or(10.0) / 100.0)/><crate::fine::Steppers/>
                     {move || format!(" {:.2}", tolerance.get())}
                 </label>
                 <button class="small"
@@ -560,7 +560,7 @@ pub fn RegionsPanel(
                                     on:input=move |ev| {
                                         let v: f32 = event_target_value(&ev).parse().unwrap_or(0.0);
                                         grow.update(|g| *field(g) = v);
-                                    }/>
+                                    }/><crate::fine::Steppers/>
                                 <span class="num">{move || if max > 1.0 { format!("{:.0}", value()) } else { format!("{:.2}", value()) }}</span>
                             </label>
                         }
@@ -587,12 +587,12 @@ pub fn RegionsPanel(
                     <label class="small" title="Fades out over this many image pixels above the line">
                         {move || format!("Above {} px ", above.get())}
                         <input type="range" min="0" max="3000" step="10" prop:value=move || above.get().to_string()
-                            on:input=move |ev| above.set(event_target_value(&ev).parse().unwrap_or(600.0))/>
+                            on:input=move |ev| above.set(event_target_value(&ev).parse().unwrap_or(600.0))/><crate::fine::Steppers/>
                     </label>
                     <label class="small" title="Fades out over this many image pixels below the line">
                         {move || format!("Below {} px ", below.get())}
                         <input type="range" min="0" max="3000" step="10" prop:value=move || below.get().to_string()
-                            on:input=move |ev| below.set(event_target_value(&ev).parse().unwrap_or(100.0))/>
+                            on:input=move |ev| below.set(event_target_value(&ev).parse().unwrap_or(100.0))/><crate::fine::Steppers/>
                     </label>
                 </Show>
             </div>

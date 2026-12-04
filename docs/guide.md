@@ -176,7 +176,15 @@ gives a clean treeline.
 Each region gets a layer when it is added; for another (or one on the **Whole image**), pick
 it under **Adjustments** and click **+ Layer**. Each layer has its own tab; layers apply in order, first tab first (**Move up / Move down**).
 **Solo** shows only that layer's effect, **On / off** disables it, and **Show edits** compares
-before and after. Every slider resets on double-click.
+before and after. **Adjustments** folds away like the other sections.
+
+Every slider:
+
+- resets on double-click;
+- moves one step at a time with **Option + scroll** over it (or anywhere on its row), ten with
+  **Option + Shift + scroll** (plain scrolling still scrolls the panel);
+- moves one step with its **▲ ▼** buttons, repeating while held (as fast as the preview
+  redraws; a setting that changes the whole image takes a moment per step).
 
 | Setting | What it does |
 |---|---|

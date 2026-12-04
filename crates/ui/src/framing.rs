@@ -207,7 +207,7 @@ pub fn FramingPanel(
                 <label class="angle" title="Turn the image (degrees, positive is clockwise)">"Angle "
                     <input type="range" min="-10" max="10" step="0.05" prop:value=move || framing.get().angle.to_string()
                         on:input=move |ev| angle_input(event_target_value(&ev), false)
-                        on:change=move |ev| angle_input(event_target_value(&ev), true)/>
+                        on:change=move |ev| angle_input(event_target_value(&ev), true)/><crate::fine::Steppers/>
                     <input type="number" class="num" min=-MAX_ANGLE max=MAX_ANGLE step="0.01"
                         prop:value=move || format!("{:.2}", framing.get().angle)
                         on:change=move |ev| angle_input(event_target_value(&ev), true)/>
