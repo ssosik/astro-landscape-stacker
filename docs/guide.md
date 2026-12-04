@@ -17,9 +17,10 @@ export, then suggests edits to start from.
 8. [Stars](#stars)
 9. [Straighten and crop](#straighten-and-crop)
 10. [Export](#export)
-11. [Suggested edits: a worked example](#suggested-edits-a-worked-example)
-12. [Example: matching a DxO PhotoLab edit](#example-matching-a-dxo-photolab-edit)
-13. [Troubleshooting](#troubleshooting)
+11. [Cheatsheet: recipes by goal](#cheatsheet-recipes-by-goal)
+12. [Suggested edits: a worked example](#suggested-edits-a-worked-example)
+13. [Example: matching a DxO PhotoLab edit](#example-matching-a-dxo-photolab-edit)
+14. [Troubleshooting](#troubleshooting)
 
 ## Before you shoot
 
@@ -238,6 +239,73 @@ saved adjustment, straightened and cropped.
 
 The profile is embedded, so editors and browsers read the colours correctly. Use the TIFF for
 further editing elsewhere.
+
+## Cheatsheet: recipes by goal
+
+Where to go for a given look. **(A)** marks controls shown only with **Advanced settings** on
+(the checkbox above the image). Values are starting points; judge by eye, and use **Show
+edits** to compare before and after.
+
+**Getting started (every image)**
+1. **Detect → Add all** (Regions): Sky, Ground, Water, Horizon band, Trees, each with its
+   own layer tab.
+2. **Stars → Separate stars** on: sky edits then leave the stars alone.
+3. **Straighten & crop → Straighten**: drag along the horizon.
+
+**Make the Milky Way's colours pop**
+1. Clean background first (Sky layer, **(A)**): **Sky background → Fit** (degree 2),
+   **Neutral** on; **Black point** 0.01–0.03. A colour cast drowns the Milky Way's colour.
+2. **Stretch → Keep colour** 0.5–0.8: the stretch keeps each pixel's colour instead of
+   washing it towards white.
+3. **Stretch → Colour boost** 0.3–0.6, **Boost about: Sky**: colour in the mid-tones (the
+   Milky Way), the background, highlights and stars spared; about Sky, so a blue sky doesn't
+   just get bluer.
+4. Sky layer **Local contrast** 1–2.5: dark dust lanes, a brighter core.
+5. Sky layer **Colour by hue** **(A)**: Saturation +0.3 to +0.6 on Red, Orange, Magenta
+   (dust, hydrogen glow); Luminance a little up on Orange; Blue left alone or a little down.
+6. Only the Milky Way: a Custom region (add it empty, **(A)**), **Grow +** on the core, its
+   own layer with the colour and contrast; the Sky layer stays gentle.
+
+**Darker, deeper sky**
+Sky layer **Exposure** −1 to −2; **Black point** 0.01–0.03; **Contrast** a little up. Keep
+**Stars → Brightness** at about −0.5 so the stars don't stand out too much from the darkened
+sky.
+
+**Remove light pollution or a twilight gradient**
+Sky layer **Sky background → Fit** **(A)**: degree 2 (a bowl) or 1 (a tilt); **Strength**
+below 1 keeps some twilight glow; **Neutral** greys the background.
+
+**Green or magenta cast**
+**Tint** on the layer (green −, magenta +); **Remove green** **(A)** for airglow green.
+
+**Brighter foreground, with detail in the shadows**
+Ground (and Trees) layer **Exposure** up; **Black point** below 0 lifts
+detail darker than the sky's background; **Contrast** −0.3 to −0.5 opens the shadows;
+**Noise** 0.5 (the ground is darker, so noisier).
+
+**No pale halo around trees**
+After lightening the trees: Sky selected, **Push edge** 4–8 px **Into** Trees (a **Box** or
+**Freehand** area around the main skyline; a smaller distance in a canopy with sky gaps).
+Or start the Trees layer from the Sky settings (automatic when Trees is added).
+
+**Smaller, quieter stars**
+**Stars → Reduce** 0.2–0.5; **Brightness** −0.5 to −1.5.
+
+**Smooth noisy sky or water**
+**Noise** 0.5, **Colour noise** **(A)** 0.5; for a fuzzier look, **Soften** **(A)** (about
+4 px; stars stay sharp when separated).
+
+**Water: brighter or darker reflection**
+Water layer **Exposure** and **Contrast**; missed water: **Grow +** on it; bushes taken in:
+**Grow −** or **Paint −** with **Snap to edges**.
+
+**Warmer twilight on the horizon**
+Horizon band layer: **Temperature** +0.2 to +0.5, **Saturation** up, **Exposure** a little
+down to keep it from washing out.
+
+**Export for the web or wide-gamut screens**
+**Export → sRGB** (web, sharing) or **Display P3** (recent Macs, phones), **JPEG** or
+**16-bit TIFF** (further editing).
 
 ## Suggested edits: a worked example
 
