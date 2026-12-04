@@ -1052,6 +1052,15 @@ Desktop (8.3 GB VM, Linux), batch03b:
   they show on GitHub too; trunk copies them into the UI build (a `copy-dir`), served next to
   the guide, not compiled into the wasm (keeps it small). From the user's own photos.
 
+- **Duplicate a region** (user, 2026-12-04): a **Duplicate** button on each row of the regions
+  table, making "<name> copy" with the same mask (`mask.png`) and edit history, as a custom
+  region (so a new stack doesn't re-detect it), with its own adjustment layer. Uses: edit a
+  variant of a region without losing the original (a tighter Trees for sharpening), or split a
+  region by duplicating then subtracting. Questions: copy the layer's settings too (likely
+  yes, as an option), and whether the copy follows the original after a new stack (no: it is
+  its own region). Server: `POST /api/projects/{id}/regions/{rid}/duplicate`, copying the
+  region's folder under a new id.
+
 ## Risks and open questions
 
 - ~~**Fixed port; no Advanced checkbox**~~ Done (user, 2026-12-04): the Mac app's server is on
