@@ -68,6 +68,12 @@ pub async fn post_json<B: Serialize, T: DeserializeOwned>(url: &str, body: &B) -
     check(r).await?.json().await.map_err(net)
 }
 
+/// `POST` with a JSON body, for an answer without one (`202 Accepted`).
+pub async fn post_json_accepted<B: Serialize>(url: &str, body: &B) -> Res<()> {
+    let r = Request::post(url).json(body).map_err(net)?.send().await.map_err(net)?;
+    check(r).await.map(|_| ())
+}
+
 /// Upload a byte range (a `Blob`) of a frame.
 pub async fn put_blob(url: &str, blob: web_sys::Blob) -> Res<()> {
     let r = Request::put(url).body(blob).map_err(net)?.send().await.map_err(net)?;

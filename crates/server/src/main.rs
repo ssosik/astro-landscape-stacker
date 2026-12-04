@@ -1,6 +1,8 @@
 //! astro-landscape-stacker web server (see lib.rs). Configuration from the environment: ASTRO_DATA
 //! (default ./data), ASTRO_ADDR (default 0.0.0.0:8080), ASTRO_UI_DIR (the built UI; default
-//! crates/ui/dist when it exists, for development from the repository).
+//! crates/ui/dist when it exists, for development from the repository), ASTRO_RC_ASTRO (RC
+//! Astro's `rc-astro` command, to offer its tools: only for a server you alone use, as RC
+//! Astro's licence allows).
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -27,6 +29,7 @@ async fn main() -> Result<()> {
     cfg.ui_dir = std::env::var_os("ASTRO_UI_DIR")
         .map(PathBuf::from)
         .or_else(|| Some(PathBuf::from("crates/ui/dist")).filter(|d| d.join("index.html").is_file()));
+    cfg.rc_astro = std::env::var_os("ASTRO_RC_ASTRO").map(PathBuf::from);
     match &cfg.ui_dir {
         Some(d) => tracing::info!("serving the UI from {}", d.display()),
         None => tracing::warn!("no UI build found (set ASTRO_UI_DIR, or run `trunk build` in crates/ui)"),

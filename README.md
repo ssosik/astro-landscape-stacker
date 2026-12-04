@@ -33,7 +33,9 @@ local port and shows the UI in a native window; projects live in
 `~/Library/Application Support/app.astrolandscapestacker.desktop`, exports go to Downloads. The build
 writes `crates/desktop/target/release/bundle/macos/astro-landscape-stacker.app` and a `.dmg`. It is
 signed ad hoc, which runs on the Mac that built it; giving it to others needs an Apple
-Developer ID and notarisation (see PLAN.md).
+Developer ID and notarisation (see PLAN.md). When RC Astro's command-line tool is installed
+(`/Applications/RC-Astro/CLI/rc-astro`), the app also runs your own licensed BlurXTerminator,
+NoiseXTerminator and StarXTerminator on a stack (see the guide).
 
 `stack` does what `reference/python/milky_way_stack.py` does, with the same options and outputs:
 `<first>-mwstack.tif` (16-bit, encoded like the input exports, or sRGB) and `-preview.jpg`;

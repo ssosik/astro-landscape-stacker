@@ -4,6 +4,7 @@
 pub mod adjust;
 pub mod api;
 pub mod jobs;
+pub mod rcastro;
 pub mod regions;
 pub mod store;
 mod zip;
@@ -40,6 +41,11 @@ pub struct Config {
     /// Shows the computer's folder picker (the desktop app). With it, projects can read their
     /// frames from a local folder in place; without it (a server, Docker), only uploads.
     pub pick_folder: Option<FolderPicker>,
+    /// RC Astro's command-line tool (`rc-astro`), installed and licensed by the person running
+    /// the app, for BlurXTerminator, NoiseXTerminator and StarXTerminator on their own stacks.
+    /// Only the desktop app finds it by itself: RC Astro's licence is for one person's use, not
+    /// a service processing images for others.
+    pub rc_astro: Option<PathBuf>,
 }
 
 impl Config {
@@ -51,6 +57,7 @@ impl Config {
             janitor_every: Duration::from_secs(60),
             ui_dir: None,
             pick_folder: None,
+            rc_astro: None,
         }
     }
 }
@@ -71,7 +78,8 @@ pub fn app(state: AppState) -> Router {
         .route("/api/health", get(health))
         .merge(api::routes())
         .merge(regions::routes())
-        .merge(adjust::routes());
+        .merge(adjust::routes())
+        .merge(rcastro::routes());
     let router = match ui {
         // the UI's files; any other path (e.g. /p/<id>) is the app's own route: index.html
         Some(dir) => router.fallback_service(
@@ -135,6 +143,10 @@ pub fn start(cfg: Config) -> Result<AppState> {
     let n = jobs::mark_interrupted(&store)?;
     if n > 0 {
         tracing::warn!("{n} job(s) were interrupted by the last shutdown");
+    }
+    let n = rcastro::mark_interrupted(&store)?;
+    if n > 0 {
+        tracing::warn!("RC Astro's tools were interrupted on {n} project(s) by the last shutdown");
     }
     let jobs = jobs::start(store.clone(), cfg.raw_retention_s);
     let state = AppState { cfg: Arc::new(cfg), store, jobs };

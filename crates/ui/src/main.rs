@@ -10,6 +10,7 @@ mod framing;
 mod guide;
 mod project;
 mod projects;
+mod rcastro;
 mod regions;
 mod settings;
 mod stretch;

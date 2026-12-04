@@ -275,8 +275,10 @@ pub fn AdjustPanel(
                         .collect()
                 });
                 let only = solo.get();
+                // the image itself changes when RC Astro's tools run on it
+                let source = project.with(|p| p.as_ref().map_or(0.0, |p| p.rc_astro.version));
                 let text = format!(
-                    "{}{}{}{versions:?}{only:?}",
+                    "{}{}{}{versions:?}{only:?}{source}",
                     serde_json::to_string(&ls).unwrap_or_default(),
                     serde_json::to_string(&tone.get()).unwrap_or_default(),
                     serde_json::to_string(&stars.get()).unwrap_or_default()
@@ -715,7 +717,11 @@ pub fn AdjustPanel(
                             }
                         }).collect_view()}
                 </div>
-                <p class="muted small">"The stars come from the stack itself (small bright points in the sky); everything else, the Milky Way and the treeline included, stays in the starless image."</p>
+                <p class="muted small">{move || if project.with(|p| p.as_ref().is_some_and(|p| p.rc_astro.applied.iter().any(|s| s.product == "sxt"))) {
+                    "The stars come from StarXTerminator (in the sky only); everything else stays in the starless image."
+                } else {
+                    "The stars come from the stack itself (small bright points in the sky); everything else, the Milky Way and the treeline included, stays in the starless image."
+                }}</p>
             </div>
             <div class="layer stretch" style:display=move || if tab.get().is_none() { "block" } else { "none" }>
                 <StretchControls tone=tone set=Callback::new(move |t| tone.set(t)) key="global".to_string()

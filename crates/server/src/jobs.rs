@@ -91,6 +91,8 @@ impl Jobs {
             if p.raws_deleted_at.is_some() {
                 bail!("the raws were deleted after the last stack; upload them again");
             }
+            // a new stack: RC Astro's tools (if any ran) start over on it
+            p.rc_astro = Default::default();
             p.job = Some(Job {
                 state: JobState::Queued,
                 queued_at: now(),
@@ -112,7 +114,7 @@ impl Jobs {
 pub fn mark_interrupted(store: &Store) -> Result<usize> {
     let mut n = 0;
     for p in store.list()? {
-        if p.busy() {
+        if p.job.as_ref().is_some_and(|j| j.state.active()) {
             store.update(&p.id, |p| {
                 if let Some(j) = &mut p.job {
                     j.state = JobState::Interrupted;

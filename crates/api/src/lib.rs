@@ -303,11 +303,15 @@ pub struct Project {
     /// desktop app); nothing in it is ever written or deleted.
     #[serde(default)]
     pub source: Option<String>,
+    /// RC Astro's tools run on the stack (`/api/projects/{id}/rc-astro`); cleared by a new stack.
+    #[serde(default)]
+    pub rc_astro: RcAstroState,
 }
 
 impl Project {
+    /// A stack queued or running, or RC Astro's tools running on it.
     pub fn busy(&self) -> bool {
-        self.job.as_ref().is_some_and(|j| j.state.active())
+        self.job.as_ref().is_some_and(|j| j.state.active()) || self.rc_astro.running
     }
 }
 
@@ -346,6 +350,121 @@ pub struct PyramidInfo {
     /// "jpg" or "png".
     pub format: String,
     pub levels: Vec<Level>,
+}
+
+/// A section of a tool's controls, in order.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RcAstroGroup {
+    pub name: String,
+    pub label: String,
+    pub description: Option<String>,
+    pub visible_if: Option<String>,
+    pub params: Vec<String>,
+    pub modes: Vec<String>,
+}
+
+// ---- RC Astro (BlurXTerminator, NoiseXTerminator, StarXTerminator) through its command line
+
+/// What `GET /api/rc-astro` reports: whether the app can call RC Astro's command-line tool
+/// (`rc-astro`, installed and licensed by the user; the desktop app finds it, a server only when
+/// told where it is), and each tool's controls as the tool describes them.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct RcAstroInfo {
+    pub available: bool,
+    pub cli_version: Option<String>,
+    pub products: Vec<RcAstroProduct>,
+    /// Why it isn't available although configured (the tool failed to run, say).
+    pub error: Option<String>,
+}
+
+/// A preset: on, it fixes some parameters (`pins`) and is passed as its own flag.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RcAstroMode {
+    pub flag: String,
+    pub name: String,
+    pub label: String,
+    pub description: String,
+    pub pins: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RcAstroOption {
+    pub label: String,
+    pub value: serde_json::Value,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RcAstroParam {
+    pub label: String,
+    /// The stable id (what conditions and modes refer to).
+    pub name: String,
+    /// The option on the command line; none for a control that only shows or hides others.
+    pub flag: Option<String>,
+    pub description: String,
+    /// `float`, `int`, `bool` or `enum`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub precision: Option<u32>,
+    pub default: serde_json::Value,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub unit: Option<String>,
+    pub options: Vec<RcAstroOption>,
+    pub visible_if: Option<String>,
+    pub disabled_if: Option<String>,
+    pub disabled_value: Option<serde_json::Value>,
+}
+
+/// One tool (`key`: `bxt`, `nxt`, `sxt`) and its parameters, from `rc-astro <key> --json`
+/// (field names as the tool writes them).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RcAstroProduct {
+    pub key: String,
+    pub display_name: String,
+    /// Licensed on this computer (only then can it run).
+    pub licensed: bool,
+    /// The tool's own words about its licence ("Trial license expires in 12 days.").
+    pub license_message: String,
+    pub parameters: Vec<RcAstroParam>,
+    pub groups: Vec<RcAstroGroup>,
+    pub modes: Vec<RcAstroMode>,
+}
+
+/// `POST /api/projects/{id}/rc-astro`: the tools to run on the stack. They always run in RC
+/// Astro's order (BlurXTerminator on the linear stack, then NoiseXTerminator; StarXTerminator
+/// last, for the star layer only).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct RcAstroRun {
+    pub steps: Vec<RcAstroStep>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RcAstroState {
+    /// The tools the image the edits work on came from (empty: the stack as it was made).
+    pub applied: Vec<RcAstroStep>,
+    /// When that image last changed (a cache key for its tiles; 0: never).
+    pub version: f64,
+    pub running: bool,
+    /// 0..1 while running.
+    pub progress: f32,
+    pub stage: String,
+    pub error: Option<String>,
+}
+
+/// One tool to run, with the values of its parameters (by name; those left out keep the tool's
+/// defaults) and at most one mode.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RcAstroStep {
+    pub product: String,
+    pub values: BTreeMap<String, serde_json::Value>,
+    pub mode: Option<String>,
 }
 
 /// A region of the stacked image: a full-resolution 8-bit mask (255 = inside) stored by the
@@ -527,6 +646,119 @@ pub fn proxy_size(w: usize, h: usize) -> (usize, usize) {
     (((w as f64 * s).round() as usize).max(1), ((h as f64 * s).round() as usize).max(1))
 }
 
+/// Evaluates a tool's `visibleIf` / `disabledIf` expression: names joined by `!`, `&&`, `||`
+/// and parentheses; `value(name)` is a name's state (false for unknown names). A malformed
+/// expression is false.
+pub fn rc_astro_condition(expr: &str, value: &dyn Fn(&str) -> bool) -> bool {
+    struct P<'a> {
+        t: Vec<&'a str>,
+        i: usize,
+    }
+    impl<'a> P<'a> {
+        fn peek(&self) -> Option<&'a str> {
+            self.t.get(self.i).copied()
+        }
+        fn or(&mut self, v: &dyn Fn(&str) -> bool) -> Option<bool> {
+            let mut a = self.and(v)?;
+            while self.peek() == Some("||") {
+                self.i += 1;
+                a |= self.and(v)?;
+            }
+            Some(a)
+        }
+        fn and(&mut self, v: &dyn Fn(&str) -> bool) -> Option<bool> {
+            let mut a = self.not(v)?;
+            while self.peek() == Some("&&") {
+                self.i += 1;
+                a &= self.not(v)?;
+            }
+            Some(a)
+        }
+        fn not(&mut self, v: &dyn Fn(&str) -> bool) -> Option<bool> {
+            match self.peek()? {
+                "!" => {
+                    self.i += 1;
+                    Some(!self.not(v)?)
+                }
+                "(" => {
+                    self.i += 1;
+                    let a = self.or(v)?;
+                    (self.peek()? == ")").then_some(())?;
+                    self.i += 1;
+                    Some(a)
+                }
+                t if t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => {
+                    self.i += 1;
+                    Some(v(t))
+                }
+                _ => None,
+            }
+        }
+    }
+    let mut t = Vec::new();
+    let mut rest = expr.trim();
+    while !rest.is_empty() {
+        let n = if rest.starts_with("&&") || rest.starts_with("||") {
+            2
+        } else if rest.starts_with(['!', '(', ')']) {
+            1
+        } else {
+            rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(rest.len()).max(1)
+        };
+        t.push(&rest[..n]);
+        rest = rest[n..].trim_start();
+    }
+    let mut p = P { t, i: 0 };
+    match p.or(value) {
+        Some(v) if p.i == p.t.len() => v,
+        _ => false,
+    }
+}
+
+/// A parameter value's truth, as conditions see it: a bool's state, a number's being non-zero.
+pub fn rc_astro_truthy(v: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::Bool(b) => *b,
+        serde_json::Value::Number(n) => n.as_f64().is_some_and(|x| x != 0.0),
+        serde_json::Value::String(s) => !s.is_empty(),
+        _ => false,
+    }
+}
+
 fn yes() -> bool {
     true
+}
+
+#[cfg(test)]
+mod rc_astro_tests {
+    use super::*;
+
+    #[test]
+    fn a_tool_description_parses() {
+        let doc = r#"{"schemaVersion":6,"key":"nxt","displayName":"NoiseXTerminator","future":1,
+            "parameters":[{"label":"Denoise","name":"dn","flag":"--dn","type":"float","precision":2,
+              "default":0.9,"min":0.0,"max":1.0,"visibleIf":"!csep && !fsep"},
+              {"label":"Intensity/Color Separation","name":"csep","type":"bool","default":false,"guiOnly":true}],
+            "groups":[{"name":"denoiseGroup","label":"Denoise","params":["dn"]}]}"#;
+        let p: RcAstroProduct = serde_json::from_str(doc).unwrap();
+        assert_eq!((p.key.as_str(), p.parameters.len()), ("nxt", 2));
+        assert_eq!(p.parameters[0].visible_if.as_deref(), Some("!csep && !fsep"));
+        assert_eq!((p.parameters[0].kind.as_str(), p.parameters[1].flag.clone()), ("float", None));
+    }
+
+    #[test]
+    fn conditions() {
+        let on = |n: &str| matches!(n, "csep" | "ansp");
+        assert!(rc_astro_condition("csep", &on));
+        assert!(!rc_astro_condition("fsep", &on));
+        assert!(rc_astro_condition("csep && !fsep", &on));
+        assert!(!rc_astro_condition("!csep && !fsep", &on));
+        assert!(rc_astro_condition("ansp && !lp", &on));
+        assert!(rc_astro_condition("!(fsep || lp) && (csep)", &on));
+        assert!(rc_astro_condition("fsep || ansp", &on));
+        // malformed: false
+        assert!(!rc_astro_condition("csep &&", &on));
+        assert!(!rc_astro_condition("(csep", &on));
+        assert!(!rc_astro_condition("csep ansp", &on));
+    }
 }

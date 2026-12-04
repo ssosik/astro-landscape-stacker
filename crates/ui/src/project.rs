@@ -235,7 +235,8 @@ pub fn ProjectPage() -> impl IntoView {
         project.with(|p| {
             let p = p.as_ref()?;
             let j = p.job.as_ref().filter(|j| j.state == JobState::Done)?;
-            Some((p.id.clone(), j.finished_at.unwrap_or(0.0)))
+            // RC Astro's tools rewrite the image the viewer shows: a new version for its tiles
+            Some((p.id.clone(), j.finished_at.unwrap_or(0.0).max(p.rc_astro.version)))
         })
     });
 
@@ -608,6 +609,7 @@ pub fn ProjectPage() -> impl IntoView {
                             <summary><h3 class="inline">"Regions"</h3></summary>
                             <RegionsPanel pid=pid2.clone() project error overlays tool gestures show=region_show toolbar selected=selected_region/>
                         </details>
+                        <crate::rcastro::RcAstroPanel pid=pid2.clone() project error/>
                         <FramingPanel pid=pid2.clone() project error tool=frame_tool gestures=frame_gestures frame/>
                         <AdjustPanel pid=pid2 project error canvas preview adjusted selected_region/>
                     </aside>

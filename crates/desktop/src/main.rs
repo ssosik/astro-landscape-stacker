@@ -144,6 +144,16 @@ fn notice<R: tauri::Runtime>(webview: &tauri::Webview<R>, text: &str, error: boo
 
 /// Start the server on its own runtime and thread, on a free port of 127.0.0.1; returns the
 /// address once it is listening.
+/// RC Astro's command-line tool, when installed (where its installer puts it, or ASTRO_RC_ASTRO):
+/// the app then offers BlurXTerminator, NoiseXTerminator and StarXTerminator, run on the user's
+/// own licence.
+fn rc_astro() -> Option<PathBuf> {
+    let p = std::env::var_os("ASTRO_RC_ASTRO")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/Applications/RC-Astro/CLI/rc-astro"));
+    p.is_file().then_some(p)
+}
+
 fn start_server(
     data: PathBuf,
     ui: Option<PathBuf>,
@@ -155,6 +165,7 @@ fn start_server(
             let mut cfg = server::Config::new(data);
             cfg.ui_dir = ui;
             cfg.pick_folder = Some(picker);
+            cfg.rc_astro = rc_astro();
             let state = server::start(cfg)?;
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
             tx.send(listener.local_addr()?).ok();

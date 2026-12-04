@@ -829,6 +829,28 @@ fn render_tile(
     Ok(Some(jpg))
 }
 
+/// Rewrites everything the edits work from — the result's viewer tiles, the brush's guide, the
+/// proxy, the linear image and the star layer — from `img`: after RC Astro's tools ran on the
+/// stack, or to go back to the stack as made. `stars`: a star layer to use instead of the
+/// app's own (StarXTerminator's).
+pub fn rewrite_working(
+    stack: &FsPath,
+    img: &Image,
+    matte: &engine::Plane<f32>,
+    stars: Option<&Image>,
+) -> Result<()> {
+    let _g = GENERATE.lock().unwrap_or_else(|e| e.into_inner());
+    let (stretch, _) = imageio::out::Stretch::measure(img, 2400);
+    imageio::tiles::write_rgb(&stack.join("tiles").join("result"), img, &stretch)?;
+    imageio::tiles::write_guide(&stack.join("guide.rgb"), img, &stretch)?;
+    write_proxy(stack, img, &stretch)?;
+    write_linear(stack, img)?;
+    match stars {
+        Some(s) => write_star_layer(stack, s),
+        None => write_stars(stack, img, matte),
+    }
+}
+
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/projects/{id}/adjusted/{level}/{tile}", get(adjusted_tile))
@@ -946,11 +968,8 @@ pub fn write_proxy(stack: &FsPath, img: &Image, stretch: &imageio::out::Stretch)
     Ok(())
 }
 
-/// `stack/stars.f16` and `stack/stars-proxy.f16`: the star layer (`engine::starless`) at full
-/// resolution and at the proxy's size.
-pub fn write_stars(stack: &FsPath, img: &Image, matte: &engine::Plane<f32>) -> Result<()> {
-    let stars = engine::starless::star_layer(img, matte, engine::starless::radius_for(img.width));
-    let (w, h) = (img.width, img.height);
+fn write_star_layer(stack: &FsPath, stars: &Image) -> Result<()> {
+    let (w, h) = (stars.width, stars.height);
     let (pw, ph) = proxy_size(w, h);
     let mut small = Image::new(pw, ph, 3);
     for c in 0..3 {
@@ -958,5 +977,12 @@ pub fn write_stars(stack: &FsPath, img: &Image, matte: &engine::Plane<f32>) -> R
         small.plane_mut(c).copy_from_slice(&p.data);
     }
     write_f16(&stack.join("stars-proxy.f16"), &small)?;
-    write_f16(&stack.join("stars.f16"), &stars)
+    write_f16(&stack.join("stars.f16"), stars)
+}
+
+/// `stack/stars.f16` and `stack/stars-proxy.f16`: the star layer (`engine::starless`) at full
+/// resolution and at the proxy's size.
+pub fn write_stars(stack: &FsPath, img: &Image, matte: &engine::Plane<f32>) -> Result<()> {
+    let stars = engine::starless::star_layer(img, matte, engine::starless::radius_for(img.width));
+    write_star_layer(stack, &stars)
 }

@@ -96,6 +96,7 @@ version = "0.1.0"
 dependencies = [
  "adjust",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

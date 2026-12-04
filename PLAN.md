@@ -955,17 +955,26 @@ Desktop (8.3 GB VM, Linux), batch03b:
   and finer steps near zero for the sensitive ones (exposure, temperature, tint, Local
   contrast).
 
-- **RC Astro tools: StarXTerminator, BlurXTerminator, NoiseXTerminator** (user, 2026-12-03):
-  hand the stack (or a layer of it) to these and take the result back: star removal for the
-  starless/stars split (instead of our own), deconvolution and star sharpening (the "auto-
-  resolve the stars" item), and noise reduction (instead of Detail's Noise). To work out
-  first: how they can be called from outside. They are commercial, licensed per user, and
-  ship as plugins for PixInsight, Photoshop and Affinity Photo, so there may be no command
-  line of their own; options to check: PixInsight run headless with a script
-  (`PixInsight --automation-mode -r=script.js`), a standalone or command-line version if RC
-  Astro offers one, or an export/import round trip (write a linear 32-bit TIFF, the user
-  runs the tool, the app picks up the result). The app would only call software the user
-  has installed and licensed (never bundle it); a setting for where it is; the Mac app first.
+- ~~**RC Astro tools: StarXTerminator, BlurXTerminator, NoiseXTerminator**~~ Done (user,
+  2026-12-04), through RC Astro's own command-line tool (`/Applications/RC-Astro/CLI/rc-astro`,
+  v2.6.9, format 6; its integration guide is `README-DEVS.md` beside it). Server `rcastro.rs`:
+  `GET /api/rc-astro` lists the products, their licence state (the computer/account part of the
+  message cut) and their controls from `rc-astro <tool> --json`; `POST /api/projects/{id}/
+  rc-astro` runs the chosen tools in RC Astro's order on the stack's linear data (32-bit float
+  TIFF out and back, `--json` events for progress, exit 77 = unlicensed, `--host
+  astro-landscape-stacker-<version>`), BlurXTerminator then NoiseXTerminator giving the working
+  image and StarXTerminator's `--stars` image (× the matte) the star layer; `adjust::
+  rewrite_working` rewrites the result tiles, guide, proxy, linear image and star layer from it.
+  `DELETE` goes back (from `stack.tif`, never changed). The server builds every option itself
+  from the tool's description (checked type, range, choices, modes, `disabledIf`), so nothing
+  from the page reaches the command line as text. State in `Project.rc_astro` (`applied`,
+  `version` for tile caches, progress); a new stack clears it; a restart mid-run says so.
+  UI `rcastro.rs`: the controls built from the description (groups, `visibleIf`/`disabledIf`,
+  modes; options/engine groups under Advanced). Licence terms followed: only the user's own
+  installed copy is called (the desktop app finds it; a server only with `ASTRO_RC_ASTRO`, for
+  one person's use, §5), nothing of RC Astro's is bundled or shown (no icons, §3, §7), and its
+  outputs are never used to tune or compare the app's own separation or denoise (§10).
+  Measured on batch03b (33 MP, M-series GPU): all three in 43–46 s; going back 3 s.
 - ~~**Rename to astro-landscape-stacker**~~ Done (user, 2026-12-04): the name everywhere (UI title
   and header, guide, README, the desktop crate and app, `astro-landscape-stacker.app`, the
   Docker image's paths, compose service, CI tag, the ICC profiles' descriptions). Kept: the
@@ -978,6 +987,10 @@ Desktop (8.3 GB VM, Linux), batch03b:
 
 ## Risks and open questions
 
+- **Flaky CI test** (2026-12-04): `stacks_the_ci_batch_through_the_api` failed once on Linux at
+  the Grow-out check (`custom_mask()[1300 * 1600 + 800]` was 1, not 0) on a commit that didn't
+  touch regions, and passed on rerun. An edge pixel left at 1/255: make the check `< 8`, or find
+  the nondeterminism (parallel order in grow's flood or feather).
 - **ECC port accuracy** (M1). Ground alignment is what makes tracked shots work. Mitigation:
   the `opencv` crate behind a feature flag, so the rest of M1 isn't blocked.
 - **Matte tuning drift.** The soft matte has many tuned constants and guards from real

@@ -292,3 +292,17 @@ details.sub.stack > summary h2 { font-size: 1.05rem; }
 .viewer-area.maximized { position: fixed; inset: 0; z-index: 90; background: #000; }
 .viewer-area.maximized > .viewer { border-radius: 0; }
 .viewer-area:fullscreen { background: #000; }
+
+/* RC Astro: each tool on/off with its settings under it */
+.rc-astro { border-bottom: 1px solid var(--line); padding-bottom: 8px; margin-bottom: 12px; }
+.rc-astro .rc-tool { margin: 8px 0; }
+.rc-astro .rc-tool-name { display: grid; grid-template-columns: auto 1fr; gap: 0 6px; align-items: baseline; }
+.rc-astro .rc-tool-name .muted { grid-column: 2; }
+.rc-astro .rc-settings { margin: 4px 0 0 22px; }
+.rc-astro .rc-group { margin: 4px 0; }
+.rc-astro .rc-group-label { margin: 6px 0 2px; text-transform: uppercase; letter-spacing: 0.04em; font-size: 0.7rem; }
+.rc-astro .slider { display: grid; grid-template-columns: 92px 1fr 56px; align-items: center; gap: 8px; font-size: 0.85rem; }
+.rc-astro .slider .num { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+.rc-astro .slider input[type=range] { min-width: 0; }
+.rc-astro .rc-bool, .rc-astro .rc-mode, .rc-astro .rc-enum { display: block; margin: 2px 0; }
+.rc-astro progress { width: 100%; }

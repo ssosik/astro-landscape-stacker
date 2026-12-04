@@ -53,6 +53,7 @@ impl Store {
             stars: Default::default(),
             framing: Default::default(),
             source: None,
+            rc_astro: Default::default(),
         };
         self.write(&p)?;
         Ok(p)

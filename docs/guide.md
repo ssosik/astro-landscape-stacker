@@ -15,12 +15,13 @@ export, then suggests edits to start from.
 6. [Adjustment layers](#adjustment-layers)
 7. [The stretch and sky colour](#the-stretch-and-sky-colour)
 8. [Stars](#stars)
-9. [Straighten and crop](#straighten-and-crop)
-10. [Export](#export)
-11. [Cheatsheet: recipes by goal](#cheatsheet-recipes-by-goal)
-12. [Suggested edits: a worked example](#suggested-edits-a-worked-example)
-13. [Example: matching a DxO PhotoLab edit](#example-matching-a-dxo-photolab-edit)
-14. [Troubleshooting](#troubleshooting)
+9. [RC Astro tools](#rc-astro-tools)
+10. [Straighten and crop](#straighten-and-crop)
+11. [Export](#export)
+12. [Cheatsheet: recipes by goal](#cheatsheet-recipes-by-goal)
+13. [Suggested edits: a worked example](#suggested-edits-a-worked-example)
+14. [Example: matching a DxO PhotoLab edit](#example-matching-a-dxo-photolab-edit)
+15. [Troubleshooting](#troubleshooting)
 
 ## Before you shoot
 
@@ -225,6 +226,34 @@ after, so sky edits (background removal, colour, stretch) leave them alone. Then
 - **Reduce** shrinks the stars: their dim halos fade much more than their cores.
 - **Brightness** in stops, **Colour** for their saturation.
 - **Show:** **Both**, **Starless** or **Stars only**, to check the split.
+
+## RC Astro tools
+
+If you own RC Astro's **BlurXTerminator**, **NoiseXTerminator** or **StarXTerminator** and have
+its command-line tool installed (RC Astro's installer puts it in `/Applications/RC-Astro/CLI`),
+the Mac app offers them in the **RC Astro** section of the right panel. The app only calls your
+own installed, licensed copy; it doesn't include them, and a tool that isn't licensed on this
+computer is shown greyed out.
+
+Tick the tools to use and click **Run** (about a minute for a 30-megapixel stack). They run on
+the stack's linear data, always in RC Astro's order:
+
+- **BlurXTerminator** sharpens: smaller, rounder stars (**Sharpen Stars**, **Adjust Star Halos**)
+  and finer detail in the Milky Way (**Sharpen Nonstellar**).
+- **NoiseXTerminator** reduces noise (**Denoise**; with **Advanced settings**, separate intensity
+  and colour strengths and more).
+- **StarXTerminator** separates the stars: its star layer replaces the app's own under
+  **Stars**, so **Separate stars**, **Reduce** and the rest work on its cleaner split.
+
+The result replaces the image every edit works from: the viewer, the adjustments, the regions'
+edges and the export. Your regions and adjustments stay as they are. The stack itself is kept:
+**Use the stack as made** goes back to it, and **Run again** runs with new settings (always from
+the original stack, never on top of the last run). A new stack starts without them. The
+settings are the tools' own; double-click a slider to reset it to the tool's default.
+
+A server (the Docker image) doesn't offer them: RC Astro's licence is for your own use, not for
+processing images for others. On a computer you alone use, a server started with
+`ASTRO_RC_ASTRO=/Applications/RC-Astro/CLI/rc-astro` offers them too.
 
 ## Straighten and crop
 
