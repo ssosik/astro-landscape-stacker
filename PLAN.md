@@ -989,6 +989,34 @@ Desktop (8.3 GB VM, Linux), batch03b:
   (`astro-stacker_astro-data`, pinned in compose.yaml) so its projects stay whatever the
   checkout's folder is called. Left to the user: the local folder `~/Workspace/astro-stacker`.
 
+- **Sky-gradient tools: test GraXpert against our Sky background fit** (user, 2026-12-04; to
+  revisit). The question: is GraXpert (or another gradient tool) worth integrating?
+  - What we have: **Sky background → Fit** (`adjust::background`): a smooth surface (degree 1
+    tilt, 2 bowl) fitted to the sky region only, stars and the Milky Way core ignored, then
+    taken out. Because it uses the sky mask, the ground never biases it.
+  - GraXpert: free, open source (GPL-3), installed here (`/Applications/GraXpert.app`; also a
+    PixInsight script and a Siril script folder). Its AI background model handles irregular
+    gradients (a lumpy light-pollution dome, uneven airglow) better than a smooth surface; it
+    has a command line (`GraXpert -cli -cmd background-extraction <in> -output <out>`, with
+    subtraction/division and smoothing options; check its `--help` first) and reads/writes
+    TIFF and FITS, so it could be called like RC Astro (`server/src/rcastro.rs`).
+  - The catch for nightscapes: GraXpert (like Siril's and PixInsight's whole-frame tools)
+    expects an all-sky deep-sky frame; a landscape foreground tends to be read as background and
+    pulls the model down near the horizon, exactly where a nightscape's gradient is strongest.
+    It would have to run on the sky layer only (`stack-sky.tif`) and be blended back through
+    the matte (`stack-mask.png`). And some gradients (twilight glow) are wanted, not removed.
+  - Siril (installed: `/Applications/Siril.app`, `siril-cli`): background extraction by RBF
+    or polynomial, the same whole-frame limitation; its RBF mode is the idea most worth
+    borrowing for our own fit.
+  - **The test (about 30 minutes):** on batch03b, run GraXpert's command line on the sky
+    layer (linear float TIFF, as for RC Astro), blend the result through the matte, and
+    compare with our Fit (degree 2) at the same stretch, especially along the treeline and the
+    horizon glow; look at the residual (original − result) for each. Then:
+    - GraXpert clearly better: integrate it like RC Astro (sky layer only, through the matte,
+      the user's installed copy, a section in the side panel).
+    - Not clearly better: improve our own fit instead: an RBF (more local) surface option and
+      horizon-aware weighting; our masks are the advantage the whole-frame tools lack.
+
 ## Risks and open questions
 
 - ~~**Fixed port; no Advanced checkbox**~~ Done (user, 2026-12-04): the Mac app's server is on
