@@ -7,6 +7,7 @@ use api::{Event, FrameFile, JobState, Project, Settings};
 use futures::StreamExt;
 use gloo_net::websocket::Message;
 use gloo_net::websocket::futures::WebSocket;
+use leptos::portal::Portal;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::hooks::{use_navigate, use_params_map};
@@ -252,6 +253,8 @@ pub fn ProjectPage() -> impl IntoView {
     });
     Effect::new(move |_| {
         if project.with(|p| p.as_ref().is_some_and(|p| p.busy())) {
+            // the Stack section is inside Frames
+            frames_open.set(true);
             stack_open.set(true);
         }
     });
@@ -442,37 +445,38 @@ pub fn ProjectPage() -> impl IntoView {
     };
 
     view! {
-        <Show when=move || error.get().is_some()>
-            <div class="error banner" on:click=move |_| error.set(None)>
-                {move || error.get()} <span class="muted small">" (click to dismiss)"</span>
-            </div>
-        </Show>
-        {move || project.get().map(|p| {
-            let (cls, label) = job_label(&p);
-            view! {
-                <section class="card">
-                    <div class="row spread">
-                        <h1>{p.name.clone()}</h1>
-                        <Show when=move || confirm_delete.get()
-                            fallback=move || view! {
-                                <button class="danger small" on:click=move |_| confirm_delete.set(true) disabled=busy>"Delete project"</button>
-                            }>
-                            <span class="row small delete-confirm">
-                                <span>{move || if project.with(|p| p.as_ref().is_some_and(|p| p.source.is_some())) {
-                                    "Delete this project and its results? (The folder's frames are kept.)"
-                                } else {
-                                    "Delete this project, its uploaded frames and its results?"
-                                }}</span>
-                                <button class="danger small" on:click=delete_project disabled=busy>"Yes, delete"</button>
-                                <button class="small" on:click=move |_| confirm_delete.set(false)>"Cancel"</button>
-                            </span>
-                        </Show>
-                    </div>
+        // the project's name, state and Delete in the window's pinned header row; errors just below
+        <Portal mount=slot("page-header")>
+            {move || project.get().map(|p| {
+                let (cls, label) = job_label(&p);
+                view! {
+                    <h1 class="page-title" title=p.name.clone()>{p.name.clone()}</h1>
                     <span class=format!("badge {cls}")>{label}</span>
-                    {retention_note(&p)}
-                </section>
-            }
-        })}
+                    <span class="spacer"></span>
+                    <Show when=move || confirm_delete.get()
+                        fallback=move || view! {
+                            <button class="danger small" on:click=move |_| confirm_delete.set(true) disabled=busy>"Delete project"</button>
+                        }>
+                        <span class="row small delete-confirm">
+                            <span>{move || if project.with(|p| p.as_ref().is_some_and(|p| p.source.is_some())) {
+                                "Delete this project and its results? (The folder's frames are kept.)"
+                            } else {
+                                "Delete this project, its uploaded frames and its results?"
+                            }}</span>
+                            <button class="danger small" on:click=delete_project disabled=busy>"Yes, delete"</button>
+                            <button class="small" on:click=move |_| confirm_delete.set(false)>"Cancel"</button>
+                        </span>
+                    </Show>
+                }
+            })}
+        </Portal>
+        <Portal mount=slot("page-banner")>
+            <Show when=move || error.get().is_some()>
+                <div class="error banner" on:click=move |_| error.set(None)>
+                    {move || error.get()} <span class="muted small">" (click to dismiss)"</span>
+                </div>
+            </Show>
+        </Portal>
 
         // ---- frames
         <details class="card" prop:open=move || frames_open.get()
@@ -483,8 +487,9 @@ pub fn ProjectPage() -> impl IntoView {
                 <span class="muted small">{move || frames.with(|f| {
                     let n = f.iter().filter(|x| x.complete).count();
                     format!(" {n} frame{} · {}", if n == 1 { "" } else { "s" }, fmt::bytes(f.iter().map(|x| x.size).sum()))
-                })}</span>
+                })}{move || project.get().map(|p| format!(" · {}", job_label(&p).1))}</span>
             </summary>
+            {move || project.get().map(|p| retention_note(&p))}
             {move || project.with(|p| p.as_ref().and_then(|p| p.source.clone())).map(|src| view! {
                 <div class="row small source">
                     <span>"Frames read in place from "<code>{src}</code></span>
@@ -523,10 +528,8 @@ pub fn ProjectPage() -> impl IntoView {
                 </div>
             })}
             <FrameTable frames project save_settings delete_frame busy/>
-        </details>
-
-        // ---- settings and stacking
-        <details class="card" prop:open=move || stack_open.get()
+            // ---- settings and stacking (inside Frames)
+            <details class="sub stack" prop:open=move || stack_open.get()
             on:toggle=move |ev| stack_open.set(event_target::<web_sys::HtmlDetailsElement>(&ev).open())>
             <summary>
                 <h2 class="inline">"Stack"</h2>
@@ -551,6 +554,8 @@ pub fn ProjectPage() -> impl IntoView {
                 <pre class="log">{move || log.get().join("\n")}</pre>
             </details>
         </details>
+        </details>
+
 
         // ---- result
         // rebuilt only when a new stack finishes, not on every project refresh (which would reset
@@ -692,4 +697,10 @@ fn save_flag(key: &str, on: bool) {
     if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
         let _ = s.set_item(key, if on { "1" } else { "0" });
     }
+}
+
+/// An element of the app's header to mount a portal into (see `main.rs`; the page body if it
+/// is somehow missing).
+fn slot(id: &str) -> web_sys::Element {
+    document().get_element_by_id(id).unwrap_or_else(|| document().body().expect("a page body").into())
 }

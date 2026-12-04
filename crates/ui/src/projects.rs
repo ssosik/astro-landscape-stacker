@@ -122,21 +122,6 @@ pub fn ProjectsPage() -> impl IntoView {
     }
 }
 
-pub fn job_label(p: &Project) -> (&'static str, String) {
-    match &p.job {
-        None => ("idle", "Not stacked yet".into()),
-        Some(j) => match j.state {
-            JobState::Queued => ("busy", "Queued".into()),
-            JobState::Running => ("busy", format!("Stacking: {} ({:.0}%)", j.stage, j.progress * 100.0)),
-            JobState::Done => {
-                ("done", format!("Stacked {}", j.finished_at.map(fmt::when).unwrap_or_default()))
-            }
-            JobState::Failed => ("failed", "Stack failed".into()),
-            JobState::Interrupted => ("failed", "Interrupted".into()),
-        },
-    }
-}
-
 /// A project name for a folder: its own name, with its parent's when that alone says little
 /// ("batch05a/export", not "export").
 fn folder_name(path: &str) -> String {
@@ -149,6 +134,21 @@ fn folder_name(path: &str) -> String {
     match parts.next() {
         Some(parent) if GENERIC.contains(&name.to_lowercase().as_str()) => format!("{parent} {name}"),
         _ => name.to_string(),
+    }
+}
+
+pub fn job_label(p: &Project) -> (&'static str, String) {
+    match &p.job {
+        None => ("idle", "Not stacked yet".into()),
+        Some(j) => match j.state {
+            JobState::Queued => ("busy", "Queued".into()),
+            JobState::Running => ("busy", format!("Stacking: {} ({:.0}%)", j.stage, j.progress * 100.0)),
+            JobState::Done => {
+                ("done", format!("Stacked {}", j.finished_at.map(fmt::when).unwrap_or_default()))
+            }
+            JobState::Failed => ("failed", "Stack failed".into()),
+            JobState::Interrupted => ("failed", "Interrupted".into()),
+        },
     }
 }
 

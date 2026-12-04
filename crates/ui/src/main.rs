@@ -23,13 +23,18 @@ use leptos_router::path;
 fn App() -> impl IntoView {
     view! {
         <Router>
+            // pinned to the top of the window; a page puts its own controls in the row
+            // (`#page-header`) and its messages below it (`#page-banner`), through portals
             <header class="top">
-                <a href="/" class="brand">"astro-stacker"</a>
-                <a href="/guide" class="small">"Guide"</a>
-                <span class="spacer"></span>
-                // AGPL-3.0 section 13: users of the hosted app get a link to its source
-                <a class="source muted small" href="https://github.com/ssosik/astro-landscape-stacker"
-                    target="_blank" rel="noopener">"Source (AGPL-3.0)"</a>
+                <div class="bar">
+                    <a href="/" class="brand">"astro-stacker"</a>
+                    <a href="/guide" class="small">"Guide"</a>
+                    <div id="page-header" class="page-header"></div>
+                    // AGPL-3.0 section 13: users of the hosted app get a link to its source
+                    <a class="source muted small" href="https://github.com/ssosik/astro-landscape-stacker"
+                        target="_blank" rel="noopener">"Source (AGPL-3.0)"</a>
+                </div>
+                <div id="page-banner"></div>
             </header>
             <main>
                 <Routes fallback=|| view! { <p class="muted">"Page not found."</p> }>

@@ -7,7 +7,18 @@
 body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, sans-serif; }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
-header.top { padding: 10px 16px; border-bottom: 1px solid var(--line); display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+/* the window's header: pinned to the top; a page's own controls in its row (#page-header), its
+   messages just below (#page-banner) */
+:root { --header-h: 52px; }
+header.top { position: sticky; top: 0; z-index: 50; background: var(--bg); padding: 8px 16px; border-bottom: 1px solid var(--line); }
+header.top .bar { display: flex; align-items: center; gap: 12px; min-height: 34px; }
+.page-header { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; }
+/* a portal wraps what it mounts in a div: let its children sit in the row */
+.page-header > div { display: contents; }
+.page-header:empty + .source { margin-left: auto; }
+.page-title { font-size: 1.1rem; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.page-header .delete-confirm { flex-wrap: wrap; }
+#page-banner .banner { margin: 8px 0 0; }
 .brand { color: var(--fg); font-weight: 600; letter-spacing: 0.01em; }
 main { max-width: 1600px; margin: 0 auto; padding: 16px; }
 h1 { font-size: 1.4rem; margin: 0 0 6px; font-weight: 600; }
@@ -119,7 +130,7 @@ h2.inline, h3.inline { display: inline; margin: 0; }
 
 /* result: viewer and regions on the left, adjustments on the right */
 .result-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
-.result-side { position: sticky; top: 8px; max-height: calc(100vh - 16px); overflow-y: auto; border-left: 1px solid var(--line); padding-left: 14px; }
+.result-side { position: sticky; top: calc(var(--header-h) + 8px); max-height: calc(100vh - var(--header-h) - 16px); overflow-y: auto; border-left: 1px solid var(--line); padding-left: 14px; }
 .result-side .adjust { margin-top: 0; border-top: none; padding-top: 0; }
 .result-side .sliders { grid-template-columns: 1fr; }
 .result-side .slider { grid-template-columns: 92px 1fr 50px; }
@@ -200,3 +211,7 @@ svg.curve .pt { fill: var(--accent, #7aa2ff); stroke: #0e1118; stroke-width: 1.5
 .result-side .slider { grid-template-columns: minmax(70px, 92px) minmax(0, 1fr) 46px; }
 .result-side .slider.inline { grid-template-columns: minmax(70px, 92px) minmax(0, 1fr) 46px; }
 .result-side svg { max-width: 100%; }
+
+/* the Stack section inside Frames */
+details.sub.stack { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 8px; }
+details.sub.stack > summary h2 { font-size: 1.05rem; }
