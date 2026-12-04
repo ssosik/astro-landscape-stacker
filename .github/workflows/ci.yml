@@ -56,6 +56,6 @@ jobs:
           context: .
           file: docker/Dockerfile
           push: false
-          tags: astro-stacker:ci
+          tags: astro-landscape-stacker:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max

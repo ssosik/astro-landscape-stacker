@@ -78,11 +78,11 @@ impl Output {
                 {
                     return Output { matrix: None, encode, profile: p.to_vec() };
                 }
-                srgb_out(srgb(), profile("sRGB (astro-stacker)", &srgb()))
+                srgb_out(srgb(), profile("sRGB (astro-landscape-stacker)", &srgb()))
             }
-            ExportSpace::Srgb => srgb_out(srgb(), profile("sRGB (astro-stacker)", &srgb())),
+            ExportSpace::Srgb => srgb_out(srgb(), profile("sRGB (astro-landscape-stacker)", &srgb())),
             ExportSpace::DisplayP3 => {
-                srgb_out(display_p3(), profile("Display P3 (astro-stacker)", &display_p3()))
+                srgb_out(display_p3(), profile("Display P3 (astro-landscape-stacker)", &display_p3()))
             }
         }
     }
@@ -285,7 +285,7 @@ mod tests {
 
     #[test]
     fn profile_round_trip() {
-        let p = profile("Display P3 (astro-stacker)", &display_p3());
+        let p = profile("Display P3 (astro-landscape-stacker)", &display_p3());
         assert_eq!(&p[36..40], b"acsp");
         assert_eq!(u32::from_be_bytes(p[..4].try_into().unwrap()) as usize, p.len());
         let back = colorants(&p).unwrap();

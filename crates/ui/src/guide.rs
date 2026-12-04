@@ -8,7 +8,7 @@ use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd};
 const GUIDE: &str = include_str!("../../../docs/guide.md");
 
 /// Where the reader was in the guide (scroll offset), kept in this browser.
-const SCROLL_KEY: &str = "astro-stacker.guide-scroll";
+const SCROLL_KEY: &str = "guide-scroll";
 
 /// The guide in a drawer over the right of the window: the page under it (a project, with its
 /// zoom, tabs and selection) stays as it is, and the guide keeps its place between openings
@@ -25,8 +25,7 @@ pub fn GuideDrawer(open: RwSignal<bool>) -> impl IntoView {
             return;
         }
         restored.set_value(true);
-        let saved =
-            storage().and_then(|s| s.get_item(SCROLL_KEY).ok().flatten()).and_then(|v| v.parse::<i32>().ok());
+        let saved = crate::settings::get(SCROLL_KEY).and_then(|v| v.parse::<i32>().ok());
         if let Some(top) = saved {
             request_animation_frame(move || {
                 if let Some(b) = body.get_untracked() {
@@ -42,8 +41,8 @@ pub fn GuideDrawer(open: RwSignal<bool>) -> impl IntoView {
     });
     on_cleanup(move || keys.remove());
     let on_scroll = move |_| {
-        if let (Some(b), Some(s)) = (body.get_untracked(), storage()) {
-            let _ = s.set_item(SCROLL_KEY, &b.scroll_top().to_string());
+        if let Some(b) = body.get_untracked() {
+            crate::settings::set(SCROLL_KEY, &b.scroll_top().to_string());
         }
     };
     // contents links: scroll the drawer, don't navigate the page under it
@@ -97,10 +96,6 @@ fn slug(text: &str) -> String {
             _ => None,
         })
         .collect()
-}
-
-fn storage() -> Option<web_sys::Storage> {
-    web_sys::window()?.local_storage().ok().flatten()
 }
 
 fn to_html(md: &str) -> String {

@@ -1,6 +1,6 @@
 [package]
 name = "ui"
-description = "astro-stacker browser UI (Leptos, client-side rendered; built with trunk)"
+description = "astro-landscape-stacker browser UI (Leptos, client-side rendered; built with trunk)"
 version = "0.1.0"
 edition = "2024"
 publish = false

@@ -1,4 +1,4 @@
-//! astro-stacker as a desktop app: the web server (`server` crate) runs inside the app on a
+//! astro-landscape-stacker as a desktop app: the web server (`server` crate) runs inside the app on a
 //! private port of the loopback interface, and a native window (Tauri: the system's WebKit on
 //! macOS) shows the same UI as the Docker image. Projects live in the app's data folder
 //! (`~/Library/Application Support/<identifier>` on macOS); downloads (exports, masks) go to
@@ -17,6 +17,38 @@ use tauri::webview::DownloadEvent;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::DialogExt;
 
+/// The data folder of the app before its rename to astro-landscape-stacker (its identifier then).
+const OLD_IDENTIFIER: &str = "app.astrostacker.desktop";
+
+/// The data folder to use: `data`, after moving the old app's folder (next to it, under the
+/// old identifier) there when it has none yet, so projects made before the rename carry over.
+/// If the move fails, the old folder is used where it is.
+fn carry_over(data: PathBuf) -> PathBuf {
+    let Some(old) = data.parent().map(|p| p.join(OLD_IDENTIFIER)) else { return data };
+    if data.exists() || !old.is_dir() {
+        return data;
+    }
+    match std::fs::rename(&old, &data) {
+        Ok(()) => {
+            tracing::info!("moved the projects from {} to {}", old.display(), data.display());
+            data
+        }
+        Err(e) => {
+            tracing::warn!(
+                "couldn't move {} to {}: {e}; using it where it is",
+                old.display(),
+                data.display()
+            );
+            old
+        }
+    }
+}
+
+/// A path's file name, for messages.
+fn file_name(p: &std::path::Path) -> String {
+    p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
 fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -26,7 +58,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let data = app.path().app_data_dir().context("the app's data folder")?;
+            let data = carry_over(app.path().app_data_dir().context("the app's data folder")?);
             std::fs::create_dir_all(&data).with_context(|| format!("creating {}", data.display()))?;
             let ui = ui_dir(app.path().resource_dir().ok());
             // the native folder picker, for frames read in place (called off the main thread)
@@ -40,12 +72,12 @@ fn main() {
                     .and_then(|p| p.into_path().ok())
             }));
             let addr = start_server(data.clone(), ui, picker)?;
-            tracing::info!("astro-stacker on http://{addr}, data in {}", data.display());
+            tracing::info!("astro-landscape-stacker on http://{addr}, data in {}", data.display());
             let url = format!("http://{addr}/").parse().context("the server's address")?;
             // where each download goes, by URL, to say so when it finishes
             let saving: Arc<Mutex<HashMap<String, PathBuf>>> = Default::default();
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-                .title("astro-stacker")
+                .title("astro-landscape-stacker")
                 .inner_size(1500.0, 1000.0)
                 .min_inner_size(900.0, 600.0)
                 // let the page handle dropped files (frames dropped on the Frames section)
@@ -80,7 +112,34 @@ fn main() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("running astro-stacker");
+        .expect("running astro-landscape-stacker");
+}
+
+/// A short notice at the bottom of the window (the page's own `.notice`, made here so it needs
+/// nothing from the UI): replaced by the next one, gone after a few seconds.
+fn notice<R: tauri::Runtime>(webview: &tauri::Webview<R>, text: &str, error: bool) {
+    let js = format!(
+        r##"(() => {{
+  let n = document.getElementById("app-notice");
+  if (!n) {{
+    n = document.createElement("div");
+    n.id = "app-notice";
+    n.style.cssText = "position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:9999;padding:10px 16px;border-radius:8px;font:14px system-ui,sans-serif;box-shadow:0 4px 18px rgba(0,0,0,.45);max-width:80vw";
+    document.body.appendChild(n);
+  }}
+  n.textContent = {text};
+  n.style.background = {bg};
+  n.style.color = "#fff";
+  n.style.display = "block";
+  clearTimeout(window.__appNoticeTimer);
+  window.__appNoticeTimer = setTimeout(() => {{ n.style.display = "none"; }}, 6000);
+}})();"##,
+        text = serde_json::to_string(text).unwrap_or_default(),
+        bg = if error { "\"#a33\"" } else { "\"#2b5d9b\"" },
+    );
+    if let Err(e) = webview.eval(&js) {
+        tracing::warn!("showing a notice: {e}");
+    }
 }
 
 /// Start the server on its own runtime and thread, on a free port of 127.0.0.1; returns the
@@ -123,34 +182,26 @@ fn ui_dir(resources: Option<PathBuf>) -> Option<PathBuf> {
     bundled.into_iter().chain([source]).find(|d| d.join("index.html").is_file())
 }
 
-/// A path's file name, for messages.
-fn file_name(p: &std::path::Path) -> String {
-    p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// A short notice at the bottom of the window (the page's own `.notice`, made here so it needs
-/// nothing from the UI): replaced by the next one, gone after a few seconds.
-fn notice<R: tauri::Runtime>(webview: &tauri::Webview<R>, text: &str, error: bool) {
-    let js = format!(
-        r##"(() => {{
-  let n = document.getElementById("app-notice");
-  if (!n) {{
-    n = document.createElement("div");
-    n.id = "app-notice";
-    n.style.cssText = "position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:9999;padding:10px 16px;border-radius:8px;font:14px system-ui,sans-serif;box-shadow:0 4px 18px rgba(0,0,0,.45);max-width:80vw";
-    document.body.appendChild(n);
-  }}
-  n.textContent = {text};
-  n.style.background = {bg};
-  n.style.color = "#fff";
-  n.style.display = "block";
-  clearTimeout(window.__appNoticeTimer);
-  window.__appNoticeTimer = setTimeout(() => {{ n.style.display = "none"; }}, 6000);
-}})();"##,
-        text = serde_json::to_string(text).unwrap_or_default(),
-        bg = if error { "\"#a33\"" } else { "\"#2b5d9b\"" },
-    );
-    if let Err(e) = webview.eval(&js) {
-        tracing::warn!("showing a notice: {e}");
+    #[test]
+    fn the_old_data_folder_carries_over() {
+        let root = std::env::temp_dir().join(format!("carry-over-{}", std::process::id()));
+        let old = root.join(OLD_IDENTIFIER);
+        let new = root.join("app.astrolandscapestacker.desktop");
+        std::fs::create_dir_all(old.join("projects/p1")).unwrap();
+        // moved once, with its contents
+        assert_eq!(carry_over(new.clone()), new);
+        assert!(new.join("projects/p1").is_dir() && !old.exists());
+        // a new folder that exists is kept as it is (an old one appearing later is left alone)
+        std::fs::create_dir_all(old.join("projects/p2")).unwrap();
+        assert_eq!(carry_over(new.clone()), new);
+        assert!(!new.join("projects/p2").exists() && old.exists());
+        // nothing to carry over
+        let fresh = root.join("elsewhere/app.astrolandscapestacker.desktop");
+        assert_eq!(carry_over(fresh.clone()), fresh);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

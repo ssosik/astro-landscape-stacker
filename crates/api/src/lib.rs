@@ -1,4 +1,4 @@
-//! JSON types of the astro-stacker HTTP API (see `server::api` for the routes), shared by the
+//! JSON types of the astro-landscape-stacker HTTP API (see `server::api` for the routes), shared by the
 //! server and the browser UI. Plain serde types only, so they compile for wasm32 too.
 
 use std::collections::BTreeMap;

@@ -1,6 +1,6 @@
 [package]
 name = "server"
-description = "astro-stacker web server: projects, uploads, stacking jobs, tiles"
+description = "astro-landscape-stacker web server: projects, uploads, stacking jobs, tiles"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

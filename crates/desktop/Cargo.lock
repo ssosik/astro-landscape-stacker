@@ -99,7 +99,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "astro-stacker-desktop"
+name = "astro-landscape-stacker-desktop"
 version = "0.1.0"
 dependencies = [
  "anyhow",

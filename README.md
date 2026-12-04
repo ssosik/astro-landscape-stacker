@@ -1,4 +1,4 @@
-# astro-stacker
+# astro-landscape-stacker
 
 A self-hosted nightscape stacker with a web UI, in Rust, packaged as a Docker container:
 - upload raw frames;
@@ -30,8 +30,8 @@ cd crates/ui && trunk build --release && cd ../desktop && cargo tauri build   # 
 
 The **Mac app** (`crates/desktop`, Tauri) runs the same server inside the app on a private
 local port and shows the UI in a native window; projects live in
-`~/Library/Application Support/app.astrostacker.desktop`, exports go to Downloads. The build
-writes `crates/desktop/target/release/bundle/macos/astro-stacker.app` and a `.dmg`. It is
+`~/Library/Application Support/app.astrolandscapestacker.desktop`, exports go to Downloads. The build
+writes `crates/desktop/target/release/bundle/macos/astro-landscape-stacker.app` and a `.dmg`. It is
 signed ad hoc, which runs on the Mac that built it; giving it to others needs an Apple
 Developer ID and notarisation (see PLAN.md).
 

@@ -1,4 +1,4 @@
-//! astro-stacker browser UI: projects, upload, stacking with live progress, and a tiled viewer
+//! astro-landscape-stacker browser UI: projects, upload, stacking with live progress, and a tiled viewer
 //! of the result and its layers. Client-side rendered with Leptos; talks to the server's JSON
 //! API (`server::api`) with the types of the `api` crate.
 
@@ -11,6 +11,7 @@ mod guide;
 mod project;
 mod projects;
 mod regions;
+mod settings;
 mod stretch;
 mod upload;
 mod viewer;
@@ -28,7 +29,7 @@ fn App() -> impl IntoView {
             // (`#page-header`) and its messages below it (`#page-banner`), through portals
             <header class="top">
                 <div class="bar">
-                    <a href="/" class="brand">"astro-stacker"</a>
+                    <a href="/" class="brand">"astro-landscape-stacker"</a>
                     <button class="small guide-toggle" class:active=move || guide_open.get()
                         title="The guide in a drawer: the page under it stays as it is, and the guide keeps your place"
                         on:click=move |_| guide_open.update(|o| *o = !*o)>"Guide"</button>

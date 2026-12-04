@@ -1,6 +1,6 @@
 [package]
-name = "astro-stacker-desktop"
-description = "astro-stacker as a desktop app: the server inside a native window (Tauri)"
+name = "astro-landscape-stacker-desktop"
+description = "astro-landscape-stacker as a desktop app: the server inside a native window (Tauri)"
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -11,7 +11,7 @@ license = "AGPL-3.0-or-later"
 [workspace]
 
 [[bin]]
-name = "astro-stacker"
+name = "astro-landscape-stacker"
 path = "src/main.rs"
 
 [build-dependencies]

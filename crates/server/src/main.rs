@@ -1,4 +1,4 @@
-//! astro-stacker web server (see lib.rs). Configuration from the environment: ASTRO_DATA
+//! astro-landscape-stacker web server (see lib.rs). Configuration from the environment: ASTRO_DATA
 //! (default ./data), ASTRO_ADDR (default 0.0.0.0:8080), ASTRO_UI_DIR (the built UI; default
 //! crates/ui/dist when it exists, for development from the repository).
 
@@ -34,7 +34,7 @@ async fn main() -> Result<()> {
     let state = server::start(cfg)?;
     let app = server::app(state);
     let listener = tokio::net::TcpListener::bind(addr).await.with_context(|| format!("binding {addr}"))?;
-    tracing::info!("astro-stacker listening on http://{addr}, data in {}", data_dir.display());
+    tracing::info!("astro-landscape-stacker listening on http://{addr}, data in {}", data_dir.display());
     axum::serve(listener, app).with_graceful_shutdown(shutdown()).await?;
     Ok(())
 }

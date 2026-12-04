@@ -2,7 +2,7 @@
 # Frames and stacks are memory-mapped from the volume (ASTRO_SCRATCH), so Docker Desktop's
 # default 8 GB VM is enough (a batch needs about 4 GB of RAM; see PLAN.md).
 services:
-  astro-stacker:
+  astro-landscape-stacker:
     build:
       context: .
       dockerfile: docker/Dockerfile
@@ -15,3 +15,6 @@ services:
 
 volumes:
   astro-data:
+    # pinned to the name it had before the rename to astro-landscape-stacker (compose names
+    # volumes after the checkout's folder otherwise), so existing projects stay
+    name: astro-stacker_astro-data

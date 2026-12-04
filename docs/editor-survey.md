@@ -2,7 +2,7 @@
 
 Compiled 2026-12-02 to inform M4's controls (PLAN.md): which operations astrophotography
 editors offer, how they are usually controlled, which have source we could learn from, and
-which matter for astro-stacker's nightscapes (a sky over a landscape, not a deep-sky target).
+which matter for astro-landscape-stacker's nightscapes (a sky over a landscape, not a deep-sky target).
 
 The sources are web pages and community forums (listed at the end). Settings and licences
 change between versions, so anything we borrow should be checked against the current
@@ -41,7 +41,7 @@ PCLL/MIT code may too (with notices). Anything else: ideas only.
   live background masks and "reduce background luminosity" steps.
 - **Sequator:** "reduce light pollution", analysing only the sky above its detected horizon,
   with a strength (too strong turns the sky an unnatural colour).
-- **For astro-stacker:** our case is Sequator's: fit the background on the sky region only
+- **For astro-landscape-stacker:** our case is Sequator's: fit the background on the sky region only
   (the matte), never across the horizon. A smooth surface (low-order polynomial or RBF on
   samples) fitted to the starless sky, subtracted (light pollution) or divided (vignetting),
   with a strength slider; it maps onto PLAN's "remove the sky gradient" item. Keep the
@@ -52,7 +52,7 @@ PCLL/MIT code may too (with notices). Anything else: ideas only.
   needs a plate solve); "Remove green noise" (SCNR).
 - **PixInsight:** SPCC (spectrophotometric colour calibration from real star spectra); SCNR.
   Forum debate: after SPCC, SCNR can undo the calibration.
-- **For astro-stacker:** we have white balance (temperature/tint). A "neutral background"
+- **For astro-landscape-stacker:** we have white balance (temperature/tint). A "neutral background"
   button (make the sky background grey from the starless sky) is cheap and common; star-based
   calibration would need a plate solve and is out of scope for now. SCNR (green removal:
   `g = min(g, (r + b) / 2)` style) is a cheap per-region option for airglow/green casts.
@@ -68,7 +68,7 @@ PCLL/MIT code may too (with notices). Anything else: ideas only.
   highlight protection **HP** (SP ≤ HP ≤ 1, default 1). Usually applied in several gentle
   passes; overstretching bloats stars.
 - **JR macros:** tone-stretch macros (they no longer denoise as a side effect).
-- **For astro-stacker:** our display curve is a fixed `asinh(8n)/asinh(8)` after normalising
+- **For astro-landscape-stacker:** our display curve is a fixed `asinh(8n)/asinh(8)` after normalising
   to a measured background and white. Expose it as a "Stretch" section of the global layer:
   black point and stretch factor (ArcsinhStretch-like) first; GHS (D, b, SP, LP, HP) second,
   as the curve family to offer once the basics work. Colour-preserving stretch (stretch the
@@ -88,7 +88,7 @@ PCLL/MIT code may too (with notices). Anything else: ideas only.
 - **Other:** Siril's unclip stars and star resynthesis (repair badly shaped stars); Seti Astro
   Star Stretch (stretch stars-only, boost star colour, remove green); Sequator's "enhance
   star".
-- **For astro-stacker:** we can skip AI star removal for nightscapes: our sky is a stack with
+- **For astro-landscape-stacker:** we can skip AI star removal for nightscapes: our sky is a stack with
   known star positions and sizes (M1's star detection), and a starless sky can be made by
   replacing star discs with a local background estimate (morphological opening or a median
   per star footprint). Then: process the starless sky (gradient, stretch, colour), process the
@@ -104,7 +104,7 @@ PCLL/MIT code may too (with notices). Anything else: ideas only.
 - **NoiseXTerminator controls:** separate strength for high- and low-frequency noise, each for
   intensity and colour (four sliders); AI3 model.
 - **GraXpert:** AI denoise with a 0–1 strength.
-- **For astro-stacker:** stacking already removes most noise. A gentle, per-region denoise
+- **For astro-landscape-stacker:** stacking already removes most noise. A gentle, per-region denoise
   with separate luminance and colour strengths, and a frequency split (fine/coarse), matches
   NoiseXTerminator's controls without AI: e.g. à trous wavelet thresholding (as Siril and
   PixInsight's MLT do). Most useful on the ground (shadow lifts) and on dim sky.
@@ -113,12 +113,12 @@ PCLL/MIT code may too (with notices). Anything else: ideas only.
 - **Siril:** deconvolution; à trous wavelets for detail.
 - **PixInsight:** Deconvolution, MLT; BlurXTerminator with stellar and non-stellar sharpening
   amounts and "correct only" (fix guiding, coma, chromatic aberration without sharpening).
-- **For astro-stacker:** unsharp mask / wavelet detail boost per region (ground texture,
+- **For astro-landscape-stacker:** unsharp mask / wavelet detail boost per region (ground texture,
   Milky Way structure), protected from stars. Deconvolution can wait.
 
 ### 7. Local contrast and HDR
 - **PixInsight:** LocalHistogramEqualization, HDRMultiscaleTransform; **Siril:** wavelets.
-- **For astro-stacker:** a "local contrast" slider (large-radius unsharp mask on luminance,
+- **For astro-landscape-stacker:** a "local contrast" slider (large-radius unsharp mask on luminance,
   i.e. clarity), per region; especially for the Milky Way core against the starless sky.
 
 ### 8. Masks and workflow
@@ -126,7 +126,7 @@ PCLL/MIT code may too (with notices). Anything else: ideas only.
 - **JR macros:** live, non-destructive masks (background, stars), reused by later macros.
 - **Starry Landscape Stacker:** a hand-drawn sky mask; **Sequator:** an automatic horizon.
 - **AstroWizard:** a guided sequence of steps ("spells") instead of a blank toolbox.
-- **For astro-stacker:** our regions already cover masks (live, combinable). Two ideas to
+- **For astro-landscape-stacker:** our regions already cover masks (live, combinable). Two ideas to
   borrow: masks derived from image content inside a layer (a luminance or colour range mask,
   like PixInsight range masks: "only the bright part of this region"), and a guided default
   pipeline (detect regions → neutral background → gradient → stretch → colour → stars) that

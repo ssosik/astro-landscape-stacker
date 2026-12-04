@@ -324,17 +324,20 @@ async fn check_adjust(app: &Router, id: &str) {
         let w: Vec<u8> = what.encode_utf16().flat_map(u16::to_be_bytes).collect();
         b.windows(w.len()).any(|x| x == w)
     };
-    assert!(has(&tif, "sRGB (astro-stacker)"), "the TIFF has the sRGB profile");
+    assert!(has(&tif, "sRGB (astro-landscape-stacker)"), "the TIFF has the sRGB profile");
     let (_, tif_p3) = export("export.tif?space=display-p3").await;
-    assert!(has(&tif_p3, "Display P3 (astro-stacker)"));
+    assert!(has(&tif_p3, "Display P3 (astro-landscape-stacker)"));
     let (_, jpg_p3) = export("export.jpg?space=display-p3").await;
-    assert!(has(&jpg_p3, "Display P3 (astro-stacker)") && jpg_p3.windows(12).any(|x| x == b"ICC_PROFILE\0"));
+    assert!(
+        has(&jpg_p3, "Display P3 (astro-landscape-stacker)")
+            && jpg_p3.windows(12).any(|x| x == b"ICC_PROFILE\0")
+    );
     let (s, c) = call_json(app, "GET", &format!("/api/projects/{id}/color"), None).await;
     assert_eq!(s, StatusCode::OK);
     assert!(c["source"].is_null(), "the test frames are DNGs: sRGB working colours ({c})");
     // the source profile falls back to sRGB
     let (_, tif_src) = export("export.tif?space=source").await;
-    assert!(has(&tif_src, "sRGB (astro-stacker)"));
+    assert!(has(&tif_src, "sRGB (astro-landscape-stacker)"));
     assert_eq!(
         call(app, "GET", &format!("/api/projects/{id}/export/export.tif?space=lab"), Body::empty(), false)
             .await

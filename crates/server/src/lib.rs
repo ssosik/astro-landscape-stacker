@@ -1,4 +1,4 @@
-//! astro-stacker web server: projects, uploads, stacking jobs, tiles for the viewer and
+//! astro-landscape-stacker web server: projects, uploads, stacking jobs, tiles for the viewer and
 //! regions (M3). `main.rs` reads the configuration from the environment.
 
 pub mod adjust;

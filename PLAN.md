@@ -1,4 +1,4 @@
-# astro-stacker: plan
+# astro-landscape-stacker: plan
 
 A self-hosted nightscape stacker with a web UI, running in one Docker container. Upload a
 batch of raw frames, stack them with a star-aligned sky and a separately aligned, sharp
@@ -73,7 +73,7 @@ a composite script and a final PhotoLab pass.
 ## Repository layout
 
 ```
-astro-stacker/
+astro-landscape-stacker/
   Cargo.toml                 workspace
   crates/
     engine/                  pure algorithms on image buffers; no I/O, no async
@@ -966,15 +966,15 @@ Desktop (8.3 GB VM, Linux), batch03b:
   Astro offers one, or an export/import round trip (write a linear 32-bit TIFF, the user
   runs the tool, the app picks up the result). The app would only call software the user
   has installed and licensed (never bundle it); a setting for where it is; the Mac app first.
-- **Rename astro-stacker → astro-landscape-stacker** (user, 2026-12-03): the GitHub repository
-  already has the new name. Everywhere else (about 25 files): the crate and binary names
-  (`astro-stack`, `astro-server`, the desktop app's `astro-stacker`), the UI's title and
-  header, the Docker image, compose and CI files, the README, PLAN and the guide, the
-  library's ICC profile descriptions ("sRGB (astro-stacker)"), and the local folder name
-  (`~/Workspace/astro-stacker`). Care needed: the Mac app's bundle identifier and data folder
-  (`~/Library/Application Support/app.astrostacker.desktop`: move existing projects to the new
-  one on first launch), the browser storage keys (`astro-stacker.advanced`,
-  `astro-stacker.guide-scroll`: read the old ones once), and the Docker data volume name.
+- ~~**Rename to astro-landscape-stacker**~~ Done (user, 2026-12-04): the name everywhere (UI title
+  and header, guide, README, the desktop crate and app, `astro-landscape-stacker.app`, the
+  Docker image's paths, compose service, CI tag, the ICC profiles' descriptions). Kept: the
+  `astro-stack` and `astro-server` programs (they never had the full name). Carried over: the
+  Mac app's identifier is `app.astrolandscapestacker.desktop`, and on first launch it moves the
+  old data folder (`app.astrostacker.desktop`) to the new one; the browser's saved settings are
+  read under their old keys once and saved under the new; the Docker volume keeps its old name
+  (`astro-stacker_astro-data`, pinned in compose.yaml) so its projects stay whatever the
+  checkout's folder is called. Left to the user: the local folder `~/Workspace/astro-stacker`.
 
 ## Risks and open questions
 

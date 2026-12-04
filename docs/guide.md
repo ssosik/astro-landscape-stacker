@@ -1,6 +1,6 @@
-# astro-stacker guide
+# astro-landscape-stacker guide
 
-astro-stacker turns a batch of night-sky frames into one low-noise image. It aligns the sky on
+astro-landscape-stacker turns a batch of night-sky frames into one low-noise image. It aligns the sky on
 the stars and the ground on the horizon separately, joins them with a soft matte, and gives you
 region-based adjustments for finishing. This guide walks through one batch from upload to
 export, then suggests edits to start from.

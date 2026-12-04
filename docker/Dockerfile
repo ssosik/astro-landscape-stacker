@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-# astro-stacker: build the browser UI (wasm, trunk) and the Rust binaries, then copy them into a
+# astro-landscape-stacker: build the browser UI (wasm, trunk) and the Rust binaries, then copy them into a
 # slim runtime image.
 #   docker compose up --build        (from the repository root)
 
@@ -34,12 +34,12 @@ FROM debian:bookworm-slim AS runtime
 RUN useradd --system --uid 10001 --home-dir /data astro \
  && mkdir -p /data/scratch && chown -R astro /data
 COPY --from=build /out/astro-server /out/astro-stack /usr/local/bin/
-COPY --from=ui /ui /usr/local/share/astro-stacker/ui
+COPY --from=ui /ui /usr/local/share/astro-landscape-stacker/ui
 USER astro
 # frames and stacks are memory-mapped from scratch files on the data volume, so the OS can page
 # them out (the server keeps each job's in /data/projects/<id>/cache)
 ENV ASTRO_DATA=/data ASTRO_ADDR=0.0.0.0:8080 ASTRO_SCRATCH=/data/scratch \
-    ASTRO_UI_DIR=/usr/local/share/astro-stacker/ui RUST_LOG=info
+    ASTRO_UI_DIR=/usr/local/share/astro-landscape-stacker/ui RUST_LOG=info
 VOLUME /data
 EXPOSE 8080
 CMD ["astro-server"]

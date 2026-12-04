@@ -1,6 +1,6 @@
 [package]
 name = "api"
-description = "JSON types of the astro-stacker HTTP API, shared by the server and the browser UI"
+description = "JSON types of the astro-landscape-stacker HTTP API, shared by the server and the browser UI"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -21,7 +21,7 @@ use crate::upload::{is_frame, upload_file};
 use crate::viewer::{Gesture, Overlay, Tool, Viewer};
 use crate::{fmt, projects::job_label};
 
-const ADVANCED_KEY: &str = "astro-stacker.advanced";
+const ADVANCED_KEY: &str = "advanced";
 
 /// Whether the panels show their advanced settings (`provide_context` on the project page).
 #[derive(Clone, Copy)]
@@ -663,10 +663,7 @@ fn event_target<T: JsCast>(ev: &leptos::ev::Event) -> T {
 
 /// A flag kept in the browser's local storage (false when unavailable).
 fn load_flag(key: &str) -> bool {
-    web_sys::window()
-        .and_then(|w| w.local_storage().ok().flatten())
-        .and_then(|s| s.get_item(key).ok().flatten())
-        .is_some_and(|v| v == "1")
+    crate::settings::get(key).is_some_and(|v| v == "1")
 }
 
 /// A number input bound to one settings field.
@@ -703,9 +700,7 @@ fn retention_note(p: &Project) -> impl IntoView + use<> {
 }
 
 fn save_flag(key: &str, on: bool) {
-    if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-        let _ = s.set_item(key, if on { "1" } else { "0" });
-    }
+    crate::settings::set(key, if on { "1" } else { "0" });
 }
 
 /// An element of the app's header to mount a portal into (see `main.rs`; the page body if it
