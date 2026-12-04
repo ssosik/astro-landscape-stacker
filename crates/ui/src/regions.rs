@@ -8,6 +8,7 @@ use api::{
     Edit, Fill, Gradient, Grow, GrowParams, Line, MaskView, Mode, NewRegion, Project, Push, RegionKind,
     RegionPatch, RegionRef, RegionSource, Shape, Stroke,
 };
+use leptos::portal::Portal;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
@@ -103,6 +104,8 @@ pub fn RegionsPanel(
     gestures: RwSignal<Option<Gesture>>,
     /// How regions are drawn over the image (chosen above the image).
     show: RwSignal<Draw>,
+    /// Where the tools go: a toolbar over the image (the panel itself is in the side panel).
+    toolbar: web_sys::Element,
 ) -> impl IntoView {
     let hidden = RwSignal::new(HashSet::<String>::new());
     let selected = RwSignal::new(None::<String>);
@@ -441,7 +444,9 @@ pub fn RegionsPanel(
 
     let row_base = base.clone();
     view! {
-        <div class="regions">
+        // the tools: a toolbar over the image
+        <Portal mount=toolbar>
+            <div class="regions-tools">
             <div class="row brush-tools">
                 <span class="muted small">"Tool:"</span>
                 {[(Tool::Pan, "Pan", "Drag moves the image"),
@@ -590,6 +595,9 @@ pub fn RegionsPanel(
                     </label>
                 </Show>
             </div>
+            </div>
+        </Portal>
+        <div class="regions">
             <div class="row brush-tools" style:display=move || show_if(combine_with.get().is_some())>
                 <span class="muted small" title="Combine the selected region with another region's mask; kept up to date when that region changes">"Combine with"</span>
                 <select on:change=move |ev| combine_with.set(Some(event_target_value(&ev)).filter(|v| !v.is_empty()))

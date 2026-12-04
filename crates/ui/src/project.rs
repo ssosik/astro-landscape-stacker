@@ -553,6 +553,16 @@ pub fn ProjectPage() -> impl IntoView {
                 <summary>{move || format!("Log ({} lines)", log.with(Vec::len))}</summary>
                 <pre class="log">{move || log.get().join("\n")}</pre>
             </details>
+            <Show when=move || outputs.with(|o| !o.is_empty())>
+                <div class="row small">
+                    "Download: "
+                    {move || outputs.get().into_iter().map(|o| view! {
+                        <a href=format!("/api/projects/{}/outputs/{}", id(), o.name) download="">
+                            {format!("{} ({})", o.name, fmt::bytes(o.size))}
+                        </a>
+                    }).collect_view()}
+                </div>
+            </Show>
         </details>
         </details>
 
@@ -562,6 +572,9 @@ pub fn ProjectPage() -> impl IntoView {
         // the view and drop the viewer's pending requests)
         {move || done.get().map(|(pid, version)| {
             let pid2 = pid.clone();
+            // the region tools' toolbar over the image (the regions panel renders into it)
+            let toolbar = document().create_element("div").expect("a toolbar element");
+            toolbar.set_class_name("viewer-toolbar");
             view! {
             <section class="card result">
                 <h2>"Result"</h2>
@@ -579,19 +592,8 @@ pub fn ProjectPage() -> impl IntoView {
                                 <button class="small" class:active=move || region_show.get() == m on:click=move |_| region_show.set(m)>{m.label()}</button>
                             }).collect_view()}
                         </div>
-                        <Viewer pid=pid.clone() version overlays tool=viewer_tool on_gesture canvas preview adjusted crop_frame=frame/>
-                        <div class="row small">
-                            "Download: "
-                            {move || outputs.get().into_iter().map(|o| view! {
-                                <a href=format!("/api/projects/{}/outputs/{}", pid, o.name) download="">
-                                    {format!("{} ({})", o.name, fmt::bytes(o.size))}
-                                </a>
-                            }).collect_view()}
-                        </div>
-                        <details class="regions-box" open>
-                            <summary><h3 class="inline">"Regions"</h3><span class="muted small">" and the tools to edit them"</span></summary>
-                            <RegionsPanel pid=pid2.clone() project error overlays tool gestures show=region_show/>
-                        </details>
+                        <Viewer pid=pid.clone() version overlays tool=viewer_tool on_gesture canvas preview adjusted crop_frame=frame
+                            overlay=toolbar.clone()/>
                     </div>
                     <aside class="result-side">
                         <button class="small side-toggle"
@@ -599,6 +601,10 @@ pub fn ProjectPage() -> impl IntoView {
                             on:click=move |_| toggle_side()>
                             {move || if side_open.get() { "▶" } else { "◀ Adjustments" }}
                         </button>
+                        <details class="regions-box" open>
+                            <summary><h3 class="inline">"Regions"</h3></summary>
+                            <RegionsPanel pid=pid2.clone() project error overlays tool gestures show=region_show toolbar/>
+                        </details>
                         <FramingPanel pid=pid2.clone() project error tool=frame_tool gestures=frame_gestures frame/>
                         <AdjustPanel pid=pid2 project error canvas preview adjusted/>
                     </aside>

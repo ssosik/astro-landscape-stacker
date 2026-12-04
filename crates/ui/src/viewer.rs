@@ -93,7 +93,16 @@ pub fn Viewer(
     /// The export's crop, as corners in image pixels: drawn as a frame, the outside darkened.
     #[prop(into)]
     crop_frame: Signal<Option<[[f32; 2]; 4]>>,
+    /// Shown over the top of the image (a toolbar), outside the image's own pointer handling.
+    #[prop(optional)]
+    overlay: Option<web_sys::Element>,
 ) -> impl IntoView {
+    let area = NodeRef::<leptos::html::Div>::new();
+    if let Some(o) = overlay {
+        area.on_load(move |a| {
+            let _ = a.append_child(&o);
+        });
+    }
     let layer = RwSignal::new("result".to_string());
     let info = RwSignal::new(None::<PyramidInfo>);
     let view = RwSignal::new(None::<View>);
@@ -518,6 +527,7 @@ pub fn Viewer(
             <button disabled=move || exposure.get() == 0.0 && contrast.get() == 1.0
                 on:click=move |_| { exposure.set(0.0); contrast.set(1.0); }>"Reset"</button>
         </div>
+        <div class="viewer-area" node_ref=area>
         <div class="viewer" node_ref=frame class:dragging=move || drag.get().is_some()
             class:painting=move || paint().is_some()
             class:picking=move || matches!(tool.get(), Some(Tool::Click | Tool::Drag { .. } | Tool::Box | Tool::Polyline))
@@ -562,6 +572,7 @@ pub fn Viewer(
                 }),
                 _ => None,
             }}
+        </div>
         </div>
     }
 }

@@ -215,3 +215,41 @@ svg.curve .pt { fill: var(--accent, #7aa2ff); stroke: #0e1118; stroke-width: 1.5
 /* the Stack section inside Frames */
 details.sub.stack { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 8px; }
 details.sub.stack > summary h2 { font-size: 1.05rem; }
+
+/* the editor layout: the Result fills the window under the header; the image takes the left
+   column's whole height and never scrolls; the region tools float over its top edge; the right
+   panel (regions, straighten, adjustments) scrolls on its own */
+.result { display: flex; flex-direction: column; height: calc(100vh - var(--header-h) - 24px); min-height: 520px; }
+.result > h2 { margin: 0 0 8px; }
+.result .result-grid { flex: 1; min-height: 0; align-items: stretch; }
+.result .result-main { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.result .result-side { position: static; max-height: none; height: 100%; min-height: 0; overflow-y: auto; }
+.viewer-area { position: relative; flex: 1; min-height: 0; display: flex; }
+.viewer-area > .viewer { flex: 1; height: auto; min-height: 0; }
+.viewer-toolbar { position: absolute; top: 8px; left: 8px; right: 8px; z-index: 5; pointer-events: none; }
+.viewer-toolbar .regions-tools { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.viewer-toolbar .row.brush-tools { pointer-events: auto; background: rgba(11, 13, 18, 0.82); border: 1px solid var(--line);
+  border-radius: 8px; padding: 4px 6px; flex-wrap: wrap; gap: 4px; max-width: 100%; backdrop-filter: blur(4px); }
+.viewer-toolbar .row.brush-tools:empty { display: none; }
+.viewer-toolbar button { padding: 3px 9px; font-size: 0.85rem; }
+.result-side .regions-box { margin: 0 0 12px; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+.result-side .regions-table { width: 100%; }
+.result-side .regions-table input[type=text] { width: 100%; min-width: 0; }
+/* folded side panel: only the toggle strip */
+.result-grid.side-closed .result-side > *:not(.side-toggle) { display: none; }
+@media (max-width: 1000px) {
+  .result { height: auto; }
+  .viewer-area { flex: none; height: 70vh; min-height: 360px; }
+}
+
+/* the regions table in the narrow side panel: each region on two lines (name, Mask and Remove;
+   then its state), the section's own heading only once */
+.result-side .regions h3 { display: none; }
+.result-side .regions-table, .result-side .regions-table tbody { display: block; }
+.result-side .regions-table tr { display: grid; grid-template-columns: 20px 28px minmax(0, 1fr) auto auto;
+  align-items: center; gap: 2px 6px; padding: 4px 0; border-bottom: 1px solid var(--line); }
+.result-side .regions-table tr.head { display: flex; border-bottom: none; }
+.result-side .regions-table td { padding: 0; }
+.result-side .regions-table tr:not(.head) td:nth-child(4) { grid-column: 3 / 6; grid-row: 2; font-size: 0.78rem; }
+.result-side .regions-table input[type=color] { width: 26px; height: 22px; padding: 0; }
+.result-side .regions-table button { padding: 2px 8px; font-size: 0.8rem; }

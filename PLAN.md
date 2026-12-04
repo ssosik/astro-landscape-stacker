@@ -932,6 +932,13 @@ Desktop (8.3 GB VM, Linux), batch03b:
      Downloads: name" (or a failure) in the window.
   5. The loopback port is open to other local processes: add a per-launch token the page
      must send, before sharing the app.
+- ~~**Pinned header and image (editor layout)**~~ Done (user, 2026-12-03): the window's header
+  is pinned and holds the project's name, state and Delete (the error banner under it, both
+  through portals); Stack moved inside Frames (its downloads too); the Result fills the
+  window under the header: the image takes the left column's whole height, the region tools
+  float over its top edge (a portal into a toolbar element the viewer hosts outside its own
+  pointer handling), and the right panel (Regions, Straighten & crop, Adjustments) scrolls on
+  its own. Below 1000 px wide: one column as before.
 - **Fine controls on the sliders** (user, 2026-12-03): finer, more precise adjustment than
   dragging a slider allows. To confirm with the user; likely: type an exact value, nudge with
   the arrow keys (Shift for bigger steps, Alt for smaller), a slower drag with a modifier key,
