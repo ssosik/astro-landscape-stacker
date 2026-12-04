@@ -944,6 +944,11 @@ Desktop (8.3 GB VM, Linux), batch03b:
   controls sit over the image's top right; the regions' Show buttons are at the top of the
   Regions section; opening a region's layer in Adjustments selects that region for the tools,
   and the selected region is drawn strongest (Tint 0.45 vs 0.15, Outline 1 vs 0.35).
+- ~~**Guide drawer, full-screen image**~~ Done (user, 2026-12-03): **Guide** opens the guide in
+  a drawer over the page (the project under it keeps its zoom, tabs and selection; the guide
+  keeps its place, also across restarts; contents links scroll the drawer; Esc closes); `/guide`
+  stays as a page. **⛶** over the image: the image area fills the window (and the screen where
+  the webview allows the Fullscreen API), refitted; Esc or the button leaves.
 - **Fine controls on the sliders** (user, 2026-12-03): finer, more precise adjustment than
   dragging a slider allows. To confirm with the user; likely: type an exact value, nudge with
   the arrow keys (Shift for bigger steps, Alt for smaller), a slower drag with a modifier key,

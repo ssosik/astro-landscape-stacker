@@ -7,6 +7,81 @@ use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd};
 /// The guide's Markdown (the same file as in the repository).
 const GUIDE: &str = include_str!("../../../docs/guide.md");
 
+/// Where the reader was in the guide (scroll offset), kept in this browser.
+const SCROLL_KEY: &str = "astro-stacker.guide-scroll";
+
+/// The guide in a drawer over the right of the window: the page under it (a project, with its
+/// zoom, tabs and selection) stays as it is, and the guide keeps its place between openings
+/// (and across restarts: the scroll offset is kept in this browser). Its contents links scroll
+/// within the drawer; Escape closes it.
+#[component]
+pub fn GuideDrawer(open: RwSignal<bool>) -> impl IntoView {
+    let html = to_html(GUIDE);
+    let body = NodeRef::<leptos::html::Div>::new();
+    let restored = StoredValue::new(false);
+    // back to where the reader was, the first time it opens
+    Effect::new(move |_| {
+        if !open.get() || restored.get_value() {
+            return;
+        }
+        restored.set_value(true);
+        let saved =
+            storage().and_then(|s| s.get_item(SCROLL_KEY).ok().flatten()).and_then(|v| v.parse::<i32>().ok());
+        if let Some(top) = saved {
+            request_animation_frame(move || {
+                if let Some(b) = body.get_untracked() {
+                    b.set_scroll_top(top);
+                }
+            });
+        }
+    });
+    let keys = window_event_listener(leptos::ev::keydown, move |ev| {
+        if ev.key() == "Escape" && open.get_untracked() {
+            open.set(false);
+        }
+    });
+    on_cleanup(move || keys.remove());
+    let on_scroll = move |_| {
+        if let (Some(b), Some(s)) = (body.get_untracked(), storage()) {
+            let _ = s.set_item(SCROLL_KEY, &b.scroll_top().to_string());
+        }
+    };
+    // contents links: scroll the drawer, don't navigate the page under it
+    let on_click = move |ev: leptos::ev::MouseEvent| {
+        use wasm_bindgen::JsCast;
+        let Some(a) = ev
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+            .and_then(|e| e.closest("a").ok().flatten())
+        else {
+            return;
+        };
+        let Some(href) = a.get_attribute("href") else { return };
+        if let Some(id) = href.strip_prefix('#') {
+            ev.prevent_default();
+            // within the drawer (the /guide page has the same ids)
+            let target =
+                body.get_untracked().and_then(|b| b.query_selector(&format!("[id='{id}']")).ok().flatten());
+            if let Some(target) = target {
+                target.scroll_into_view();
+            }
+        }
+    };
+    view! {
+        <aside class="guide-drawer" style:display=move || if open.get() { "flex" } else { "none" }>
+            <div class="guide-drawer-bar row">
+                <strong>"Guide"</strong>
+                <span class="spacer"></span>
+                <a class="small" href="/guide" on:click=move |_| open.set(false) title="The guide as a page of its own">"Open as a page"</a>
+                <button class="small" on:click=move |_| open.set(false) title="Close (Escape); the guide keeps your place">"Close"</button>
+            </div>
+            <div class="guide-drawer-body" node_ref=body on:scroll=on_scroll>
+                <article class="guide" inner_html=html on:click=on_click></article>
+            </div>
+        </aside>
+    }
+}
+
 #[component]
 pub fn GuidePage() -> impl IntoView {
     let html = to_html(GUIDE);
@@ -22,6 +97,10 @@ fn slug(text: &str) -> String {
             _ => None,
         })
         .collect()
+}
+
+fn storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok().flatten()
 }
 
 fn to_html(md: &str) -> String {

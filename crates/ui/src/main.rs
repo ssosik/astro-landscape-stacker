@@ -21,6 +21,7 @@ use leptos_router::path;
 
 #[component]
 fn App() -> impl IntoView {
+    let guide_open = RwSignal::new(false);
     view! {
         <Router>
             // pinned to the top of the window; a page puts its own controls in the row
@@ -28,7 +29,9 @@ fn App() -> impl IntoView {
             <header class="top">
                 <div class="bar">
                     <a href="/" class="brand">"astro-stacker"</a>
-                    <a href="/guide" class="small">"Guide"</a>
+                    <button class="small guide-toggle" class:active=move || guide_open.get()
+                        title="The guide in a drawer: the page under it stays as it is, and the guide keeps your place"
+                        on:click=move |_| guide_open.update(|o| *o = !*o)>"Guide"</button>
                     <div id="page-header" class="page-header"></div>
                     // AGPL-3.0 section 13: users of the hosted app get a link to its source
                     <a class="source muted small" href="https://github.com/ssosik/astro-landscape-stacker"
@@ -43,6 +46,7 @@ fn App() -> impl IntoView {
                     <Route path=path!("/guide") view=guide::GuidePage/>
                 </Routes>
             </main>
+            <guide::GuideDrawer open=guide_open/>
         </Router>
     }
 }

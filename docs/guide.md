@@ -79,7 +79,11 @@ were used for the ground.
 The viewer opens on the **Result**, which fills the window: the image on the left (it stays
 put), the region tools over its top edge, the zoom over its top right, and the Regions,
 Straighten & crop and Adjustments panels on the right. Scroll over the image to zoom, drag to
-pan; **Fit** shows the whole image and **1:1** one image pixel per screen pixel. **View only** switches to the parts of the stack:
+pan; **Fit** shows the whole image and **1:1** one image pixel per screen pixel; **⛶** shows
+the image alone, filling the window (or the screen; **Esc** leaves).
+
+**Guide** (in the bar at the top) opens this guide in a drawer over the page: the project
+under it stays as it is, and the guide reopens where you left it. **View only** switches to the parts of the stack:
 
 - **Sky layer** and **Ground layer**: the two stacks before they are joined.
 - **Matte**: how much of each pixel is sky (white) or ground (black). Grey is partly both:

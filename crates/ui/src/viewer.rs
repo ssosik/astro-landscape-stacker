@@ -206,6 +206,51 @@ pub fn Viewer(
     });
     on_cleanup(move || resize.remove());
 
+    // full screen: the image area fills the window (and the screen, where the browser allows
+    // it); Esc or the button leaves; the image is refitted either way
+    let full = RwSignal::new(false);
+    let refit_soon = move || {
+        request_animation_frame(fit);
+    };
+    let toggle_full = move || {
+        let on = !full.get_untracked();
+        full.set(on);
+        if on {
+            if let Some(a) = area.get_untracked() {
+                let _ = a.request_fullscreen(); // not every webview allows it: the window then
+            }
+        } else if document().fullscreen_element().is_some() {
+            document().exit_fullscreen();
+        }
+        refit_soon();
+    };
+    let keys = window_event_listener(leptos::ev::keydown, move |ev| {
+        if ev.key() == "Escape" && full.get_untracked() {
+            full.set(false);
+            refit_soon();
+        }
+    });
+    on_cleanup(move || keys.remove());
+    // the browser left full screen by itself (its own Esc): follow
+    let fs_change = {
+        use wasm_bindgen::JsCast;
+        let cb = wasm_bindgen::closure::Closure::<dyn Fn()>::new(move || {
+            if document().fullscreen_element().is_none() && full.get_untracked() {
+                full.set(false);
+                refit_soon();
+            }
+        });
+        let _ = document().add_event_listener_with_callback("fullscreenchange", cb.as_ref().unchecked_ref());
+        StoredValue::new_local(cb)
+    };
+    on_cleanup(move || {
+        use wasm_bindgen::JsCast;
+        fs_change.with_value(|cb| {
+            let _ = document()
+                .remove_event_listener_with_callback("fullscreenchange", cb.as_ref().unchecked_ref());
+        });
+    });
+
     {
         let pid = pid.clone();
         Effect::new(move |_| {
@@ -521,7 +566,7 @@ pub fn Viewer(
             <button disabled=move || exposure.get() == 0.0 && contrast.get() == 1.0
                 on:click=move |_| { exposure.set(0.0); contrast.set(1.0); }>"Reset"</button>
         </div>
-        <div class="viewer-area" node_ref=area>
+        <div class="viewer-area" node_ref=area class:maximized=move || full.get()>
         // zoom, over the image's top right (beside, not inside, its pointer handling)
         <div class="viewer-zoom">
             <button on:click=move |_| fit() title="Fit the image to the view">"Fit"</button>
@@ -529,6 +574,10 @@ pub fn Viewer(
             <button on:click=move |_| { let (vw, vh) = size.get_untracked(); zoom(1.5, vw / 2.0, vh / 2.0) } title="Zoom in">"+"</button>
             <button on:click=move |_| { let (vw, vh) = size.get_untracked(); zoom(1.0 / 1.5, vw / 2.0, vh / 2.0) } title="Zoom out">"−"</button>
             <span class="small">{move || view.get().map(|v| format!("{:.0}%", v.scale * 100.0))}</span>
+            <button class:active=move || full.get() on:click=move |_| toggle_full()
+                title=move || if full.get() { "Leave full screen (Esc)" } else { "Full screen: the image alone, filling the window (Esc leaves)" }>
+                {move || if full.get() { "⤡" } else { "⛶" }}
+            </button>
         </div>
         <div class="viewer" node_ref=frame class:dragging=move || drag.get().is_some()
             class:painting=move || paint().is_some()
