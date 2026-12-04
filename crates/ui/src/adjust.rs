@@ -58,6 +58,8 @@ pub fn AdjustPanel(
     preview: RwSignal<Option<(usize, usize)>>,
     /// The query for server-rendered adjusted tiles, when the saved layers match what's shown.
     adjusted: RwSignal<Option<String>>,
+    /// The region the region tools edit: picking a layer of a region selects it.
+    selected_region: RwSignal<Option<String>>,
 ) -> impl IntoView {
     let layers =
         RwSignal::new(project.with_untracked(|p| p.as_ref().map(|p| p.adjust.clone()).unwrap_or_default()));
@@ -497,6 +499,15 @@ pub fn AdjustPanel(
     let new_region = RwSignal::new(String::new());
     // the open tab: a layer's id, or `None` for the stretch
     let tab = RwSignal::new(None::<String>);
+    // the open tab's region becomes the one the region tools edit (and is drawn strongest)
+    Effect::new(move |_| {
+        let Some(id) = tab.get() else { return };
+        let region =
+            layers.with_untracked(|ls| ls.iter().find(|l| l.id == id).and_then(|l| l.region.clone()));
+        if let Some(r) = region {
+            selected_region.set(Some(r));
+        }
+    });
     // a removed region takes its layers with it (the server drops them too); show the stretch
     // if the open tab was one of them
     Effect::new(move |_| {

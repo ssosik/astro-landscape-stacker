@@ -40,7 +40,8 @@ export, then suggests edits to start from.
 
 1. On **Projects**, type a name (one project per batch, e.g. "Lake, 11 Sep, batch 3") and
    click **New project**.
-2. Under **Frames**, click **Add files…** or **Add a folder…**, or drop files on the section.
+2. Open **Frames** (in the bar at the top, next to the project's name), click **Add files…**
+   or **Add a folder…**, or drop files on it.
    Uploads go in 16 MB pieces; if one is interrupted, add the same files again and it resumes.
 3. The table lists each frame's time, exposure, ISO, aperture and focal length. Untick
    **Stack this frame** to leave a frame out (a test shot, a bumped frame).
@@ -55,7 +56,8 @@ changed or deleted, and you can restack any time; **Use uploads instead** switch
 
 ## Stack
 
-Click **Stack**. The log shows each stage; a batch of 8 full-size frames takes about a minute.
+**Stack** is inside **Frames** (in the bar at the top). Click **Stack**. The log shows each
+stage; a batch of 8 full-size frames takes about a minute.
 The defaults under **Settings** suit most batches:
 
 | Setting | Default | What it does |
@@ -74,8 +76,10 @@ were used for the ground.
 
 ## Look at the result
 
-The viewer opens on the **Result**. Scroll to zoom, drag to pan; **Fit** shows the whole image
-and **1:1** one image pixel per screen pixel. **View only** switches to the parts of the stack:
+The viewer opens on the **Result**, which fills the window: the image on the left (it stays
+put), the region tools over its top edge, the zoom over its top right, and the Regions,
+Straighten & crop and Adjustments panels on the right. Scroll over the image to zoom, drag to
+pan; **Fit** shows the whole image and **1:1** one image pixel per screen pixel. **View only** switches to the parts of the stack:
 
 - **Sky layer** and **Ground layer**: the two stacks before they are joined.
 - **Matte**: how much of each pixel is sky (white) or ground (black). Grey is partly both:
@@ -119,8 +123,10 @@ layer it gives Trees a layer with the Sky layer's settings (see the
 Detected regions are detected again after every new stack. Each region's row has **Show**,
 its colour, its mask as a PNG, and **Remove**; "✎ N edits" marks hand edits. **Show all**
 toggles every region; **Download all masks** gets a ZIP. How regions are drawn over the image
-is chosen above the image, at the right: **Regions: Tint**, **Outline**, **Solo** (only the
-selected region, the rest darkened) or **Hidden**.
+is chosen at the top of the Regions section: **Show: Tint**, **Outline**, **Solo** (only the
+selected region, the rest darkened) or **Hidden**. The selected region is drawn strongest, the
+others faintly. Opening a region's layer under **Adjustments** selects that region, so the
+tools then edit it.
 
 A new region gets an adjustment layer (its own tab) at once, and removing a region removes its
 layers.

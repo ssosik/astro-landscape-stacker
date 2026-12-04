@@ -505,12 +505,6 @@ pub fn Viewer(
                     {layer_label(l)}
                 </button>
             }).collect_view()}
-            <span class="spacer"></span>
-            <button on:click=move |_| fit() title="Fit the image to the view">"Fit"</button>
-            <button on:click=move |_| { let (vw, vh) = size.get_untracked(); let s = view.get_untracked().map_or(1.0, |v| v.scale); zoom(1.0 / s, vw / 2.0, vh / 2.0) } title="One image pixel per screen pixel">"1:1"</button>
-            <button on:click=move |_| { let (vw, vh) = size.get_untracked(); zoom(1.5, vw / 2.0, vh / 2.0) }>"+"</button>
-            <button on:click=move |_| { let (vw, vh) = size.get_untracked(); zoom(1.0 / 1.5, vw / 2.0, vh / 2.0) }>"−"</button>
-            <span class="muted small">{move || view.get().map(|v| format!("{:.0}%", v.scale * 100.0))}</span>
         </div>
         <div class="viewer-bar row small">
             <span class="muted">"View only:"</span>
@@ -528,6 +522,14 @@ pub fn Viewer(
                 on:click=move |_| { exposure.set(0.0); contrast.set(1.0); }>"Reset"</button>
         </div>
         <div class="viewer-area" node_ref=area>
+        // zoom, over the image's top right (beside, not inside, its pointer handling)
+        <div class="viewer-zoom">
+            <button on:click=move |_| fit() title="Fit the image to the view">"Fit"</button>
+            <button on:click=move |_| { let (vw, vh) = size.get_untracked(); let s = view.get_untracked().map_or(1.0, |v| v.scale); zoom(1.0 / s, vw / 2.0, vh / 2.0) } title="One image pixel per screen pixel">"1:1"</button>
+            <button on:click=move |_| { let (vw, vh) = size.get_untracked(); zoom(1.5, vw / 2.0, vh / 2.0) } title="Zoom in">"+"</button>
+            <button on:click=move |_| { let (vw, vh) = size.get_untracked(); zoom(1.0 / 1.5, vw / 2.0, vh / 2.0) } title="Zoom out">"−"</button>
+            <span class="small">{move || view.get().map(|v| format!("{:.0}%", v.scale * 100.0))}</span>
+        </div>
         <div class="viewer" node_ref=frame class:dragging=move || drag.get().is_some()
             class:painting=move || paint().is_some()
             class:picking=move || matches!(tool.get(), Some(Tool::Click | Tool::Drag { .. } | Tool::Box | Tool::Polyline))

@@ -273,8 +273,10 @@ pub fn ProjectPage() -> impl IntoView {
 
     // regions drawn over the viewer (set by the regions panel)
     let overlays = RwSignal::new(Vec::<Overlay>::new());
-    // how regions are drawn over the image
+    // how regions are drawn over the image, and the region the tools edit (picked in the regions
+    // table, or by choosing its layer in Adjustments)
     let region_show = RwSignal::new(Draw::Tint);
+    let selected_region = RwSignal::new(None::<String>);
     // the advanced settings, shown or not (remembered in this browser); the panels read it
     let advanced = RwSignal::new(load_flag(ADVANCED_KEY));
     Effect::new(move |_| save_flag(ADVANCED_KEY, advanced.get()));
@@ -453,6 +455,7 @@ pub fn ProjectPage() -> impl IntoView {
                     <h1 class="page-title" title=p.name.clone()>{p.name.clone()}</h1>
                     <span class=format!("badge {cls}")>{label}</span>
                     <span class="spacer"></span>
+                    <span class="page-actions">
                     <Show when=move || confirm_delete.get()
                         fallback=move || view! {
                             <button class="danger small" on:click=move |_| confirm_delete.set(true) disabled=busy>"Delete project"</button>
@@ -467,6 +470,7 @@ pub fn ProjectPage() -> impl IntoView {
                             <button class="small" on:click=move |_| confirm_delete.set(false)>"Cancel"</button>
                         </span>
                     </Show>
+                    </span>
                 }
             })}
         </Portal>
@@ -478,8 +482,9 @@ pub fn ProjectPage() -> impl IntoView {
             </Show>
         </Portal>
 
-        // ---- frames
-        <details class="card" prop:open=move || frames_open.get()
+        // ---- frames (with Stack inside): a menu in the header, right of the state badge
+        <Portal mount=slot("page-header")>
+        <details class="frames-menu" prop:open=move || frames_open.get()
             on:toggle=move |ev| frames_open.set(event_target::<web_sys::HtmlDetailsElement>(&ev).open())
             on:dragover=|ev: leptos::ev::DragEvent| ev.prevent_default() on:drop=on_drop>
             <summary>
@@ -489,6 +494,7 @@ pub fn ProjectPage() -> impl IntoView {
                     format!(" {n} frame{} · {}", if n == 1 { "" } else { "s" }, fmt::bytes(f.iter().map(|x| x.size).sum()))
                 })}{move || project.get().map(|p| format!(" · {}", job_label(&p).1))}</span>
             </summary>
+            <div class="frames-panel">
             {move || project.get().map(|p| retention_note(&p))}
             {move || project.with(|p| p.as_ref().and_then(|p| p.source.clone())).map(|src| view! {
                 <div class="row small source">
@@ -564,7 +570,9 @@ pub fn ProjectPage() -> impl IntoView {
                 </div>
             </Show>
         </details>
+        </div>
         </details>
+        </Portal>
 
 
         // ---- result
@@ -586,11 +594,6 @@ pub fn ProjectPage() -> impl IntoView {
                                     on:change=move |ev| advanced.set(event_target_checked(&ev))/>
                                 " Advanced settings"
                             </label>
-                            <span class="spacer"></span>
-                            <span class="muted" title="How the regions are drawn over the image">"Regions:"</span>
-                            {Draw::ALL.iter().map(|&m| view! {
-                                <button class="small" class:active=move || region_show.get() == m on:click=move |_| region_show.set(m)>{m.label()}</button>
-                            }).collect_view()}
                         </div>
                         <Viewer pid=pid.clone() version overlays tool=viewer_tool on_gesture canvas preview adjusted crop_frame=frame
                             overlay=toolbar.clone()/>
@@ -603,10 +606,10 @@ pub fn ProjectPage() -> impl IntoView {
                         </button>
                         <details class="regions-box" open>
                             <summary><h3 class="inline">"Regions"</h3></summary>
-                            <RegionsPanel pid=pid2.clone() project error overlays tool gestures show=region_show toolbar/>
+                            <RegionsPanel pid=pid2.clone() project error overlays tool gestures show=region_show toolbar selected=selected_region/>
                         </details>
                         <FramingPanel pid=pid2.clone() project error tool=frame_tool gestures=frame_gestures frame/>
-                        <AdjustPanel pid=pid2 project error canvas preview adjusted/>
+                        <AdjustPanel pid=pid2 project error canvas preview adjusted selected_region/>
                     </aside>
                 </div>
             </section>

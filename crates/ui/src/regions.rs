@@ -106,9 +106,10 @@ pub fn RegionsPanel(
     show: RwSignal<Draw>,
     /// Where the tools go: a toolbar over the image (the panel itself is in the side panel).
     toolbar: web_sys::Element,
+    /// The region the tools edit (also chosen by picking its layer in Adjustments).
+    selected: RwSignal<Option<String>>,
 ) -> impl IntoView {
     let hidden = RwSignal::new(HashSet::<String>::new());
-    let selected = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
     let regions =
         Memo::new(move |_| project.with(|p| p.as_ref().map(|p| p.regions.clone()).unwrap_or_default()));
@@ -136,7 +137,13 @@ pub fn RegionsPanel(
                 .map(|r| Overlay {
                     rid: r.id.clone(),
                     color: r.color.clone(),
-                    opacity: if mode == Draw::Tint { 0.45 } else { 1.0 },
+                    // the selected region strongest, the others faint
+                    opacity: match (mode == Draw::Tint, sel.as_ref() == Some(&r.id) || sel.is_none()) {
+                        (true, true) => 0.45,
+                        (true, false) => 0.15,
+                        (false, true) => 1.0,
+                        (false, false) => 0.35,
+                    },
                     view: if mode == Draw::Tint { MaskView::Inside } else { MaskView::Edge },
                     version: r.version,
                 })
@@ -598,6 +605,12 @@ pub fn RegionsPanel(
             </div>
         </Portal>
         <div class="regions">
+            <div class="row small region-show">
+                <span class="muted" title="How the regions are drawn over the image; the selected region is drawn strongest">"Show:"</span>
+                {Draw::ALL.iter().map(|&m| view! {
+                    <button class="small" class:active=move || show.get() == m on:click=move |_| show.set(m)>{m.label()}</button>
+                }).collect_view()}
+            </div>
             <div class="row brush-tools" style:display=move || show_if(combine_with.get().is_some())>
                 <span class="muted small" title="Combine the selected region with another region's mask; kept up to date when that region changes">"Combine with"</span>
                 <select on:change=move |ev| combine_with.set(Some(event_target_value(&ev)).filter(|v| !v.is_empty()))

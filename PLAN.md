@@ -939,6 +939,11 @@ Desktop (8.3 GB VM, Linux), batch03b:
   float over its top edge (a portal into a toolbar element the viewer hosts outside its own
   pointer handling), and the right panel (Regions, Straighten & crop, Adjustments) scrolls on
   its own. Below 1000 px wide: one column as before.
+- ~~**Header and panel tweaks**~~ Done (user, 2026-12-03): the Frames section (with Stack) is
+  a menu in the header right of the state badge, its contents a drop-down panel; the zoom
+  controls sit over the image's top right; the regions' Show buttons are at the top of the
+  Regions section; opening a region's layer in Adjustments selects that region for the tools,
+  and the selected region is drawn strongest (Tint 0.45 vs 0.15, Outline 1 vs 0.35).
 - **Fine controls on the sliders** (user, 2026-12-03): finer, more precise adjustment than
   dragging a slider allows. To confirm with the user; likely: type an exact value, nudge with
   the arrow keys (Shift for bigger steps, Alt for smaller), a slower drag with a modifier key,

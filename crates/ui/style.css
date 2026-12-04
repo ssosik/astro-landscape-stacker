@@ -253,3 +253,29 @@ details.sub.stack > summary h2 { font-size: 1.05rem; }
 .result-side .regions-table tr:not(.head) td:nth-child(4) { grid-column: 3 / 6; grid-row: 2; font-size: 0.78rem; }
 .result-side .regions-table input[type=color] { width: 26px; height: 22px; padding: 0; }
 .result-side .regions-table button { padding: 2px 8px; font-size: 0.8rem; }
+
+/* zoom controls over the image's top right; the region toolbar keeps clear of them */
+.viewer-zoom { position: absolute; top: 8px; right: 8px; z-index: 6; display: flex; align-items: center; gap: 4px;
+  background: rgba(11, 13, 18, 0.82); border: 1px solid var(--line); border-radius: 8px; padding: 4px 6px; backdrop-filter: blur(4px); }
+.viewer-zoom button { padding: 3px 9px; font-size: 0.85rem; }
+.viewer-zoom span { min-width: 3.2em; text-align: right; color: var(--muted); }
+.viewer-toolbar { right: 230px; }
+@media (max-width: 1000px) { .viewer-toolbar { right: 8px; top: 52px; } }
+
+/* the header row's order: name, state, the Frames menu, then Delete at the right */
+.page-header .page-title { order: 1; }
+.page-header .badge { order: 2; }
+.page-header .frames-menu { order: 3; }
+.page-header .spacer { order: 4; }
+.page-header .page-actions { order: 5; display: flex; align-items: center; }
+/* the Frames menu: its summary in the row, its contents a panel dropping down under the header */
+.frames-menu { position: relative; }
+.frames-menu > summary { cursor: pointer; list-style: none; padding: 3px 10px; border: 1px solid var(--line);
+  border-radius: 6px; font-size: 0.85rem; white-space: nowrap; }
+.frames-menu > summary::-webkit-details-marker { display: none; }
+.frames-menu > summary h2 { display: inline; font-size: 0.85rem; margin: 0; }
+.frames-menu[open] > summary { background: var(--panel); }
+.frames-menu[open] { z-index: 60; }
+.frames-panel { position: absolute; top: calc(100% + 10px); left: 0; width: min(980px, 92vw);
+  max-height: calc(100vh - var(--header-h) - 28px); overflow: auto; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 8px; padding: 12px 14px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55); }
