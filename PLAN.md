@@ -955,6 +955,27 @@ Desktop (8.3 GB VM, Linux), batch03b:
   and finer steps near zero for the sensitive ones (exposure, temperature, tint, Local
   contrast).
 
+- **RC Astro tools: StarXTerminator, BlurXTerminator, NoiseXTerminator** (user, 2026-12-03):
+  hand the stack (or a layer of it) to these and take the result back: star removal for the
+  starless/stars split (instead of our own), deconvolution and star sharpening (the "auto-
+  resolve the stars" item), and noise reduction (instead of Detail's Noise). To work out
+  first: how they can be called from outside. They are commercial, licensed per user, and
+  ship as plugins for PixInsight, Photoshop and Affinity Photo, so there may be no command
+  line of their own; options to check: PixInsight run headless with a script
+  (`PixInsight --automation-mode -r=script.js`), a standalone or command-line version if RC
+  Astro offers one, or an export/import round trip (write a linear 32-bit TIFF, the user
+  runs the tool, the app picks up the result). The app would only call software the user
+  has installed and licensed (never bundle it); a setting for where it is; the Mac app first.
+- **Rename astro-stacker → astro-landscape-stacker** (user, 2026-12-03): the GitHub repository
+  already has the new name. Everywhere else (about 25 files): the crate and binary names
+  (`astro-stack`, `astro-server`, the desktop app's `astro-stacker`), the UI's title and
+  header, the Docker image, compose and CI files, the README, PLAN and the guide, the
+  library's ICC profile descriptions ("sRGB (astro-stacker)"), and the local folder name
+  (`~/Workspace/astro-stacker`). Care needed: the Mac app's bundle identifier and data folder
+  (`~/Library/Application Support/app.astrostacker.desktop`: move existing projects to the new
+  one on first launch), the browser storage keys (`astro-stacker.advanced`,
+  `astro-stacker.guide-scroll`: read the old ones once), and the Docker data volume name.
+
 ## Risks and open questions
 
 - **ECC port accuracy** (M1). Ground alignment is what makes tracked shots work. Mitigation:
