@@ -926,7 +926,10 @@ Desktop (8.3 GB VM, Linux), batch03b:
   4. Check the UI in Safari/WebKit (the app's renderer): viewer, sliders, drag tools. Found
      (2026-12-03): the app's WebKit view shows no JavaScript dialogs (confirm/alert/prompt
      answer no/nothing), so Delete project did nothing; now confirmed in the page. Keep the
-     UI free of browser dialogs.
+     UI free of browser dialogs. Downloads (2026-12-03): the window has no download bar, so
+     exports saved silently into Downloads and looked broken (clicked twice: two copies); now
+     the page says "Preparing the … export" at once and the app shows "Saving … / Saved to
+     Downloads: name" (or a failure) in the window.
   5. The loopback port is open to other local processes: add a per-launch token the page
      must send, before sharing the app.
 - **Fine controls on the sliders** (user, 2026-12-03): finer, more precise adjustment than

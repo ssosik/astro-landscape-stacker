@@ -470,6 +470,22 @@ pub fn AdjustPanel(
             }
         });
     }
+    // building a full-resolution export takes a few seconds before the download starts: say so
+    let export_note = RwSignal::new(None::<String>);
+    let export_gen = StoredValue::new(0u32);
+    let exporting = move |what: &'static str| {
+        export_gen.update_value(|g| *g += 1);
+        let generation = export_gen.get_value();
+        export_note.set(Some(format!(
+            "Preparing the {what} export (a few seconds); it is saved to your Downloads folder."
+        )));
+        spawn_local(async move {
+            gloo_timers::future::TimeoutFuture::new(12_000).await;
+            if export_gen.try_get_value() == Some(generation) {
+                export_note.try_set(None);
+            }
+        });
+    };
     let export_url = move |file: &str| {
         let q = match space.get() {
             api::ExportSpace::Srgb => "srgb",
@@ -600,8 +616,10 @@ pub fn AdjustPanel(
             <div class="row small">
                 <span class="muted">"Export:"</span>
                 <a class="button small" class:disabled=move || !(saved.get() && saved_tone.get() && saved_stars.get()) href=move || export_url("export.jpg") download=""
+                    on:click=move |_| exporting("JPEG")
                     title="Full resolution with the saved adjustments, as JPEG">"JPEG"</a>
                 <a class="button small" class:disabled=move || !(saved.get() && saved_tone.get() && saved_stars.get()) href=move || export_url("export.tif") download=""
+                    on:click=move |_| exporting("16-bit TIFF")
                     title="Full resolution with the saved adjustments, as a 16-bit TIFF">"16-bit TIFF"</a>
                 <select title="The export's colour space (its ICC profile is embedded)" on:change=move |ev| {
                     space.set(match event_target_value(&ev).as_str() {
@@ -617,6 +635,7 @@ pub fn AdjustPanel(
                     })}
                 </select>
             </div>
+            {move || export_note.get().map(|t| view! { <p class="muted small export-note">{t}</p> })}
             // one tab for the stretch and one per layer (in the order they apply)
             <div class="tabs">
                 <button class:active=move || tab.get().is_none() on:click=move |_| tab.set(None)

@@ -41,7 +41,7 @@ pub fn ProjectsPage() -> impl IntoView {
                     Ok(_) => return,
                     Err(e) => return error.set(Some(e)),
                 };
-                let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("Frames").to_string();
+                let name = folder_name(&path);
                 let p = match http::post_json::<_, Project>(
                     "/api/projects",
                     &serde_json::json!({ "name": name }),
@@ -134,5 +134,33 @@ pub fn job_label(p: &Project) -> (&'static str, String) {
             JobState::Failed => ("failed", "Stack failed".into()),
             JobState::Interrupted => ("failed", "Interrupted".into()),
         },
+    }
+}
+
+/// A project name for a folder: its own name, with its parent's when that alone says little
+/// ("batch05a/export", not "export").
+fn folder_name(path: &str) -> String {
+    const GENERIC: [&str; 14] = [
+        "export", "exports", "raw", "raws", "dng", "dngs", "tif", "tiff", "frames", "images", "photos",
+        "dxo", "out", "output",
+    ];
+    let mut parts = path.trim_end_matches('/').rsplit('/').filter(|p| !p.is_empty());
+    let name = parts.next().unwrap_or("Frames");
+    match parts.next() {
+        Some(parent) if GENERIC.contains(&name.to_lowercase().as_str()) => format!("{parent} {name}"),
+        _ => name.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::folder_name;
+
+    #[test]
+    fn folder_names() {
+        assert_eq!(folder_name("/Users/x/ADK/batch05a_25s/export"), "batch05a_25s export");
+        assert_eq!(folder_name("/Users/x/ADK/batch05a_25s/"), "batch05a_25s");
+        assert_eq!(folder_name("/Users/x/Lake night"), "Lake night");
+        assert_eq!(folder_name("/raw"), "raw");
     }
 }
