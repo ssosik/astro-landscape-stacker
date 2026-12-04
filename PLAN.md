@@ -987,6 +987,10 @@ Desktop (8.3 GB VM, Linux), batch03b:
 
 ## Risks and open questions
 
+- ~~**Fixed port; no Advanced checkbox**~~ Done (user, 2026-12-04): the Mac app's server is on
+  127.0.0.1:47820 (another port if taken), so WebKit's per-address storage (the guide's
+  place) lasts across launches. The Advanced settings checkbox is gone (not as useful as
+  hoped): every setting and tool always shows, and RC Astro's options and engine groups too.
 - **Flaky CI test** (2026-12-04): `stacks_the_ci_batch_through_the_api` failed once on Linux at
   the Grow-out check (`custom_mask()[1300 * 1600 + 800]` was 1, not 0) on a commit that didn't
   touch regions, and passed on rerun. An edge pixel left at 1/255: make the check `< 8`, or find

@@ -13,7 +13,6 @@ use leptos::task::spawn_local;
 use serde_json::Value;
 
 use crate::api as http;
-use crate::project::advanced;
 
 /// One tool's choices on the page.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -24,13 +23,6 @@ struct Choice {
 }
 
 impl Choice {
-    fn changed(&self, q: &RcAstroParam) -> bool {
-        self.values.get(&q.name).is_some_and(|v| match (v.as_f64(), q.default.as_f64()) {
-            (Some(a), Some(b)) => a != b,
-            _ => *v != q.default,
-        })
-    }
-
     /// A setting greyed out: fixed by the mode, or by a condition on the others.
     fn fixed_by(&self, p: &RcAstroProduct, q: &RcAstroParam) -> Option<Value> {
         if let Some(m) = self.mode.as_ref().and_then(|m| p.modes.iter().find(|x| &x.name == m))
@@ -237,7 +229,6 @@ fn product(
     let k = key.clone();
     let set = move |f: &dyn Fn(&mut Choice)| choices.update(|c| f(c.entry(k.clone()).or_default()));
     let set = StoredValue::new_local(set);
-    let advanced = advanced();
     let groups = p.with_value(|p| {
         let mut gs = p.groups.clone();
         if gs.is_empty() {
@@ -261,7 +252,6 @@ fn product(
             <div class="rc-settings" style:display=move || if choice.get().on { "block" } else { "none" }>
                 {groups.into_iter().map(|g| {
                     let key = key.clone();
-                    let basic_group = !matches!(g.name.as_str(), "optionsGroup" | "engineGroup");
                     let params: Vec<RcAstroParam> = p.with_value(|p| {
                         g.params.iter().filter_map(|n| p.parameters.iter().find(|q| &q.name == n).cloned())
                             .filter(|q| !fixed(&key, &q.name)).collect()
@@ -272,14 +262,10 @@ fn product(
                     if params.is_empty() && modes.is_empty() {
                         return ().into_any();
                     }
-                    let names: Vec<String> = params.iter().map(|q| q.name.clone()).collect();
                     let gvis = g.visible_if.clone();
                     let shown = move || {
                         let c = choice.get();
-                        let changed = p.with_value(|p| p.parameters.iter().any(|q| names.contains(&q.name) && c.changed(q)))
-                            || c.mode.is_some();
-                        (gvis.is_none() || p.with_value(|p| c.holds(p, gvis.as_deref())))
-                            && (advanced.get() || basic_group || changed)
+                        gvis.is_none() || p.with_value(|p| c.holds(p, gvis.as_deref()))
                     };
                     view! {
                         <div class="rc-group" style:display=move || if shown() { "block" } else { "none" }>

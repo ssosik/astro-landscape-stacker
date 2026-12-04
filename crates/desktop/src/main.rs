@@ -1,5 +1,5 @@
 //! astro-landscape-stacker as a desktop app: the web server (`server` crate) runs inside the app on a
-//! private port of the loopback interface, and a native window (Tauri: the system's WebKit on
+//! fixed port of the loopback interface (`PORT`), and a native window (Tauri: the system's WebKit on
 //! macOS) shows the same UI as the Docker image. Projects live in the app's data folder
 //! (`~/Library/Application Support/<identifier>` on macOS); downloads (exports, masks) go to
 //! the Downloads folder. The server can show the native folder picker, so a project can read
@@ -19,6 +19,9 @@ use tauri_plugin_dialog::DialogExt;
 
 /// The data folder of the app before its rename to astro-landscape-stacker (its identifier then).
 const OLD_IDENTIFIER: &str = "app.astrostacker.desktop";
+
+/// The app's port on the loopback interface (only this computer can reach it).
+const PORT: u16 = 47_820;
 
 /// The data folder to use: `data`, after moving the old app's folder (next to it, under the
 /// old identifier) there when it has none yet, so projects made before the rename carry over.
@@ -167,7 +170,15 @@ fn start_server(
             cfg.pick_folder = Some(picker);
             cfg.rc_astro = rc_astro();
             let state = server::start(cfg)?;
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            // the same port each launch: the window's saved settings (kept by WebKit per address)
+            // stay; another one if it is taken (a second copy of the app, say)
+            let listener = match tokio::net::TcpListener::bind(("127.0.0.1", PORT)).await {
+                Ok(l) => l,
+                Err(e) => {
+                    tracing::warn!("port {PORT} is taken ({e}); using another (settings saved in the window won't carry over)");
+                    tokio::net::TcpListener::bind("127.0.0.1:0").await?
+                }
+            };
             tx.send(listener.local_addr()?).ok();
             axum::serve(listener, server::app(state)).await?;
             anyhow::Ok(())

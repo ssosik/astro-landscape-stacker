@@ -1,4 +1,4 @@
-//! Small per-browser settings (the Advanced switch, the guide's place), in localStorage under
+//! Small per-browser settings (the guide's place), in localStorage under
 //! the app's name. A value saved before the rename to astro-landscape-stacker is read under its
 //! old key once and moved.
 

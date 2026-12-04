@@ -21,12 +21,6 @@ use crate::upload::{is_frame, upload_file};
 use crate::viewer::{Gesture, Overlay, Tool, Viewer};
 use crate::{fmt, projects::job_label};
 
-const ADVANCED_KEY: &str = "advanced";
-
-/// Whether the panels show their advanced settings (`provide_context` on the project page).
-#[derive(Clone, Copy)]
-pub struct Advanced(pub RwSignal<bool>);
-
 /// Upload progress of a batch of files.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Uploading {
@@ -278,10 +272,6 @@ pub fn ProjectPage() -> impl IntoView {
     // table, or by choosing its layer in Adjustments)
     let region_show = RwSignal::new(Draw::Tint);
     let selected_region = RwSignal::new(None::<String>);
-    // the advanced settings, shown or not (remembered in this browser); the panels read it
-    let advanced = RwSignal::new(load_flag(ADVANCED_KEY));
-    Effect::new(move |_| save_flag(ADVANCED_KEY, advanced.get()));
-    provide_context(Advanced(advanced));
     // the region tool (chosen in the regions panel) and the gestures made with it in the viewer
     let tool = RwSignal::new(None::<Tool>);
     let gestures = RwSignal::new(None::<Gesture>);
@@ -589,13 +579,6 @@ pub fn ProjectPage() -> impl IntoView {
                 <h2>"Result"</h2>
                 <div class="result-grid" class:side-closed=move || !side_open.get()>
                     <div class="result-main">
-                        <div class="row small region-show">
-                            <label title="Show every setting and tool; off: only the ones a decent edit needs (settings you have changed always show)">
-                                <input type="checkbox" prop:checked=move || advanced.get()
-                                    on:change=move |ev| advanced.set(event_target_checked(&ev))/>
-                                " Advanced settings"
-                            </label>
-                        </div>
                         <Viewer pid=pid.clone() version overlays tool=viewer_tool on_gesture canvas preview adjusted crop_frame=frame
                             overlay=toolbar.clone()/>
                     </div>
@@ -653,19 +636,9 @@ fn SettingsForm(
     }
 }
 
-/// The advanced settings toggle, from context (all shown when there is none).
-pub fn advanced() -> RwSignal<bool> {
-    use_context::<Advanced>().map_or_else(|| RwSignal::new(true), |a| a.0)
-}
-
 /// The element an event came from, as a concrete type.
 fn event_target<T: JsCast>(ev: &leptos::ev::Event) -> T {
     ev.target().unwrap().unchecked_into::<T>()
-}
-
-/// A flag kept in the browser's local storage (false when unavailable).
-fn load_flag(key: &str) -> bool {
-    crate::settings::get(key).is_some_and(|v| v == "1")
 }
 
 /// A number input bound to one settings field.
@@ -699,10 +672,6 @@ fn retention_note(p: &Project) -> impl IntoView + use<> {
             <p class="muted small">{format!("The raws are kept until {} (2 hours after the stack), then deleted.", fmt::time_of_day(t))}</p>
         })
     }
-}
-
-fn save_flag(key: &str, on: bool) {
-    crate::settings::set(key, if on { "1" } else { "0" });
 }
 
 /// An element of the app's header to mount a portal into (see `main.rs`; the page body if it

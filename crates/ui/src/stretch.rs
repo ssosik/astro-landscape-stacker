@@ -59,9 +59,6 @@ pub fn StretchControls(
         set.run(t);
     };
     let curve_is = move |c: Curve| tone.with(|t| t.curve == c);
-    // advanced settings show when asked for, or when set away from their defaults
-    let advanced = crate::project::advanced();
-    let show_if = move |in_use: bool| if advanced.get() || in_use { "" } else { "none" };
     let slider = {
         let key = key.clone();
         move |(label, field, (lo, hi, step, default), help): Slider| {
@@ -70,11 +67,9 @@ pub fn StretchControls(
                 *field(&mut t)
             };
             let list = format!("{key}-{}", label.to_lowercase().replace(' ', "-"));
-            // the black and white points are advanced (unless moved)
-            let basic = !matches!(label, "Black point" | "White point");
             view! {
                 <label class="slider" title=format!("{help} (double-click to reset)")
-                    style:display=move || show_if(basic || value() != default)>
+                   >
                     <span>{label}</span>
                     <input type="range" min=lo max=hi step=step list=list.clone() prop:value=move || value().to_string()
                         on:input=move |ev| { let v: f32 = event_target_value(&ev).parse().unwrap_or(default); update(&|t| *field(t) = v) }
@@ -92,7 +87,7 @@ pub fn StretchControls(
     view! {
         <div class="row">
             <strong title=help>{title}</strong>
-            <span class="curve-choice" style:display=move || show_if(!curve_is(Curve::Asinh))>
+            <span class="curve-choice">
             <button class="small" class:active=move || curve_is(Curve::Asinh) on:click=move |_| update(&|t| t.curve = Curve::Asinh)
                 title="Arcsinh: lifts faint light, compresses bright; one strength">"Asinh"</button>
             <button class="small" class:active=move || curve_is(Curve::Ghs) on:click=move |_| update(&|t| t.curve = Curve::Ghs)

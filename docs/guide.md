@@ -94,15 +94,6 @@ under it stays as it is, and the guide reopens where you left it. **View only** 
 The **Exposure** and **Display contrast** sliders above the image only brighten what you see,
 to paint in dark areas; they don't change the image.
 
-**Advanced settings** (the checkbox above the image, remembered in this browser): off, the
-panels show only what a good edit needs: the layers' Exposure, Black point, Temperature,
-Tint, Contrast and Saturation, Noise and Local contrast; the stretch's Strength, Keep colour
-and Colour boost; the stars' Brightness and Reduce; and the Pan, Paint, Grow and Push edge
-tools. On, everything else too: Pivot, Vibrance, the tone curve, colour by hue, Remove green,
-the sky background fit, Colour noise, Sharpen, Soften, a layer's own stretch, the GHS curve,
-the black and white points of the stretch, the stars' colour and view, the Fill, Gradient and
-Line tools, Combine with and the custom-region form. A setting you have changed always shows,
-whichever way the checkbox is.
 
 ## Regions
 
@@ -168,7 +159,7 @@ Select a region, then a tool:
   intersect (e.g. keep only the lower part of the sky).
 - **Line:** click points along the horizon, double-click or Enter to finish; the band fades out
   over **Above** and **Below** pixels.
-- **Combine with** another region (with **Advanced settings** on): **Subtract** (Ground minus
+- **Combine with** another region: **Subtract** (Ground minus
   Water), **Add** or **Intersect**.
   The combination stays up to date when the other region changes.
 
@@ -240,8 +231,8 @@ the stack's linear data, always in RC Astro's order:
 
 - **BlurXTerminator** sharpens: smaller, rounder stars (**Sharpen Stars**, **Adjust Star Halos**)
   and finer detail in the Milky Way (**Sharpen Nonstellar**).
-- **NoiseXTerminator** reduces noise (**Denoise**; with **Advanced settings**, separate intensity
-  and colour strengths and more).
+- **NoiseXTerminator** reduces noise (**Denoise**; or, with **Intensity/Color Separation**,
+  separate intensity and colour strengths).
 - **StarXTerminator** separates the stars: its star layer replaces the app's own under
   **Stars**, so **Separate stars**, **Reduce** and the rest work on its cleaner split.
 
@@ -281,8 +272,7 @@ further editing elsewhere.
 
 ## Cheatsheet: recipes by goal
 
-Where to go for a given look. **(A)** marks controls shown only with **Advanced settings** on
-(the checkbox above the image). Values are starting points; judge by eye, and use **Show
+Where to go for a given look. Values are starting points; judge by eye, and use **Show
 edits** to compare before and after.
 
 **Getting started (every image)**
@@ -292,7 +282,7 @@ edits** to compare before and after.
 3. **Straighten & crop → Straighten**: drag along the horizon.
 
 **Make the Milky Way's colours pop**
-1. Clean background first (Sky layer, **(A)**): **Sky background → Fit** (degree 2),
+1. Clean background first (Sky layer,): **Sky background → Fit** (degree 2),
    **Neutral** on; **Black point** 0.01–0.03. A colour cast drowns the Milky Way's colour.
 2. **Stretch → Keep colour** 0.5–0.8: the stretch keeps each pixel's colour instead of
    washing it towards white.
@@ -300,9 +290,9 @@ edits** to compare before and after.
    Milky Way), the background, highlights and stars spared; about Sky, so a blue sky doesn't
    just get bluer.
 4. Sky layer **Local contrast** 1–2.5: dark dust lanes, a brighter core.
-5. Sky layer **Colour by hue** **(A)**: Saturation +0.3 to +0.6 on Red, Orange, Magenta
+5. Sky layer **Colour by hue**: Saturation +0.3 to +0.6 on Red, Orange, Magenta
    (dust, hydrogen glow); Luminance a little up on Orange; Blue left alone or a little down.
-6. Only the Milky Way: a Custom region (add it empty, **(A)**), **Grow +** on the core, its
+6. Only the Milky Way: a Custom region (add it empty,), **Grow +** on the core, its
    own layer with the colour and contrast; the Sky layer stays gentle.
 
 **Darker, deeper sky**
@@ -311,11 +301,11 @@ Sky layer **Exposure** −1 to −2; **Black point** 0.01–0.03; **Contrast** a
 sky.
 
 **Remove light pollution or a twilight gradient**
-Sky layer **Sky background → Fit** **(A)**: degree 2 (a bowl) or 1 (a tilt); **Strength**
+Sky layer **Sky background → Fit**: degree 2 (a bowl) or 1 (a tilt); **Strength**
 below 1 keeps some twilight glow; **Neutral** greys the background.
 
 **Green or magenta cast**
-**Tint** on the layer (green −, magenta +); **Remove green** **(A)** for airglow green.
+**Tint** on the layer (green −, magenta +); **Remove green** for airglow green.
 
 **Brighter foreground, with detail in the shadows**
 Ground (and Trees) layer **Exposure** up; **Black point** below 0 lifts
@@ -331,7 +321,7 @@ Or start the Trees layer from the Sky settings (automatic when Trees is added).
 **Stars → Reduce** 0.2–0.5; **Brightness** −0.5 to −1.5.
 
 **Smooth noisy sky or water**
-**Noise** 0.5, **Colour noise** **(A)** 0.5; for a fuzzier look, **Soften** **(A)** (about
+**Noise** 0.5, **Colour noise** 0.5; for a fuzzier look, **Soften** (about
 4 px; stars stay sharp when separated).
 
 **Water: brighter or darker reflection**
@@ -353,7 +343,7 @@ the sky reflected in the water. These are the settings that matched a careful Dx
 of the same stack; use them as a starting point and adjust by eye.
 
 1. **Regions:** **Detect → Add all** (Sky, Ground, Water, Horizon band, Trees). Subtract
-   Water from Ground (**Advanced settings** on, Ground → Combine with Water → Subtract). Trees is taken out of Ground for
+   Water from Ground (Ground → Combine with Water → Subtract). Trees is taken out of Ground for
    you.
 2. **Stars:** **Separate stars** on, **Brightness** −1.5 (the stars stay pinpoints while the sky is
    brightened), **Reduce** 0–0.3 to taste.
@@ -395,7 +385,7 @@ On another batch, use them as a starting point and adjust by eye.
 1. **Stack** with the default settings.
 2. **Regions:** **Detect → Add all** (Sky, Ground, Water, Horizon band, Trees; adding Trees
    takes it out of Ground for you). Then take the water
-   out of the ground: turn on **Advanced settings**, select Ground → **Combine with** Water →
+   out of the ground: select Ground → **Combine with** Water →
    **Subtract**. Optionally
    **Grow +** on Water to add open water that detection missed (the patch between the near
    bushes).
