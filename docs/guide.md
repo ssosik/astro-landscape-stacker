@@ -79,12 +79,14 @@ were used for the ground.
 
 The viewer opens on the **Result**, which fills the window: the image on the left (it stays
 put), the region tools over its top edge, the zoom over its top right, and the Regions,
-Straighten & crop and Adjustments panels on the right. Scroll over the image to zoom, drag to
+Straighten & crop and Adjustments panels on the right, and **Export** at the bottom of that
+panel. Scroll over the image to zoom, drag to
 pan; **Fit** shows the whole image and **1:1** one image pixel per screen pixel; **⛶** shows
 the image alone, filling the window (or the screen; **Esc** leaves).
 
-**Guide** (in the bar at the top) opens this guide in a drawer over the page: the project
-under it stays as it is, and the guide reopens where you left it. **View only** switches to the parts of the stack:
+**Guide** (in the bar at the top) opens this guide in a drawer over the left of the window: the
+right panel stays in reach, so you can follow along in the adjustments while reading; the
+project stays as it is, and the guide reopens where you left it. **View only** switches to the parts of the stack:
 
 - **Sky layer** and **Ground layer**: the two stacks before they are joined.
 - **Matte**: how much of each pixel is sky (white) or ground (black). Grey is partly both:
@@ -260,7 +262,8 @@ The viewer shows the crop as a frame with thirds lines; the export applies it.
 
 ## Export
 
-Choose the colour space, then **JPEG** or **16-bit TIFF**. Both are full resolution with every
+Open **Export** at the bottom of the right panel, choose the colour space, then **JPEG** or
+**16-bit TIFF**. Both are full resolution with every
 saved adjustment, straightened and cropped.
 
 - **sRGB** (default): for the web and sharing.

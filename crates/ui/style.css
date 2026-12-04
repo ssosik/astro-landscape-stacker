@@ -280,9 +280,11 @@ details.sub.stack > summary h2 { font-size: 1.05rem; }
   max-height: calc(100vh - var(--header-h) - 28px); overflow: auto; background: var(--panel); border: 1px solid var(--line);
   border-radius: 8px; padding: 12px 14px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55); }
 
-/* the guide drawer: over the right of the window, under the header */
-.guide-drawer { position: fixed; top: var(--header-h); right: 0; bottom: 0; width: min(760px, 96vw); z-index: 70;
-  flex-direction: column; background: var(--bg); border-left: 1px solid var(--line); box-shadow: -12px 0 30px rgba(0, 0, 0, 0.5); }
+/* the guide drawer: over the left of the window (the image), under the header, so the right
+   panel's adjustments stay in reach while reading */
+.guide-drawer { position: fixed; top: var(--header-h); left: 0; bottom: 0; z-index: 70;
+  width: min(720px, max(360px, calc(100vw - 440px)));
+  flex-direction: column; background: var(--bg); border-right: 1px solid var(--line); box-shadow: 12px 0 30px rgba(0, 0, 0, 0.5); }
 .guide-drawer-bar { padding: 8px 14px; border-bottom: 1px solid var(--line); gap: 10px; }
 .guide-drawer-body { flex: 1; overflow-y: auto; padding: 0 18px 24px; }
 .guide-drawer .guide { max-width: none; }
@@ -306,3 +308,10 @@ details.sub.stack > summary h2 { font-size: 1.05rem; }
 .rc-astro .slider input[type=range] { min-width: 0; }
 .rc-astro .rc-bool, .rc-astro .rc-mode, .rc-astro .rc-enum { display: block; margin: 2px 0; }
 .rc-astro progress { width: 100%; }
+
+/* the right panel's sections, one rule between each; Export last, in its own section */
+.result-side .adjust { border-bottom: 1px solid var(--line); padding-bottom: 12px; margin-bottom: 12px; }
+.result-side .framing { border-bottom: 1px solid var(--line); padding-bottom: 8px; margin: 0 0 12px; }
+.result-side .export-box h3 { margin: 0; font-size: 1rem; }
+.result-side .export-box .row { margin-top: 6px; gap: 6px; align-items: center; }
+.result-grid.side-closed .result-side .export-box { display: none; }

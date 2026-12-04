@@ -10,7 +10,7 @@ const GUIDE: &str = include_str!("../../../docs/guide.md");
 /// Where the reader was in the guide (scroll offset), kept in this browser.
 const SCROLL_KEY: &str = "guide-scroll";
 
-/// The guide in a drawer over the right of the window: the page under it (a project, with its
+/// The guide in a drawer over the left of the window (the right panel stays in reach): the page under it (a project, with its
 /// zoom, tabs and selection) stays as it is, and the guide keeps its place between openings
 /// (and across restarts: the scroll offset is kept in this browser). Its contents links scroll
 /// within the drawer; Escape closes it.

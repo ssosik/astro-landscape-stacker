@@ -620,29 +620,6 @@ pub fn AdjustPanel(
                 </label>
                 <span class="muted small">{move || if proxy.with_value(Option::is_none) && loaded.get() == 0 { "loading the preview…" } else if saved.get() && saved_tone.get() && saved_stars.get() { "" } else { "saving…" }}</span>
             </div>
-            <div class="row small">
-                <span class="muted">"Export:"</span>
-                <a class="button small" class:disabled=move || !(saved.get() && saved_tone.get() && saved_stars.get()) href=move || export_url("export.jpg") download=""
-                    on:click=move |_| exporting("JPEG")
-                    title="Full resolution with the saved adjustments, as JPEG">"JPEG"</a>
-                <a class="button small" class:disabled=move || !(saved.get() && saved_tone.get() && saved_stars.get()) href=move || export_url("export.tif") download=""
-                    on:click=move |_| exporting("16-bit TIFF")
-                    title="Full resolution with the saved adjustments, as a 16-bit TIFF">"16-bit TIFF"</a>
-                <select title="The export's colour space (its ICC profile is embedded)" on:change=move |ev| {
-                    space.set(match event_target_value(&ev).as_str() {
-                        "display-p3" => api::ExportSpace::DisplayP3,
-                        "source" => api::ExportSpace::Source,
-                        _ => api::ExportSpace::Srgb,
-                    });
-                }>
-                    <option value="srgb" selected=move || space.get() == api::ExportSpace::Srgb>"sRGB"</option>
-                    <option value="display-p3" selected=move || space.get() == api::ExportSpace::DisplayP3>"Display P3"</option>
-                    {move || source_profile.get().map(|name| view! {
-                        <option value="source" selected=move || space.get() == api::ExportSpace::Source>{format!("Source: {name}")}</option>
-                    })}
-                </select>
-            </div>
-            {move || export_note.get().map(|t| view! { <p class="muted small export-note">{t}</p> })}
             // one tab for the stretch and one per layer (in the order they apply)
             <div class="tabs">
                 <button class:active=move || tab.get().is_none() on:click=move |_| tab.set(None)
@@ -939,5 +916,32 @@ pub fn AdjustPanel(
                 }
             </For>
         </div>
+        // the export, last in the panel: the image with every edit above
+        <details class="export-box">
+            <summary><h3 class="inline">"Export"</h3>
+                <span class="muted small">" full resolution, with the saved edits"</span></summary>
+                <div class="row small">
+                                    <a class="button small" class:disabled=move || !(saved.get() && saved_tone.get() && saved_stars.get()) href=move || export_url("export.jpg") download=""
+                        on:click=move |_| exporting("JPEG")
+                        title="Full resolution with the saved adjustments, as JPEG">"JPEG"</a>
+                    <a class="button small" class:disabled=move || !(saved.get() && saved_tone.get() && saved_stars.get()) href=move || export_url("export.tif") download=""
+                        on:click=move |_| exporting("16-bit TIFF")
+                        title="Full resolution with the saved adjustments, as a 16-bit TIFF">"16-bit TIFF"</a>
+                    <select title="The export's colour space (its ICC profile is embedded)" on:change=move |ev| {
+                        space.set(match event_target_value(&ev).as_str() {
+                            "display-p3" => api::ExportSpace::DisplayP3,
+                            "source" => api::ExportSpace::Source,
+                            _ => api::ExportSpace::Srgb,
+                        });
+                    }>
+                        <option value="srgb" selected=move || space.get() == api::ExportSpace::Srgb>"sRGB"</option>
+                        <option value="display-p3" selected=move || space.get() == api::ExportSpace::DisplayP3>"Display P3"</option>
+                        {move || source_profile.get().map(|name| view! {
+                            <option value="source" selected=move || space.get() == api::ExportSpace::Source>{format!("Source: {name}")}</option>
+                        })}
+                    </select>
+                </div>
+                {move || export_note.get().map(|t| view! { <p class="muted small export-note">{t}</p> })}
+        </details>
     }
 }
