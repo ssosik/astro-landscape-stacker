@@ -77,24 +77,27 @@ were used for the ground.
 
 ## Look at the result
 
-The viewer opens on the **Result**, which fills the window: the image on the left (it stays
-put), the region tools over its top edge, the zoom over its top right, and the Regions,
-Straighten & crop and Adjustments panels on the right, and **Export** at the bottom of that
-panel. Scroll over the image to zoom, drag to
-pan; **Fit** shows the whole image and **1:1** one image pixel per screen pixel; **⛶** shows
-the image alone, filling the window (or the screen; **Esc** leaves).
+The project opens on the stacked image, which fills the window: the image on the left (it
+stays put), the region tools over its top edge, the zoom over its top right, and on the right
+the panels **Stacked Frames**, **Regions**, **RC Astro** (when installed), **Straighten &
+crop**, **Adjustments** and, at the bottom, **Export**; each folds away. Scroll over the image
+to zoom, drag to pan; **Fit** shows the whole image and **1:1** one image pixel per screen
+pixel; **⛶** shows the image alone, filling the window (or the screen; **Esc** leaves).
 
 **Guide** (in the bar at the top) opens this guide in a drawer over the left of the window: the
 right panel stays in reach, so you can follow along in the adjustments while reading; the
-project stays as it is, and the guide reopens where you left it. **View only** switches to the parts of the stack:
+project stays as it is, and the guide reopens where you left it.
 
+**Stacked Frames** switches the image between the stack and its parts:
+
+- **Result**: the joined stack, with your edits (the one you work on).
 - **Sky layer** and **Ground layer**: the two stacks before they are joined.
 - **Matte**: how much of each pixel is sky (white) or ground (black). Grey is partly both:
   edges, gaps in the canopy, blurred branches.
 - **Sky frames**: how many frames saw sky at each pixel (fewer near the horizon).
 
-The **Exposure** and **Display contrast** sliders above the image only brighten what you see,
-to paint in dark areas; they don't change the image.
+Its **View only** sliders, **Exposure** and **Contrast**, only brighten what you see, to paint
+in dark areas; they don't change the image.
 
 
 ## Regions

@@ -998,6 +998,10 @@ Desktop (8.3 GB VM, Linux), batch03b:
 - ~~**Side panel order; guide on the left**~~ Done (user, 2026-12-04): a rule between each of
   the right panel's sections; Export moved out of Adjustments into its own section at the
   bottom; the guide drawer opens over the left (the image) so the right panel stays in reach.
+- ~~**Stacked Frames section**~~ Done (user, 2026-12-04): the layer buttons (Result, Sky layer,
+  Ground layer, Matte, Sky frames) and the view-only Exposure/Contrast moved from above the
+  image into a "Stacked Frames" section first in the right panel (the viewer renders them
+  through a portal); the "Result" heading went, so the image starts under the header.
 - **Flaky CI test** (2026-12-04): `stacks_the_ci_batch_through_the_api` failed once on Linux at
   the Grow-out check (`custom_mask()[1300 * 1600 + 800]` was 1, not 0) on a commit that didn't
   touch regions, and passed on rerun. An edge pixel left at 1/255: make the check `< 8`, or find

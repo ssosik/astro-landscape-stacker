@@ -574,13 +574,22 @@ pub fn ProjectPage() -> impl IntoView {
             // the region tools' toolbar over the image (the regions panel renders into it)
             let toolbar = document().create_element("div").expect("a toolbar element");
             toolbar.set_class_name("viewer-toolbar");
+            // the stack's layers and the view-only exposure, in the side panel (the viewer renders
+            // into it)
+            let controls = document().create_element("div").expect("a controls element");
+            let controls_slot = NodeRef::<leptos::html::Div>::new();
+            {
+                let c = controls.clone();
+                controls_slot.on_load(move |s| {
+                    let _ = s.append_child(&c);
+                });
+            }
             view! {
             <section class="card result">
-                <h2>"Result"</h2>
                 <div class="result-grid" class:side-closed=move || !side_open.get()>
                     <div class="result-main">
                         <Viewer pid=pid.clone() version overlays tool=viewer_tool on_gesture canvas preview adjusted crop_frame=frame
-                            overlay=toolbar.clone()/>
+                            overlay=toolbar.clone() controls=controls.clone()/>
                     </div>
                     <aside class="result-side">
                         <button class="small side-toggle"
@@ -588,6 +597,11 @@ pub fn ProjectPage() -> impl IntoView {
                             on:click=move |_| toggle_side()>
                             {move || if side_open.get() { "▶" } else { "◀ Adjustments" }}
                         </button>
+                        <details class="stacked-box" open>
+                            <summary><h3 class="inline">"Stacked Frames"</h3>
+                                <span class="muted small">" the result, its sky and ground, the matte"</span></summary>
+                            <div node_ref=controls_slot></div>
+                        </details>
                         <details class="regions-box" open>
                             <summary><h3 class="inline">"Regions"</h3></summary>
                             <RegionsPanel pid=pid2.clone() project error overlays tool gestures show=region_show toolbar selected=selected_region/>

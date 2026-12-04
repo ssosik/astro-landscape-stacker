@@ -96,6 +96,10 @@ pub fn Viewer(
     /// Shown over the top of the image (a toolbar), outside the image's own pointer handling.
     #[prop(optional)]
     overlay: Option<web_sys::Element>,
+    /// Where the layer choice (result, sky, ground, matte, frame count) and the view-only
+    /// exposure go: a section of the side panel; without it, above the image.
+    #[prop(optional)]
+    controls: Option<web_sys::Element>,
 ) -> impl IntoView {
     let area = NodeRef::<leptos::html::Div>::new();
     if let Some(o) = overlay {
@@ -543,29 +547,38 @@ pub fn Viewer(
         t
     };
 
+    let bars = move || {
+        view! {
+            <div class="viewer-bar row">
+                {LAYERS.iter().map(|&l| view! {
+                    <button class:active=move || layer.get() == l on:click=move |_| layer.set(l.to_string())>
+                        {layer_label(l)}
+                    </button>
+                }).collect_view()}
+            </div>
+            <div class="viewer-bar row small">
+                <span class="muted">"View only:"</span>
+                <label title="Brighten the display (not the image) to see into dark areas">
+                    {move || format!("Exposure {:+.1} EV ", exposure.get())}
+                    <input type="range" min="-2" max="5" step="0.1" prop:value=move || exposure.get().to_string()
+                        on:input=move |ev| exposure.set(event_target_value(&ev).parse().unwrap_or(0.0))/><crate::fine::Steppers/>
+                </label>
+                <label title="Display contrast">
+                    {move || format!("Contrast {:.1}× ", contrast.get())}
+                    <input type="range" min="0.5" max="4" step="0.1" prop:value=move || contrast.get().to_string()
+                        on:input=move |ev| contrast.set(event_target_value(&ev).parse().unwrap_or(1.0))/><crate::fine::Steppers/>
+                </label>
+                <button disabled=move || exposure.get() == 0.0 && contrast.get() == 1.0
+                    on:click=move |_| { exposure.set(0.0); contrast.set(1.0); }>"Reset"</button>
+            </div>
+        }
+    };
+    let bars = match controls {
+        Some(c) => view! { <leptos::portal::Portal mount=c><div class="stacked-controls">{bars()}</div></leptos::portal::Portal> }.into_any(),
+        None => bars().into_any(),
+    };
     view! {
-        <div class="viewer-bar row">
-            {LAYERS.iter().map(|&l| view! {
-                <button class:active=move || layer.get() == l on:click=move |_| layer.set(l.to_string())>
-                    {layer_label(l)}
-                </button>
-            }).collect_view()}
-        </div>
-        <div class="viewer-bar row small">
-            <span class="muted">"View only:"</span>
-            <label title="Brighten the display (not the image) to see into dark areas">
-                {move || format!("Exposure {:+.1} EV ", exposure.get())}
-                <input type="range" min="-2" max="5" step="0.1" prop:value=move || exposure.get().to_string()
-                    on:input=move |ev| exposure.set(event_target_value(&ev).parse().unwrap_or(0.0))/><crate::fine::Steppers/>
-            </label>
-            <label title="Display contrast">
-                {move || format!("Contrast {:.1}× ", contrast.get())}
-                <input type="range" min="0.5" max="4" step="0.1" prop:value=move || contrast.get().to_string()
-                    on:input=move |ev| contrast.set(event_target_value(&ev).parse().unwrap_or(1.0))/><crate::fine::Steppers/>
-            </label>
-            <button disabled=move || exposure.get() == 0.0 && contrast.get() == 1.0
-                on:click=move |_| { exposure.set(0.0); contrast.set(1.0); }>"Reset"</button>
-        </div>
+        {bars}
         <div class="viewer-area" node_ref=area class:maximized=move || full.get()>
         // zoom, over the image's top right (beside, not inside, its pointer handling)
         <div class="viewer-zoom">

@@ -330,3 +330,11 @@ details.sub.stack > summary h2 { font-size: 1.05rem; }
 .result-side .slider { grid-template-columns: 92px 1fr auto 50px; }
 .result-side .slider.inline { grid-template-columns: 92px 1fr auto 50px; }
 .rc-astro .slider { grid-template-columns: 92px 1fr auto 56px; }
+
+/* Stacked Frames: the stack's layers and the view-only exposure, first in the side panel */
+.result-side .stacked-box { border-bottom: 1px solid var(--line); padding-bottom: 8px; margin: 0 0 12px; }
+.result-side .stacked-box h3 { margin: 0; font-size: 1rem; }
+.result-side .stacked-controls .viewer-bar { flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.result-side .stacked-controls label { display: flex; align-items: center; gap: 6px; width: 100%; }
+.result-side .stacked-controls input[type=range] { flex: 1; min-width: 0; }
+.result-grid.side-closed .result-side .stacked-box { display: none; }
