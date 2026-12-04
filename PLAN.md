@@ -1017,6 +1017,41 @@ Desktop (8.3 GB VM, Linux), batch03b:
     - Not clearly better: improve our own fit instead: an RBF (more local) surface option and
       horizon-aware weighting; our masks are the advantage the whole-frame tools lack.
 
+- **Export and import a project's settings** (user, 2026-12-04). Save everything that makes an
+  edit (stack settings, regions, adjustment layers, stretch, stars, straighten & crop, RC Astro
+  choices) to one file, and bring it back into this or another project, whole or by section.
+  - Format, suggested: a **zip of JSON and PNG** (`.alsettings` or `.zip`): `manifest.json`
+    (format version, app version, source image size, which sections are inside),
+    `settings.json` (the `api::Project` fields above, as the API already serialises them), and
+    per region its `mask.png` and edit history; optionally the stack itself (`stack.tif`,
+    `stack-mask.png`; 100+ MB) for a complete hand-over, as a separate choice. Why not
+    msgpack/protobuf: the settings are a few KB, the zip's deflate already shrinks JSON as well
+    as msgpack would, JSON stays readable and diffable and is already what serde produces;
+    protobuf adds a schema toolchain for no gain here; nanomsg is a messaging library, not a
+    file format. The server has a zip writer (`server/src/zip.rs`, stored only: add deflate,
+    and a reader).
+  - Import, like the guide: an **Import…** button opens a drawer on the left listing the file's
+    sections, each with its own **Import** (and the side panel's sections could each get an
+    import button that opens the drawer at that section). Questions to settle: regions from an
+    image of another size (scale the masks, or re-detect the automatic ones and replay hand
+    edits), layers that refer to regions by id (match by name/kind), merging vs replacing.
+  - API sketch: `GET /api/projects/{id}/settings.zip`, `POST /api/projects/{id}/settings`
+    (multipart: the file and the sections to take).
+- **Apply a worked example from the guide** (user, 2026-12-04): beside each worked example's
+  settings (the DxO match, the suggested edits, the cheatsheet recipes), a button that copies
+  them into the open project, e.g. "Apply to the Sky layer". The guide's Markdown would carry
+  them as a fenced block the renderer turns into the button (```` ```astro-settings ````, JSON
+  in the same shape as the settings export, with the target: a layer by region kind, the
+  stretch, the stars); shown on GitHub as plain JSON. Works in the guide drawer over a project
+  (applies to that project, through the import path above); on the `/guide` page without a
+  project, the button is off. Ask before replacing a layer's existing values (or apply as a new
+  layer).
+- **Small pictures in the guide** (user, 2026-12-04): a few small JPEGs (crops of about 600 px,
+  50–100 KB each): the Matte view, before/after of the sky colour and star reduction, the
+  region tools over the image, the Push edge halo fix. In `docs/images/`, linked relatively so
+  they show on GitHub too; trunk copies them into the UI build (a `copy-dir`), served next to
+  the guide, not compiled into the wasm (keeps it small). From the user's own photos.
+
 ## Risks and open questions
 
 - ~~**Fixed port; no Advanced checkbox**~~ Done (user, 2026-12-04): the Mac app's server is on
