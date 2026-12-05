@@ -1061,6 +1061,18 @@ Desktop (8.3 GB VM, Linux), batch03b:
   its own region). Server: `POST /api/projects/{id}/regions/{rid}/duplicate`, copying the
   region's folder under a new id.
 
+- **RC Astro runs open the Frames menu; its log belongs in the Stack log** (user, 2026-12-04).
+  - The bug: `api::Project::busy()` includes `rc_astro.running` (so a stack and an RC Astro run
+    can't overlap), and the project page opens Frames and Stack whenever the project is busy
+    (`ui/src/project.rs`, the effect after "Frames and Stack fold away"), which was meant only
+    for a stack in progress. Fix: open them on `p.job` being active, not on `busy()` (and check
+    the other `busy()` uses in the UI: the frame checkboxes' disabling during a run is right).
+  - The log: send RC Astro's progress to the **Log** expander (Frames → Stack) as lines like the
+    stack's (`RC Astro: BlurXTerminator 45 %`, the tool's version, device (GPU/CPU), warnings,
+    errors, "done in 43 s"), from the server's run (`server/src/rcastro.rs`: append to
+    `stack/log.jsonl`, or its own `rc-astro.log` the UI shows in the same expander) — without
+    opening the menu by itself; the RC Astro section's status line stays as it is.
+
 ## Risks and open questions
 
 - ~~**Fixed port; no Advanced checkbox**~~ Done (user, 2026-12-04): the Mac app's server is on
