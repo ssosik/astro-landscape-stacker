@@ -168,6 +168,15 @@ pub fn RcAstroPanel(
             }
         });
     };
+    // stop a run (the image stays as it was; too late once the result is being written)
+    let cancel = move |_| {
+        let url = format!("/api/projects/{}/rc-astro/cancel", pid.get_value());
+        spawn_local(async move {
+            if let Err(e) = http::post_json_accepted(&url, &()).await {
+                error.set(Some(e));
+            }
+        });
+    };
     let any_on = move || choices.with(|c| c.values().any(|c| c.on));
     let applied = move || state.with(|s| s.applied.iter().map(|s| s.product.clone()).collect::<Vec<_>>());
 
@@ -224,7 +233,12 @@ pub fn RcAstroPanel(
                     </Show>
                 </div>
                 <Show when=move || running.get()>
-                    <progress max="1" prop:value=move || state.with(|s| s.progress)></progress>
+                    <div class="row small">
+                        <progress max="1" prop:value=move || state.with(|s| s.progress)></progress>
+                        <button class="small" on:click=cancel
+                            disabled=move || state.with(|s| s.stage == "Updating the image" || s.stage == "Cancelling")
+                            title="Stop RC Astro; the image stays as it was">"Cancel"</button>
+                    </div>
                 </Show>
             </details>
         </Show>

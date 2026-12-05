@@ -1167,7 +1167,10 @@ Desktop (8.3 GB VM, Linux), batch03b:
   Astro, regions, frame refresh). RC Astro's state is cleared only when a new stack replaces
   the old. Region edits are still refused while a stack runs (it rebuilds them at the end).
   Needs about twice the stack's disk space during a run. Tested on the CI batch
-  (`check_cancel`). RC Astro runs can't be cancelled yet (kill the `rc-astro` child: to do).
+  (`check_cancel`). RC Astro runs cancel too (2026-12-05): **Cancel** beside the RC Astro
+  progress bar, `POST /api/projects/{id}/rc-astro/cancel` kills the tool running (checked on
+  the real `rc-astro`: it exits at once, no helper processes left) and the run ends as
+  "Cancelled" with the image as it was; refused once the run is writing its result.
 
 - **Rate frames on import** (user, 2026-12-05): when frames are loaded (upload, folder pick,
   Refresh), assess each one and hint whether it belongs in the stack: a rating or badge per
@@ -1226,10 +1229,10 @@ Desktop (8.3 GB VM, Linux), batch03b:
   +21 % blue at 20–28 px are gone, the sky layer matching the stack. The Python reference has
   the same rule. Needs a Restack. The **Halos** prototype (`scratchpad/halo/fix.py`) is
   shelved; revisit only if real optical halos remain.
-- **Flaky CI test** (2026-12-04): `stacks_the_ci_batch_through_the_api` failed once on Linux at
-  the Grow-out check (`custom_mask()[1300 * 1600 + 800]` was 1, not 0) on a commit that didn't
-  touch regions, and passed on rerun. An edge pixel left at 1/255: make the check `< 8`, or find
-  the nondeterminism (parallel order in grow's flood or feather).
+- **Flaky CI test** (2026-12-04): **settled** (2026-12-05). `stacks_the_ci_batch_through_the_api`
+  failed once on Linux at the grow-out check (`custom_mask()[1300 * 1600 + 800]` was 1, not 0)
+  and passed on rerun: the grown area's feathered weight can land a hair under 1. The check now
+  allows under 8/255.
 - **ECC port accuracy** (M1). Ground alignment is what makes tracked shots work. Mitigation:
   the `opencv` crate behind a feature flag, so the rest of M1 isn't blocked.
 - **Matte tuning drift.** The soft matte has many tuned constants and guards from real

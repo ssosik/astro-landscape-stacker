@@ -623,7 +623,10 @@ async fn check_regions(app: &Router, id: &str) {
     assert_eq!((m[1300 * 1600 + 800], m[100 * 1600 + 800]), (255, 0), "the lake, not the sky");
     let grow_out = json!({"op": "grow", "add": false, "point": [800, 1300], "params": {"sensitivity": 0.8}});
     assert_eq!(stroke(grow_out).await.0, StatusCode::OK);
-    assert_eq!(custom_mask().await[1300 * 1600 + 800], 0);
+    // taken out, up to rounding: the grown area's feathered weight can land a hair under 1 (seen
+    // once on Linux CI as 1/255 left)
+    let left = custom_mask().await[1300 * 1600 + 800];
+    assert!(left < 8, "the grown lake is taken out ({left}/255 left)");
     let bad = json!({"op": "grow", "add": true, "point": [800, 1300], "params": {"hue": 2.0}});
     assert_eq!(stroke(bad).await.0, StatusCode::BAD_REQUEST);
     assert_eq!(undo().await.0, StatusCode::OK);

@@ -18,12 +18,15 @@
 //!   (`?refresh=true` asks the tool again)
 //! - `POST /api/projects/{id}/rc-astro` — run tools (`api::RcAstroRun`); progress in the
 //!   project's `rc_astro`
+//! - `POST /api/projects/{id}/rc-astro/cancel` — stop a run (the tool running is killed; the
+//!   image stays as it was), unless it is already rewriting the image
 //! - `DELETE /api/projects/{id}/rc-astro` — back to the stack as made
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write as _};
 use std::path::{Path as FsPath, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use anyhow::{Context, Result, bail, ensure};
 use api::{RcAstroInfo, RcAstroProduct, RcAstroRun, RcAstroStep, rc_astro_condition, rc_astro_truthy};
@@ -47,10 +50,51 @@ static INFO: Mutex<Option<(PathBuf, u64, RcAstroInfo)>> = Mutex::new(None);
 /// The products the app runs, in the order it runs them.
 const ORDER: [&str; 3] = ["bxt", "nxt", "sxt"];
 
+/// The runs in progress, by project.
+static RUNS: LazyLock<Mutex<HashMap<String, Arc<Ctl>>>> = LazyLock::new(Default::default);
+
+/// A run in progress, for `cancel`: once it rewrites the image it can't be stopped.
+#[derive(Default)]
+struct Ctl {
+    /// (cancelled, committed)
+    phase: Mutex<(bool, bool)>,
+    /// The tool running, killed on cancel.
+    child: Mutex<Option<std::process::Child>>,
+}
+
+impl Ctl {
+    fn check(&self) -> Result<()> {
+        if self.phase.lock().unwrap().0 {
+            bail!(RunCancelled);
+        }
+        Ok(())
+    }
+
+    /// From here the run goes to the end: fails if it was cancelled first.
+    fn commit(&self) -> Result<()> {
+        let mut ph = self.phase.lock().unwrap();
+        if ph.0 {
+            bail!(RunCancelled);
+        }
+        ph.1 = true;
+        Ok(())
+    }
+}
+
 #[derive(Deserialize)]
 struct InfoQuery {
     #[serde(default)]
     refresh: bool,
+}
+
+/// The error a cancelled run ends with.
+#[derive(Debug)]
+struct RunCancelled;
+
+impl std::fmt::Display for RunCancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("cancelled")
+    }
 }
 
 /// A run's lines in the stack's log (`stack/log.jsonl`, under Frames → Stack → Log) and to the
@@ -106,6 +150,28 @@ fn begin(store: &Store, id: &str, stage: &str) -> ApiResult<()> {
     Ok(())
 }
 
+/// `POST …/rc-astro/cancel`: stop the project's run (its image stays as it was).
+async fn cancel(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    let ctl = RUNS
+        .lock()
+        .unwrap()
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| conflict("RC Astro isn't running on this project"))?;
+    {
+        let mut ph = ctl.phase.lock().unwrap();
+        if ph.1 {
+            return Err(conflict("too late to cancel: RC Astro's result is being written"));
+        }
+        ph.0 = true;
+    }
+    if let Some(c) = ctl.child.lock().unwrap().as_mut() {
+        let _ = c.kill();
+    }
+    progress_stage(&s.store, &id, "Cancelling");
+    Ok(StatusCode::ACCEPTED)
+}
+
 /// The tool's products and controls (from the cache unless `refresh`), and its schema version.
 fn describe(cli: &FsPath, refresh: bool) -> Result<(u64, RcAstroInfo)> {
     let mut cache = INFO.lock().unwrap_or_else(|e| e.into_inner());
@@ -149,8 +215,10 @@ fn describe(cli: &FsPath, refresh: bool) -> Result<(u64, RcAstroInfo)> {
 
 /// Records the end of a run: the tools now applied (empty: the stack as made) or the error.
 fn finish(store: &Store, id: &str, res: Result<Vec<RcAstroStep>>, log: &mut RunLog) {
+    let cancelled = res.as_ref().is_err_and(|e| e.downcast_ref::<RunCancelled>().is_some());
     match &res {
         Ok(_) => log.line(format_args!("done in {:.0} s", log.elapsed())),
+        Err(_) if cancelled => log.line(format_args!("cancelled after {:.0} s", log.elapsed())),
         Err(e) => log.line(format_args!("failed after {:.0} s: {e:#}", log.elapsed())),
     }
     let r = store.update(id, |p| {
@@ -164,6 +232,11 @@ fn finish(store: &Store, id: &str, res: Result<Vec<RcAstroStep>>, log: &mut RunL
                 st.stage = "Done".into();
                 st.error = None;
             }
+            // the image is as it was before the run
+            Err(_) if cancelled => {
+                st.stage = "Cancelled".into();
+                st.error = None;
+            }
             Err(e) => {
                 st.stage = "Failed".into();
                 st.error = Some(format!("{e:#}"));
@@ -171,7 +244,7 @@ fn finish(store: &Store, id: &str, res: Result<Vec<RcAstroStep>>, log: &mut RunL
         }
         Ok(())
     });
-    if let Err(e) = &res {
+    if !cancelled && let Err(e) = &res {
         tracing::warn!("RC Astro on {id}: {e:#}");
     }
     if let Err(e) = r {
@@ -326,6 +399,7 @@ fn process(
     schema: u64,
     steps: &[(RcAstroProduct, RcAstroStep, Vec<String>)],
     log: &mut RunLog,
+    ctl: &Ctl,
 ) -> Result<()> {
     let stack = store.stack_dir(id)?;
     let what: Vec<String> = steps
@@ -357,7 +431,8 @@ fn process(
             let out = dir.join(format!("{}.tif", p.key));
             let stage = p.display_name.clone();
             let t = log.elapsed();
-            tool(cli, schema, &p.key, &p.display_name, &current, &out, opts, log, &mut |f| {
+            ctl.check()?;
+            tool(cli, schema, &p.key, &p.display_name, &current, &out, opts, log, ctl, &mut |f| {
                 progress(store, id, &stage, (i as f32 + f) / n)
             })?;
             log.line(format_args!("{} done in {:.0} s", p.display_name, log.elapsed() - t));
@@ -367,6 +442,7 @@ fn process(
                 current = out;
             }
         }
+        ctl.commit()?;
         progress(store, id, "Updating the image", (n - 1.0) / n);
         log.line("updating the image the edits work from");
         let result = if current == input {
@@ -413,6 +489,15 @@ fn progress(store: &Store, id: &str, stage: &str, f: f32) {
     });
 }
 
+fn progress_stage(store: &Store, id: &str, stage: &str) {
+    let _ = store.update(id, |p| {
+        if p.rc_astro.running {
+            p.rc_astro.stage = stage.to_string();
+        }
+        Ok(())
+    });
+}
+
 /// Runs the tool for a JSON document on stdout (its exit status aside: an unlicensed product's
 /// description still comes).
 fn query(cli: &FsPath, args: &[&str]) -> Result<Value> {
@@ -451,6 +536,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/rc-astro", get(info))
         .route("/api/projects/{id}/rc-astro", axum::routing::post(run).delete(revert))
+        .route("/api/projects/{id}/rc-astro/cancel", axum::routing::post(cancel))
 }
 
 async fn run(
@@ -470,9 +556,12 @@ async fn run(
     begin(&s.store, &id, "Starting")?;
     let store = s.store.clone();
     let events = s.jobs.channel(&id);
+    let ctl = Arc::new(Ctl::default());
+    RUNS.lock().unwrap().insert(id.clone(), ctl.clone());
     std::thread::spawn(move || {
         let mut log = RunLog::open(&store, &id, events);
-        let res = process(&store, &id, &cli, schema, &steps, &mut log);
+        let res = process(&store, &id, &cli, schema, &steps, &mut log, &ctl);
+        RUNS.lock().unwrap().remove(&id);
         finish(&store, &id, res.map(|()| steps.into_iter().map(|(_, s, _)| s).collect()), &mut log);
     });
     Ok(StatusCode::ACCEPTED)
@@ -489,6 +578,7 @@ fn tool(
     output: &FsPath,
     opts: &[String],
     log: &mut RunLog,
+    ctl: &Ctl,
     on_progress: &mut dyn FnMut(f32),
 ) -> Result<()> {
     let mut cmd = Command::new(cli);
@@ -504,6 +594,15 @@ fn tool(
         .spawn()
         .with_context(|| format!("running {}", cli.display()))?;
     let mut stderr = child.stderr.take().context("the tool's error output")?;
+    let stdout = child.stdout.take().context("the tool's output")?;
+    // where cancel can kill it (at once if it already was cancelled)
+    {
+        let mut slot = ctl.child.lock().unwrap();
+        if ctl.phase.lock().unwrap().0 {
+            let _ = child.kill();
+        }
+        *slot = Some(child);
+    }
     let errors = std::thread::spawn(move || {
         let mut s = String::new();
         let _ = stderr.read_to_string(&mut s);
@@ -513,7 +612,7 @@ fn tool(
     let mut last = -1.0f32;
     let mut quarter = 0;
     let mut version = String::new();
-    for line in BufReader::new(child.stdout.take().context("the tool's output")?).lines() {
+    for line in BufReader::new(stdout).lines() {
         let Ok(v) = serde_json::from_str::<Value>(&line?) else { continue };
         match v["event"].as_str() {
             Some("progress") => {
@@ -560,8 +659,10 @@ fn tool(
             _ => {}
         }
     }
+    let mut child = ctl.child.lock().unwrap().take().context("the tool's process")?;
     let status = child.wait()?;
     let stderr = errors.join().unwrap_or_default();
+    ctl.check()?;
     if status.code() == Some(77) {
         bail!("{name} isn't licensed on this computer");
     }
@@ -596,6 +697,45 @@ mod tests {
                        "pins": {"ss": 0.0, "sn": 0.0, "ansp": true}}]
         }))
         .unwrap()
+    }
+
+    /// A cancelled run kills the tool running and ends as cancelled; one that is already
+    /// writing its result can't be cancelled.
+    #[cfg(unix)]
+    #[test]
+    fn cancel_kills_the_tool() {
+        let dir = tempfile::tempdir().unwrap();
+        // a stand-in for rc-astro: reports progress, then hangs
+        let cli = dir.path().join("rc-astro");
+        std::fs::write(&cli, "#!/bin/sh\necho '{\"event\":\"progress\",\"done\":10}'\nexec sleep 30\n")
+            .unwrap();
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ctl = Arc::new(Ctl::default());
+        let c2 = ctl.clone();
+        let t = std::time::Instant::now();
+        let run = std::thread::spawn(move || {
+            let mut log = RunLog {
+                file: None,
+                events: tokio::sync::broadcast::channel(16).0,
+                t0: now(),
+                said: Default::default(),
+            };
+            let (i, o) = (dir.path().join("in.tif"), dir.path().join("out.tif"));
+            tool(&cli, 6, "nxt", "NoiseXTerminator", &i, &o, &[], &mut log, &c2, &mut |_| {})
+        });
+        while ctl.child.lock().unwrap().is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        ctl.phase.lock().unwrap().0 = true;
+        ctl.child.lock().unwrap().as_mut().unwrap().kill().unwrap();
+        let e = run.join().unwrap().unwrap_err();
+        assert!(e.downcast_ref::<RunCancelled>().is_some(), "{e:#}");
+        assert!(t.elapsed() < std::time::Duration::from_secs(10), "killed, not waited for");
+        assert!(ctl.commit().is_err(), "a cancelled run doesn't go on to write its result");
+        let late = Ctl::default();
+        late.commit().unwrap();
+        assert!(late.phase.lock().unwrap().1);
     }
 
     #[test]

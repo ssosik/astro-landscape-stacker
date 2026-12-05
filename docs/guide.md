@@ -315,8 +315,9 @@ the Mac app offers them in the **RC Astro** section of the right panel. The app 
 own installed, licensed copy; it doesn't include them, and a tool that isn't licensed on this
 computer is shown greyed out.
 
-Tick the tools to use and click **Run** (about a minute for a 30-megapixel stack). They run on
-the stack's linear data, always in RC Astro's order:
+Tick the tools to use and click **Run** (about a minute for a 30-megapixel stack); **Cancel**
+beside the progress bar stops it and leaves the image as it was. They run on the stack's linear
+data, always in RC Astro's order:
 
 - **BlurXTerminator** sharpens: smaller, rounder stars (**Sharpen Stars**, **Adjust Star Halos**)
   and finer detail in the Milky Way (**Sharpen Nonstellar**).
