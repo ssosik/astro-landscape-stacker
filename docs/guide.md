@@ -48,9 +48,14 @@ corrections keep the frames aligning well. What matters is to correct the frames
 
 **Turn on** (every frame of the batch, the same settings):
 
-- **Denoising: DeepPRIME** (XD or XD2s for the cleanest frames; plain DeepPRIME is faster).
+- **Denoising: DeepPRIME** (DeepPRIME 3 is a good default; XD3 keeps a little more fine
+  detail and takes longer). The default Luminance strength is fine.
 - **Optical corrections: Distortion** (keeps stars and ground aligning across the frame),
-  **Vignetting** and **Chromatic aberration** (the coloured fringes on bright stars).
+  **Vignetting** and **Chromatic aberration** with **Lateral chromatic aberration** (the
+  coloured fringes on bright stars). **Crop** on **Auto** is fine: it only trims the edges
+  that distortion correction leaves, the same on every frame. **Purple fringing** is
+  optional: it can tame purple glows around bright stars, but it can also desaturate magenta
+  parts of the Milky Way; compare on one frame first.
 
 **Turn off:**
 
@@ -62,8 +67,8 @@ corrections keep the frames aligning well. What matters is to correct the frames
   the star, and nothing later removes it. Sharpen the stack instead (BlurXTerminator, or
   **Sharpen** in a layer).
 - **Everything in the Light and Colour tabs:** Exposure, Smart Lighting, Selective Tone,
-  ClearView Plus, Contrast and Microcontrast, Tone Curve, colour rendering and styles, plus
-  presets, crop and horizon. The DNG export below leaves the Light and Colour settings out
+  ClearView Plus, Contrast and Microcontrast, Tone Curve, Color Grading and styles, plus
+  local adjustments, a manual crop, Horizon, Perspective and watermarks. The DNG export below leaves the Light and Colour settings out
   anyway (they only affect DxO's own preview and its JPEG/TIFF exports), but untick them so
   DxO's preview shows what the stacker gets, and so a TIFF export wouldn't carry them.
   Keeping the camera's white balance is fine; set the colour in this app.
