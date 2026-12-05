@@ -54,15 +54,19 @@ corrections keep the frames aligning well. What matters is to correct the frames
 
 **Turn off:**
 
-- **Lens sharpness** (Optical corrections) and any **Unsharp mask**. Sharpening each frame
+- **Lens Sharpness Optimization** (Optical corrections) and any **Unsharp mask**. This one
+  matters most: it is an optical correction, so the DNG export below bakes it in. Sharpening
+  each frame
   leaves a dark ring around every bright star (the sharpening's undershoot). It is hidden
   under the star at first, then shows as a dark, often greenish ring once **Reduce** shrinks
   the star, and nothing later removes it. Sharpen the stack instead (BlurXTerminator, or
   **Sharpen** in a layer).
-- **Everything that edits the look:** exposure, white balance changes, contrast, Smart
-  Lighting, ClearView, colour rendering styles, presets, crop and horizon. They differ from
-  frame to frame or fight the stacker; leave the frames as shot. (Keeping the camera's
-  white balance is fine; set the colour in this app.)
+- **Everything in the Light and Colour tabs:** Exposure, Smart Lighting, Selective Tone,
+  ClearView Plus, Contrast and Microcontrast, Tone Curve, colour rendering and styles, plus
+  presets, crop and horizon. The DNG export below leaves the Light and Colour settings out
+  anyway (they only affect DxO's own preview and its JPEG/TIFF exports), but untick them so
+  DxO's preview shows what the stacker gets, and so a TIFF export wouldn't carry them.
+  Keeping the camera's white balance is fine; set the colour in this app.
 
 **Export:**
 
@@ -509,8 +513,8 @@ darkest corner under the big tree (up to ~20% darker here).
   **Grow +** on the missed water; **Paint −** (Snap to edges on) for small bits.
 - **Trails left in the sky:** lower **Rejection (σ)** to 2.5 and stack again.
 - **Dark (often greenish) rings around bright stars**, showing once **Reduce** shrinks them:
-  the frames were sharpened in the raw developer. Export them again with **Lens sharpness**
-  and any unsharp mask off, then Refresh and Restack (see
+  the frames were sharpened in the raw developer. Export them again with **Lens Sharpness**
+  Optimization and any unsharp mask off, then Refresh and Restack (see
   [Preparing frames in DxO PhotoLab](#preparing-frames-in-dxo-photolab)). Meanwhile, a
   lower **Reduce** or **Brightness** closer to 0 hides them.
 - **A purple or blue glow around bright stars:** an optical halo (lens colour fringing),
