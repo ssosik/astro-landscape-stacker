@@ -1073,6 +1073,24 @@ Desktop (8.3 GB VM, Linux), batch03b:
     `stack/log.jsonl`, or its own `rc-astro.log` the UI shows in the same expander) — without
     opening the menu by itself; the RC Astro section's status line stays as it is.
 
+- **Star reduction weaker in exports than on screen** (user, 2026-12-04). Likely cause (to
+  confirm): **Reduce** isn't a shrink but a curve on each star-layer pixel
+  (`adjust::Stars::process`: `x · (x / (x + 0.05))^(4 · reduce)`, normalised linear), which
+  fades faint pixels (halos) far more than bright ones (cores). That depends on resolution: the
+  preview works on the proxy (about 2400 px wide, `stars-proxy.f16`, area-averaged), where a
+  star's light is spread into fewer, dimmer pixels that fall in the faded range, so stars
+  shrink a lot on screen; the export works at full size (`stars.f16`), where a star's core
+  pixels are bright and mostly kept. The server's adjusted tiles at 1:1 should show the
+  export's (weaker) look.
+  - Confirm: one project, Reduce 1; compare the preview at Fit, the server-rendered tiles at
+    1:1, and the export, on the same crop; measure star sizes (FWHM, or the area above a
+    threshold) in each.
+  - Fixes to weigh: make the curve scale-aware (evaluate it on the star layer blurred to the
+    proxy's scale, or scale the 0.05 knee by the resize factor) so preview and export agree;
+    or a real shrink: a morphological erosion (min filter) of the star layer with a radius in
+    full-size pixels (scaled for the proxy), blended by Reduce, as PixInsight's star reduction
+    does; both on the app's own and on StarXTerminator's star layer.
+
 ## Risks and open questions
 
 - ~~**Fixed port; no Advanced checkbox**~~ Done (user, 2026-12-04): the Mac app's server is on
