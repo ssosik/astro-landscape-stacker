@@ -1200,6 +1200,20 @@ Desktop (8.3 GB VM, Linux), batch03b:
   the stretch per full-size pixel when making the proxy for the star layer only. The
   star-reduction work (2026-12-05) already matched starlight amounts; this is about apparent
   size.
+- **Faint purple/green rings centred on the frame** (user, 2026-12-05, batch05 export):
+  concentric colour bands, about ±0.5 % in colour, around the lens axis (near the image
+  centre). Measured: they are already in a single DxO DNG decoded with LibRaw, so they come
+  from the lens and sensor (colour-dependent vignetting, with what DxO's vignetting correction
+  leaves), not from stacking. They show because the stretch and colour boost amplify faint
+  chroma. Calibration: darks and bias don't cause or fix this; **flats** do (they record each
+  channel's falloff). Options: (1) **flat-frame support**: the user shoots a few flats (same
+  lens, aperture and focus; a tablet or a white T-shirt over the lens at dusk), and the frames
+  are divided by the flat before stacking. In DxO, Vignetting would then be turned off, or the
+  flat taken with the same correction applied. (2) A **synthetic flat**: fit each channel's
+  ratio to luminance as a function of the distance from the optical centre (a radial
+  polynomial or spline, on clear sky, stars removed) and divide it out; it can follow rings,
+  which the x/y polynomial background fit cannot. (3) Check DxO first: export one frame with
+  Vignetting off and on, and compare the rings.
 - ~~**Fixed port; no Advanced checkbox**~~ Done (user, 2026-12-04): the Mac app's server is on
   127.0.0.1:47820 (another port if taken), so WebKit's per-address storage (the guide's
   place) lasts across launches. The Advanced settings checkbox is gone (not as useful as
