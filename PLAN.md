@@ -1198,20 +1198,21 @@ Desktop (8.3 GB VM, Linux), batch03b:
 - **RC Astro licence check** (2026-12-05): BlurXTerminator's licence came back "required: RC-Astro
   could not verify your license" (the other two fine, the internet reachable); the app shows it
   greyed out with that message, as designed. The user to check with `rc-astro license`.
-- **Halos around bright stars** (user, 2026-12-05, batch05): with Reduce 0.81 and Brightness
-  −2 (StarXTerminator's stars), bright stars show a dark greenish ring and a purple glow.
-  Measured (read only, the user's project): the starless image dips to ~0.075 of white within
-  ~12 px of a bright star vs ~0.112 for the sky (the dip is in the stacked image itself: most
-  likely DxO's lens sharpness undershoot, uncovered once Reduce shrinks the core), and a faint
-  purple bloom at 16–40 px (optical; StarXTerminator leaves it in the starless image). The
-  user is re-exporting without sharpening (the guide now says what to turn on and off in DxO,
-  and how to re-export, Refresh and Restack). Prototyped a **Halos** setting under Stars
-  (`scratchpad/halo/fix.py`): around bright stars, the starless image's large-scale level
-  inside a repair radius (2 × the star's extent + 6 px) brought to the sky's level just
-  outside it, feathered. It removes the ring and bloom on clear-sky stars; to build it
-  properly: only stars whose surroundings are all clear sky (the matte; it painted grey discs
-  in the trees otherwise), and keep the fine grain (correct only a blurred version), made once
-  at full size like the reduced star layer. To do if the re-export doesn't settle it.
+- **Halos around bright stars** (user, 2026-12-05, batch05): **fixed** (it was our bug, not
+  DxO's). With Reduce 0.81 and Brightness −2 bright stars showed a dark ring and a purple disc,
+  still there after re-exporting without sharpening. Traced stage by stage (read only on the
+  user's project, then the pipeline rerun on the same DNGs): a single DNG (DxO's and our
+  decode) and the combined sky stack fall off smoothly; the ring appeared in the sky layer,
+  made by `skyline_strip_fix`. It took every open-sky pixel with fewer than *all* frames as the
+  strip above the skyline (`count >= full - 0.5`), but `count` was the clipped mean's kept
+  count, which drops 1–3 frames over half the sky and more around bright stars (the star's
+  wobble is rejected). There it "corrected" the sky toward the ground stack with the star in
+  the (sky − ground) difference: a zero-valued moat 6–12 px out and a blue overshoot at
+  16–40 px. Fix: `Combined.coverage` (frames that saw sky, before rejection) feeds
+  `decompose_layers`; on batch05 the moat (127 of 188 pixels at 9–12 px were 0) and the
+  +21 % blue at 20–28 px are gone, the sky layer matching the stack. The Python reference has
+  the same rule. Needs a Restack. The **Halos** prototype (`scratchpad/halo/fix.py`) is
+  shelved; revisit only if real optical halos remain.
 - **Flaky CI test** (2026-12-04): `stacks_the_ci_batch_through_the_api` failed once on Linux at
   the Grow-out check (`custom_mask()[1300 * 1600 + 800]` was 1, not 0) on a commit that didn't
   touch regions, and passed on rerun. An edge pixel left at 1/255: make the check `< 8`, or find

@@ -29,8 +29,11 @@ pub struct Clipped {
 /// Stacked sky and ground.
 pub struct Combined {
     pub sky: Image,
-    /// Frames that contributed to each sky pixel.
+    /// Frames that contributed to each sky pixel (after rejection).
     pub count: Plane<f32>,
+    /// Frames that saw sky at each pixel (before rejection): where the frames' own ground cut
+    /// in, unlike `count`, which also drops a few frames wherever stars and noise are clipped.
+    pub coverage: Plane<f32>,
     pub ground: Image,
 }
 
@@ -228,7 +231,12 @@ pub fn combine(
         }
         log(format!("  trails restored from {total} frame(s)"));
     }
-    Combined { sky, count: s.count, ground: g.image }
+    let (w, h) = (sky.width, sky.height);
+    let mut coverage = vec![0f32; w * h];
+    coverage.par_iter_mut().enumerate().for_each(|(i, v)| {
+        *v = stacks.sky.iter().filter(|l| l.weight.at(i)).count() as f32;
+    });
+    Combined { sky, count: s.count, coverage: Plane::from_vec(w, h, coverage), ground: g.image }
 }
 
 /// Long, thin groups of rejected-bright pixels (satellite, plane and meteor trails): closed
@@ -516,6 +524,22 @@ mod tests {
         assert!(r.rejected.as_ref().unwrap()[4].get(3, 2));
         // elsewhere all five frames are averaged
         assert_eq!(r.count.data[0], 5.0);
+    }
+
+    #[test]
+    fn coverage_counts_frames_before_rejection() {
+        let (w, h) = (8, 4);
+        let mut sky: Vec<Layer> =
+            (0..5).map(|k| layer(w, h, [0.1 + 0.001 * k as f32, 0.2, 0.3], true)).collect();
+        let i = 2 * w + 3;
+        for c in 0..3 {
+            sky[4].image.plane_mut(c)[i] = f16::from_f32(0.9);
+        }
+        let ground = (0..5).map(|_| layer(w, h, [0.1; 3], true)).collect();
+        let c = combine(&Stacks { sky, ground }, 0, 3.0, None, &mut |_| {});
+        // a star or plane rejected in one frame lowers the kept count, not the coverage
+        assert_eq!(c.count.data[i], 4.0);
+        assert_eq!(c.coverage.data[i], 5.0);
     }
 
     #[test]

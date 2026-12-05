@@ -222,7 +222,7 @@ pub fn run(
     log("Combining sky and ground...".into());
     let c = combine(&stacks, reference, opts.kappa, opts.keep_streaks, log);
     drop(stacks);
-    let (mut sky_img, count, mut ground_img) = (c.sky, c.count, c.ground);
+    let (mut sky_img, count, coverage, mut ground_img) = (c.sky, c.count, c.coverage, c.ground);
 
     // stage 11, replacement part
     if let Some((gf, cov)) = gwarped {
@@ -257,7 +257,7 @@ pub fn run(
                 partly as f64 / a.len() as f64 * 100.0
             ));
             log("Splitting sky and ground layers...".into());
-            let (s, g) = decompose_layers(sky_img, &ground_img, &count, &a, log);
+            let (s, g) = decompose_layers(sky_img, &ground_img, &coverage, &a, log);
             (a, s, g)
         }
     };

@@ -33,7 +33,9 @@ pub fn composite(sky: &Image, ground: &Image, alpha: &Plane<f32>) -> Image {
 }
 
 /// The sky and ground layers (Python `decompose_layers`). The stacked sky is consumed: the sky
-/// layer is built in its buffer.
+/// layer is built in its buffer. `count` is the frames that saw sky at each pixel (coverage,
+/// before rejection): the clipped mean's kept count drops a frame or two all over the sky and
+/// by more around bright stars, which made the strip fix below carve dark rings around them.
 pub fn decompose_layers(
     sky_img: Image,
     ground_img: &Image,
@@ -135,7 +137,8 @@ fn mask_rows(m: &Mask, r0: usize, r1: usize) -> Mask {
 /// different height above their own horizon: steps copying the ridge. The ground stack saw that
 /// sky with all its frames, so where the frame count drops, the sky's smooth background is moved
 /// to match the ground stack's, carrying the (sky - ground) offset over from nearby fully
-/// covered sky; stars and fine detail stay from the sky stack.
+/// covered sky; stars and fine detail stay from the sky stack. `count` must be the frames'
+/// coverage, not the count left after rejection (see `decompose_layers`).
 pub fn skyline_strip_fix(s: &mut Image, ground: &Image, count: &Plane<f32>, alpha: &Plane<f32>, sig_px: f64) {
     let (w, h) = (s.width, s.height);
     let full = count.data.iter().copied().fold(f32::MIN, f32::max);

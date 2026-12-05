@@ -517,14 +517,16 @@ darkest corner under the big tree (up to ~20% darker here).
 - **Water region takes in dark bushes, or misses some water:** **Grow −** on the bushes or
   **Grow +** on the missed water; **Paint −** (Snap to edges on) for small bits.
 - **Trails left in the sky:** lower **Rejection (σ)** to 2.5 and stack again.
-- **Dark (often greenish) rings around bright stars**, showing once **Reduce** shrinks them:
-  the frames were sharpened in the raw developer. Export them again with **Lens Sharpness**
-  Optimization and any unsharp mask off, then Refresh and Restack (see
-  [Preparing frames in DxO PhotoLab](#preparing-frames-in-dxo-photolab)). Meanwhile, a
-  lower **Reduce** or **Brightness** closer to 0 hides them.
-- **A purple or blue glow around bright stars:** an optical halo (lens colour fringing),
-  left in the starless image even by StarXTerminator. **Chromatic aberration** correction in
-  DxO reduces it; a lower **Colour boost** in the stretch keeps it from being emphasised.
+- **Dark rings with a purple disc around bright stars**, showing once **Reduce** shrinks
+  them: stacks made before 2026-12-05 had a bug that carved them around the brightest stars.
+  **Restack** to fix it. If dark rings remain after that, the frames were probably sharpened
+  in the raw developer: export them again with **Lens Sharpness Optimization** and any
+  unsharp mask off, then Refresh and Restack (see
+  [Preparing frames in DxO PhotoLab](#preparing-frames-in-dxo-photolab)).
+- **A faint purple or blue glow around bright stars:** an optical halo (lens colour
+  fringing), left in the starless image even by StarXTerminator. **Chromatic aberration**
+  correction in DxO reduces it; a lower **Colour boost** in the stretch keeps it from being
+  emphasised.
 - **The colour boost turns the sky too blue:** use **Boost about: Sky**.
 - **Preview and export differ slightly:** the preview is a reduced copy; noise reduction and
   sharpening show their true effect when zoomed in, where the viewer renders full-resolution
