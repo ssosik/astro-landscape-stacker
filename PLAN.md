@@ -1091,6 +1091,36 @@ Desktop (8.3 GB VM, Linux), batch03b:
     full-size pixels (scaled for the proxy), blended by Reduce, as PixInsight's star reduction
     does; both on the app's own and on StarXTerminator's star layer.
 
+- **Refresh the folder and restack** (user, 2026-12-05): for a project reading a folder in place
+  (`Project.source`), a **Refresh** button that scans the folder again (frames added, removed
+  or re-exported, e.g. after editing them in DxO) and shows what changed; and a **Restack**
+  button (in the header, beside the state badge) that runs the stack again with the same
+  settings without opening the Frames menu. To note in the UI: a new stack starts RC Astro's
+  tools over (they ran on the old stack), re-detects the automatic regions and replays hand
+  edits on them, and keeps the adjustments.
+- **Clean up what development left behind** (user, 2026-12-05). Found on 2026-12-05:
+  - Session scratch (`/private/tmp/claude-501/…/scratchpad`, 6 GB: the DxO match files, edge
+    and foliage experiments, the test server's data `uidata`, RC Astro test crops): temporary,
+    cleared on reboot; delete once nothing in it is needed (the DxO comparison scripts in
+    `wscripts` were one-off and are not in the repository).
+  - The test server (`target/release/astro-server` on 127.0.0.1:18090, its pid in the scratch
+    folder's `uiserver.pid`): stop it at the end of the work.
+  - The old Mac app's leftovers, now that the renamed app moved the projects (only
+    `~/Library/Application Support/app.astrolandscapestacker.desktop`, 2.2 GB, remains):
+    `~/Library/WebKit/app.astrostacker.desktop` (1.4 MB) and
+    `~/Library/Caches/app.astrostacker.desktop` (74 MB), safe to delete.
+  - Build outputs (regenerable): `target/` 38 GB, `crates/ui/target/` 10 GB,
+    `crates/desktop/target/` 7.2 GB (`cargo clean` in each when space is needed); in
+    `crates/desktop/target/release/bundle/macos/` a stale `rw.53483.astro-stacker_….dmg` from
+    a failed dmg build. The installed app is `/Applications/astro-landscape-stacker.app`.
+  - `crates/desktop/gen/` (Tauri's generated schemas, ignored) and `.DS_Store` files (ignored).
+  - Test data `testdata/` (5 GB, ignored: batch03b, 06a, 14a, 15a, ci, ci-release): keep what
+    the tests and the guide's examples need (`ci` for CI), drop the rest.
+  - `~/.cache/uv` (9.8 GB; uv's package cache, numpy/tifffile/pillow for the analysis scripts
+    among it): `uv cache prune` or `uv cache clean`; shared with other projects, so the user's
+    call.
+  - Not ours to touch: RC Astro's own cache (`~/Library/Caches/rc-astro`), GraXpert, Siril.
+
 ## Risks and open questions
 
 - ~~**Fixed port; no Advanced checkbox**~~ Done (user, 2026-12-04): the Mac app's server is on
