@@ -989,7 +989,20 @@ Desktop (8.3 GB VM, Linux), batch03b:
   (`astro-stacker_astro-data`, pinned in compose.yaml) so its projects stay whatever the
   checkout's folder is called. Left to the user: the local folder `~/Workspace/astro-stacker`.
 
-- **Sky-gradient tools: test GraXpert against our Sky background fit** (user, 2026-12-04; to
+- **GraXpert test: done** (2026-12-05). On batch03b at the preview's size (2048 px; GraXpert
+  1.0.1 AI model, 9 s per run on the GPU), sky only, the spread of the sky background's level
+  across cells (25th percentile per cell, thousandths of the stretch's white; lower is flatter):
+  none 154 (near the horizon 187); **ours degree 2: 35 (67); ours degree 4: 23 (46)**;
+  GraXpert on the whole image 84–107 (123–140; it reads the dark ground as background,
+  under-corrects above the horizon and brightens the lake); GraXpert with the ground filled by
+  our fit's surface 35–39 (43–60), best at smoothing 0: 35 overall, 43 near the horizon, and a
+  smaller worst range (235 vs our 332). So: not clearly better, and only usable with our mask
+  doing the work; not integrated. Its edge near the horizon says a more local surface would
+  help there: the next step is our own **RBF (local) option** for Fit, or horizon-aware
+  weighting. Tools kept: `crates/adjust/examples/bg_fit.rs` (our fit on raw data); the Python
+  harness (prep, fill, compare) was in the session's scratch folder. One image only: worth
+  repeating on a light-polluted batch before deciding for good.
+- (Original note) **Sky-gradient tools: test GraXpert against our Sky background fit** (user, 2026-12-04; to
   revisit). The question: is GraXpert (or another gradient tool) worth integrating?
   - What we have: **Sky background → Fit** (`adjust::background`): a smooth surface (degree 1
     tilt, 2 bowl) fitted to the sky region only, stars and the Milky Way core ignored, then
