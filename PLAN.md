@@ -1101,7 +1101,7 @@ Desktop (8.3 GB VM, Linux), batch03b:
     full-size pixels (scaled for the proxy), blended by Reduce, as PixInsight's star reduction
     does; both on the app's own and on StarXTerminator's star layer.
 
-- **Refresh the folder and restack** (user, 2026-12-05): for a project reading a folder in place
+- ~~**Refresh the folder and restack**~~ Done (2026-12-05): `POST /api/projects/{id}/frames/refresh` (`api::FrameRefresh`: added, removed, changed since the last stack started; the frame metadata follows), **Refresh** under Frames for a folder project with a one-line summary; **Restack** in the header after the state badge, asking first (what a new stack redoes; RC Astro mentioned when used). Checked: outside edits reported right; a restack kept the 7 regions (detected found again, edits replayed, copies kept), the layers and the star settings, and cleared RC Astro. Original note: for a project reading a folder in place
   (`Project.source`), a **Refresh** button that scans the folder again (frames added, removed
   or re-exported, e.g. after editing them in DxO) and shows what changed; and a **Restack**
   button (in the header, beside the state badge) that runs the stack again with the same
@@ -1131,7 +1131,7 @@ Desktop (8.3 GB VM, Linux), batch03b:
     call.
   - Not ours to touch: RC Astro's own cache (`~/Library/Caches/rc-astro`), GraXpert, Siril.
 
-- **Star size with StarXTerminator** (user, 2026-12-05: "a slider for star size / reduction
+- ~~**Star size with StarXTerminator**~~ Done (2026-12-05): once StarXTerminator has run, "StarXTerminator's stars" Reduce and Brightness sliders in the RC Astro section, the same settings as Adjustments → Stars (the star settings now live on the project page, shared by both panels); moving them turns on Separate stars. Original note (user, 2026-12-05: "a slider for star size / reduction
   rate?"). StarXTerminator has no such setting (its options: write the stars image, unscreen,
   tile overlap; the app fixes the first two). Star size comes from elsewhere: BlurXTerminator's
   **Sharpen Stars** and **Adjust Star Halos** (negative shrinks halos) make stars smaller in

@@ -304,6 +304,62 @@ async fn put_source(
     Ok(Json(p))
 }
 
+/// Looks at the frames again (a folder edited outside the app): what was added, removed, or
+/// modified since the last stack started; the frames' metadata follows.
+async fn refresh_frames(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<api::FrameRefresh>> {
+    let p = s.store.get(&id).map_err(not_found)?;
+    if p.job.as_ref().is_some_and(|j| j.state.active()) {
+        return Err(conflict("a stack of this project is queued or running"));
+    }
+    let dir = s.store.frames_src(&id).map_err(internal)?;
+    let since = p.job.as_ref().and_then(|j| j.started_at);
+    let known = p.frame_meta.clone();
+    let (report, meta) = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
+        let mut report = api::FrameRefresh::default();
+        let mut meta = known.clone();
+        let mut seen = std::collections::BTreeSet::new();
+        for e in std::fs::read_dir(&dir)?.filter_map(|e| e.ok()) {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !crate::store::valid_frame_name(&name) || !e.path().is_file() {
+                continue;
+            }
+            seen.insert(name.clone());
+            let modified = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs_f64());
+            if !known.contains_key(&name) {
+                report.added.push(name.clone());
+            } else if let (Some(m), Some(t)) = (modified, since)
+                && m > t
+            {
+                report.changed.push(name.clone());
+            } else {
+                continue;
+            }
+            meta.insert(name, imageio::meta::read_meta(&e.path()).unwrap_or_default());
+        }
+        report.removed = known.keys().filter(|k| !seen.contains(*k)).cloned().collect();
+        meta.retain(|k, _| seen.contains(k));
+        Ok((report, meta))
+    })
+    .await
+    .map_err(internal)?
+    .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("can't read the frames: {e}")))?;
+    s.store
+        .update(&id, |p| {
+            p.frame_meta = meta;
+            Ok(())
+        })
+        .map_err(internal)?;
+    Ok(Json(report))
+}
+
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/projects", get(list_projects).post(create_project))
@@ -316,6 +372,7 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/projects/{id}/stack", post(start_stack))
         .route("/api/projects/{id}/source", put(put_source))
+        .route("/api/projects/{id}/frames/refresh", post(refresh_frames))
         .route("/api/local", get(local_info))
         .route("/api/local/pick", post(pick_folder))
         .route("/api/projects/{id}/events", get(events))

@@ -53,6 +53,8 @@ pub fn RcAstroPanel(
     pid: String,
     project: RwSignal<Option<Project>>,
     error: RwSignal<Option<String>>,
+    /// The star settings (Adjustments → Stars), for StarXTerminator's Reduce.
+    stars: RwSignal<api::Stars>,
 ) -> impl IntoView {
     let info = RwSignal::new(None::<RcAstroInfo>);
     spawn_local(async move {
@@ -186,6 +188,31 @@ pub fn RcAstroPanel(
                 </summary>
                 <p class="muted small">"Your RC Astro tools, run on the stack (about a minute). The result replaces the image every edit works from; the stack itself is kept, to go back to."</p>
                 {move || info.get().map(|i| i.products.into_iter().map(|p| product(p, choices, running)).collect_view())}
+                // StarXTerminator's stars, once applied: their size here too (the same setting as
+                // Adjustments → Stars → Reduce; moving it separates the stars)
+                <Show when=move || state.with(|s| s.applied.iter().any(|a| a.product == "sxt"))>
+                    <div class="rc-stars">
+                        <div class="muted small rc-group-label">"StarXTerminator's stars"</div>
+                        {[("Reduce", 0.0f32, 1.0f32, "Shrinks the stars: narrower, peaks kept (as Adjustments → Stars → Reduce)", true),
+                          ("Brightness", -2.0, 2.0, "The stars' brightness in stops (as Adjustments → Stars → Brightness)", false)]
+                            .into_iter().map(|(label, lo, hi, help, reduce)| {
+                                let value = move || stars.with(|s| if reduce { s.reduce } else { s.brightness });
+                                let set = move |v: f32| stars.update(|s| {
+                                    s.separate = true;
+                                    if reduce { s.reduce = v } else { s.brightness = v }
+                                });
+                                view! {
+                                    <label class="slider" title=format!("{help} (double-click to reset)")>
+                                        <span>{label}</span>
+                                        <input type="range" min=lo max=hi step="0.01" prop:value=move || value().to_string()
+                                            on:input=move |ev| set(event_target_value(&ev).parse().unwrap_or(0.0))
+                                            on:dblclick=move |_| set(0.0)/><crate::fine::Steppers/>
+                                        <span class="num">{move || format!("{:.2}", value())}</span>
+                                    </label>
+                                }
+                            }).collect_view()}
+                    </div>
+                </Show>
                 <div class="row small">
                     <button class="primary" disabled=move || running.get() || !any_on() on:click=run
                         title="Run the chosen tools on the stack, in RC Astro's order (BlurXTerminator, NoiseXTerminator, then StarXTerminator)">

@@ -54,11 +54,19 @@ Upload them again to restack.
 they are: **Open a folder…** on the projects page (a project named after the folder), or
 **Use a folder in place…** under **Frames**. Nothing is copied, nothing in the folder is
 changed or deleted, and you can restack any time; **Use uploads instead** switches back.
+After editing the frames elsewhere (exported again from DxO, some added or deleted), **Refresh**
+under **Frames** looks at the folder again and says what changed: frames added, removed, and
+changed since the last stack. Then **Restack**.
 
 ## Stack
 
 **Stack** is inside **Frames** (in the bar at the top). Click **Stack**. The log shows each
 stage; a batch of 8 full-size frames takes about a minute.
+
+**Restack** (in the bar at the top, after the first stack) stacks again with the same settings,
+after asking: the detected regions are found again on the new stack (your edits on them
+replayed; duplicated and custom regions stay as they are), the adjustments are kept, and RC
+Astro's tools, if used, need running again.
 The defaults under **Settings** suit most batches:
 
 | Setting | Default | What it does |
@@ -252,7 +260,9 @@ the stack's linear data, always in RC Astro's order:
 - **NoiseXTerminator** reduces noise (**Denoise**; or, with **Intensity/Color Separation**,
   separate intensity and colour strengths).
 - **StarXTerminator** separates the stars: its star layer replaces the app's own under
-  **Stars**, so **Separate stars**, **Reduce** and the rest work on its cleaner split.
+  **Stars**, so **Separate stars**, **Reduce** and the rest work on its cleaner split. Once it
+  has run, **Reduce** and **Brightness** for its stars show in the RC Astro section too (the
+  same settings as under Stars; moving them separates the stars).
 
 The result replaces the image every edit works from: the viewer, the adjustments, the regions'
 edges and the export. Your regions and adjustments stay as they are. The stack itself is kept:

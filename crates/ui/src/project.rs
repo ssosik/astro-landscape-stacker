@@ -413,6 +413,30 @@ pub fn ProjectPage() -> impl IntoView {
             }
         });
     };
+    // the folder looked at again: what changed (shown until the next stack)
+    let refreshed = RwSignal::new(None::<api::FrameRefresh>);
+    let refresh_folder = move |_| {
+        let pid = id();
+        spawn_local(async move {
+            match http::post_empty::<api::FrameRefresh>(&format!("/api/projects/{pid}/frames/refresh")).await
+            {
+                Ok(r) => {
+                    refreshed.try_set(Some(r));
+                    refresh();
+                }
+                Err(e) => {
+                    error.try_set(Some(e));
+                }
+            }
+        });
+    };
+    // stack again from the header, asked first (what a new stack redoes)
+    let confirm_restack = RwSignal::new(false);
+    let restack = move |ev| {
+        confirm_restack.set(false);
+        refreshed.set(None);
+        stack(ev);
+    };
     let navigate = StoredValue::new_local(use_navigate());
     // asked in the page, not with the browser's confirm() (the Mac app's WebKit view doesn't
     // show JavaScript dialogs: confirm() answers no there)
@@ -447,6 +471,24 @@ pub fn ProjectPage() -> impl IntoView {
                 view! {
                     <h1 class="page-title" title=p.name.clone()>{p.name.clone()}</h1>
                     <span class=format!("badge {cls}")>{label}</span>
+                    <span class="restack">
+                    <Show when=move || confirm_restack.get()
+                        fallback=move || view! {
+                            <button class="small" on:click=move |_| confirm_restack.set(true)
+                                disabled=move || busy() || project.with(|p| p.as_ref().is_none_or(|p| p.job.is_none()))
+                                title="Stack the frames again with the same settings">"Restack"</button>
+                        }>
+                        <span class="row small delete-confirm">
+                            <span>{move || if project.with(|p| p.as_ref().is_some_and(|p| !p.rc_astro.applied.is_empty())) {
+                                "Stack again? Detected regions are found again (your edits replayed), adjustments kept; RC Astro's tools will need running again."
+                            } else {
+                                "Stack again? Detected regions are found again (your edits replayed); adjustments are kept."
+                            }}</span>
+                            <button class="primary small" on:click=restack disabled=busy>"Restack"</button>
+                            <button class="small" on:click=move |_| confirm_restack.set(false)>"Cancel"</button>
+                        </span>
+                    </Show>
+                    </span>
                     <span class="spacer"></span>
                     <span class="page-actions">
                     <Show when=move || confirm_delete.get()
@@ -512,10 +554,26 @@ pub fn ProjectPage() -> impl IntoView {
                         {move || if project.with(|p| p.as_ref().is_some_and(|p| p.source.is_some())) { "Choose another folder…" } else { "Use a folder in place…" }}
                     </button>
                     <Show when=move || project.with(|p| p.as_ref().is_some_and(|p| p.source.is_some()))>
+                        <button class="small" disabled=busy on:click=refresh_folder
+                            title="Look at the folder again: frames added, removed or exported again since the last stack">"Refresh"</button>
                         <button class="small" disabled=busy on:click=move |_| set_source(None)
                             title="Upload copies of the frames instead">"Use uploads instead"</button>
                     </Show>
                 </Show>
+                {move || refreshed.get().map(|r| {
+                    let part = |n: usize, what: &str| (n > 0).then(|| format!("{n} {what}"));
+                    let parts: Vec<String> =
+                        [part(r.added.len(), "added"), part(r.removed.len(), "removed"), part(r.changed.len(), "changed since the last stack")]
+                            .into_iter().flatten().collect();
+                    let names: Vec<String> = r.added.iter().map(|n| format!("+ {n}"))
+                        .chain(r.removed.iter().map(|n| format!("− {n}")))
+                        .chain(r.changed.iter().map(|n| format!("~ {n}"))).collect();
+                    view! {
+                        <span class="small refresh-note" title=names.join("\n")>
+                            {if parts.is_empty() { "The folder is as it was.".to_string() } else { format!("The folder: {}. Restack to use them.", parts.join(", ")) }}
+                        </span>
+                    }
+                })}
                 <Show when=move || project.with(|p| p.as_ref().is_some_and(|p| p.source.is_none()))>
                     <span class="muted small">"or drop files here. Interrupted uploads resume when the same files are added again."</span>
                 </Show>
@@ -580,6 +638,8 @@ pub fn ProjectPage() -> impl IntoView {
             // into it)
             let controls = document().create_element("div").expect("a controls element");
             let controls_slot = NodeRef::<leptos::html::Div>::new();
+            // the star settings: the Adjustments' Stars tab and the RC Astro section's Reduce
+            let stars = RwSignal::new(project.with_untracked(|p| p.as_ref().map(|p| p.stars).unwrap_or_default()));
             {
                 let c = controls.clone();
                 controls_slot.on_load(move |s| {
@@ -608,9 +668,9 @@ pub fn ProjectPage() -> impl IntoView {
                             <summary><h3 class="inline">"Regions"</h3></summary>
                             <RegionsPanel pid=pid2.clone() project error overlays tool gestures show=region_show toolbar selected=selected_region/>
                         </details>
-                        <crate::rcastro::RcAstroPanel pid=pid2.clone() project error/>
+                        <crate::rcastro::RcAstroPanel pid=pid2.clone() project error stars/>
                         <FramingPanel pid=pid2.clone() project error tool=frame_tool gestures=frame_gestures frame/>
-                        <AdjustPanel pid=pid2 project error canvas preview adjusted selected_region/>
+                        <AdjustPanel pid=pid2 project error canvas preview adjusted selected_region stars/>
                     </aside>
                 </div>
             </section>

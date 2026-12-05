@@ -110,8 +110,7 @@ pub struct FrameFile {
     pub meta: Option<FrameMeta>,
 }
 
-/// Frame metadata: exposure, aperture, ISO, focal length, capture time, camera and lens.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct FrameMeta {
     pub make: Option<String>,
     pub model: Option<String>,
@@ -124,6 +123,19 @@ pub struct FrameMeta {
     pub focal_mm: Option<f64>,
     /// Capture time, `YYYY-MM-DDTHH:MM:SS[.fff][±HH:MM]` (local time as the camera recorded it).
     pub taken: Option<String>,
+}
+
+/// Frame metadata: exposure, aperture, ISO, focal length, capture time, camera and lens.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// `POST /api/projects/{id}/frames/refresh`: how the frames changed since the project last
+/// looked (a folder edited outside the app: frames exported again, added or deleted).
+pub struct FrameRefresh {
+    /// New in the folder.
+    pub added: Vec<String>,
+    /// Gone from the folder.
+    pub removed: Vec<String>,
+    /// Modified since the last stack started.
+    pub changed: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

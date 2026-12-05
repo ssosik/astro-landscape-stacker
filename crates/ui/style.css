@@ -266,8 +266,9 @@ details.sub.stack > summary h2 { font-size: 1.05rem; }
 .page-header .page-title { order: 1; }
 .page-header .badge { order: 2; }
 .page-header .frames-menu { order: 3; }
-.page-header .spacer { order: 4; }
-.page-header .page-actions { order: 5; display: flex; align-items: center; }
+.page-header .restack { order: 4; display: flex; align-items: center; }
+.page-header .spacer { order: 5; }
+.page-header .page-actions { order: 6; display: flex; align-items: center; }
 /* the Frames menu: its summary in the row, its contents a panel dropping down under the header */
 .frames-menu { position: relative; }
 .frames-menu > summary { cursor: pointer; list-style: none; padding: 3px 10px; border: 1px solid var(--line);
@@ -338,3 +339,5 @@ details.sub.stack > summary h2 { font-size: 1.05rem; }
 .result-side .stacked-controls label { display: flex; align-items: center; gap: 6px; width: 100%; }
 .result-side .stacked-controls input[type=range] { flex: 1; min-width: 0; }
 .result-grid.side-closed .result-side .stacked-box { display: none; }
+
+.refresh-note { color: var(--accent); }

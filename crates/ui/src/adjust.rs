@@ -57,12 +57,13 @@ pub fn AdjustPanel(
     adjusted: RwSignal<Option<String>>,
     /// The region the region tools edit: picking a layer of a region selects it.
     selected_region: RwSignal<Option<String>>,
+    /// The star settings (shared with the RC Astro section's Reduce), saved from here.
+    stars: RwSignal<api::Stars>,
 ) -> impl IntoView {
     let layers =
         RwSignal::new(project.with_untracked(|p| p.as_ref().map(|p| p.adjust.clone()).unwrap_or_default()));
     let tone = RwSignal::new(project.with_untracked(|p| p.as_ref().map(|p| p.tone).unwrap_or_default()));
     let saved_tone = RwSignal::new(true);
-    let stars = RwSignal::new(project.with_untracked(|p| p.as_ref().map(|p| p.stars).unwrap_or_default()));
     let saved_stars = RwSignal::new(true);
     // the star layer at the proxy's size, fetched when separation is first on
     let star_proxy = StoredValue::new_local(None::<Vec<f32>>);
