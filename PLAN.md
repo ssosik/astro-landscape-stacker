@@ -1167,6 +1167,21 @@ Desktop (8.3 GB VM, Linux), batch03b:
   it, stack into a temporary folder and swap it in only on success (also protects against a
   failed restack). Same for RC Astro runs: cancel by killing the `rc-astro` child process.
 
+- **Rate frames on import** (user, 2026-12-05): when frames are loaded (upload, folder pick,
+  Refresh), assess each one and hint whether it belongs in the stack: a rating or badge per
+  frame in Frames (e.g. ✓ good / ⚠ suspect, with the reason) and a one-click "exclude the
+  flagged frames" that fills `settings.excluded`; the user decides, nothing is excluded
+  silently. Port the checks the Python tooling had (`~/.claude/skills/night-sky-batches/
+  night_sky_batches.py`, flags described in its SKILL.md): **light** (headlamp, car or
+  flashlight: part of the frame ≥ 1.5× the batch's typical level in any channel; catches red
+  headlamp spill on dark trees and green/white beams), **twilight** (exposure-normalised sky
+  level > 3× the night's dark-sky level), **dark** (lens cap, blocked), **bumped** (framing
+  moved > 2 px against the batch's foreground signature). Possible additions from the
+  stacker itself: star count and FWHM / trailing per frame (clouds, dew, wind shake), and
+  the ground-light excess the stack already logs. Run it on small thumbnails (fast, at
+  import, cached in `frame_meta`), compare each frame to the batch median rather than fixed
+  thresholds, and show the score in the frame list and the Frames grid.
+
 ## Risks and open questions
 
 - ~~**Fixed port; no Advanced checkbox**~~ Done (user, 2026-12-04): the Mac app's server is on
