@@ -914,11 +914,41 @@ async fn stacks_the_ci_batch_through_the_api() {
             assert_eq!(s, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
         }
     }
+    // the frames checked against each other: every frame gets a result (a steady batch: none
+    // flagged); a second run reuses what the first worked out
+    for _ in 0..2 {
+        let (s, _) = call_json(&app, "POST", &format!("/api/projects/{id}/frames/check"), None).await;
+        assert_eq!(s, StatusCode::ACCEPTED);
+        let t = std::time::Instant::now();
+        let p = loop {
+            let p = call_json(&app, "GET", &format!("/api/projects/{id}"), None).await.1;
+            if p["checks"]["running"] == false
+                && p["checks"]["frames"].as_object().is_some_and(|f| !f.is_empty())
+            {
+                break p;
+            }
+            assert!(t.elapsed() < Duration::from_secs(120), "{}", p["checks"]);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        assert_eq!(p["checks"]["error"], Value::Null);
+        let checked = p["checks"]["frames"].as_object().unwrap();
+        assert_eq!(checked.len(), frames.len(), "{checked:?}");
+        for (n, c) in checked {
+            assert!(c["key"].as_str().is_some_and(|k| !k.is_empty()), "{n}");
+            assert!((c["stars"].as_f64().unwrap() - 1.0).abs() < 0.3, "{n}: {c}");
+        }
+    }
+
     let mut events = state.jobs.channel(&id).subscribe();
     let (s, _) = call_json(&app, "POST", &format!("/api/projects/{id}/stack"), None).await;
     assert_eq!(s, StatusCode::ACCEPTED);
     let (s, _) = call_json(&app, "POST", &format!("/api/projects/{id}/stack"), None).await;
     assert_eq!(s, StatusCode::CONFLICT, "one stack at a time per project");
+    assert_eq!(
+        call_json(&app, "POST", &format!("/api/projects/{id}/frames/check"), None).await.0,
+        StatusCode::CONFLICT,
+        "no checks while a stack runs"
+    );
     let p = wait_for_job(&app, &id, Duration::from_secs(300)).await;
     assert_eq!(p["job"]["state"], "done", "{p}");
     assert_eq!(p["job"]["progress"], 1.0);

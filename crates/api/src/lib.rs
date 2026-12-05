@@ -99,6 +99,39 @@ pub struct FolderPath {
     pub path: Option<String>,
 }
 
+/// One frame's check against the batch (`Project::checks`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct FrameCheck {
+    /// Size and modification time of the file checked: a changed file is checked again.
+    pub key: String,
+    #[serde(default)]
+    pub flags: Vec<FrameFlag>,
+    /// Share of the frame brightened by light beyond the batch's usual (0..1).
+    pub light: f32,
+    /// Sky level per unit of exposure, relative to the night's darkest (1 = darkest).
+    pub sky: f32,
+    /// Stars found, relative to the batch median (1 = typical).
+    pub stars: f32,
+    /// Framing shift against the neighbouring frames, px of a 300 px wide outline.
+    pub shift: f32,
+}
+
+/// The frame checks of a project: per frame, and whether a check runs.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct FrameChecks {
+    #[serde(default)]
+    pub frames: BTreeMap<String, FrameCheck>,
+    #[serde(default)]
+    pub running: bool,
+    /// Frames looked at so far in this run, of `total`.
+    #[serde(default)]
+    pub done: u32,
+    #[serde(default)]
+    pub total: u32,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 /// An uploaded frame (or a partial upload).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct FrameFile {
@@ -108,6 +141,43 @@ pub struct FrameFile {
     /// Exposure, ISO, capture time, ... (read when the upload completed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meta: Option<FrameMeta>,
+}
+
+/// Why a frame may not belong in the stack (`FrameCheck::flags`), compared with the rest of the
+/// batch.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameFlag {
+    /// A headlamp, car or flashlight brightens part of the frame.
+    Light,
+    /// A fainter local brightening: perhaps light spill, perhaps nothing.
+    MaybeLight,
+    /// The sky is much brighter than the night's (dusk, dawn, moonrise).
+    Twilight,
+    /// Nearly black: lens cap, or the lens covered.
+    Dark,
+    /// The framing moved against the frames around it (the tripod was bumped).
+    Bumped,
+    /// Fewer stars than the batch (clouds, dew, haze, or out of focus).
+    FewStars,
+}
+
+impl FrameFlag {
+    pub fn describe(self) -> &'static str {
+        match self {
+            FrameFlag::Light => "artificial light (headlamp, car, flashlight)",
+            FrameFlag::MaybeLight => "perhaps a little artificial light",
+            FrameFlag::Twilight => "twilight or moonlight: the sky is much brighter",
+            FrameFlag::Dark => "nearly black (lens cap?)",
+            FrameFlag::Bumped => "the framing moved (tripod bumped?)",
+            FrameFlag::FewStars => "fewer stars (clouds, dew, haze or focus)",
+        }
+    }
+
+    /// Strong enough to suggest leaving the frame out (MaybeLight is only a note).
+    pub fn suggests_excluding(self) -> bool {
+        self != FrameFlag::MaybeLight
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -322,6 +392,10 @@ pub struct Project {
     /// desktop app); nothing in it is ever written or deleted.
     #[serde(default)]
     pub source: Option<String>,
+    /// Each frame checked against the batch (artificial light, twilight, …), a hint for which
+    /// to leave out (`POST /api/projects/{id}/frames/check`).
+    #[serde(default)]
+    pub checks: FrameChecks,
     /// RC Astro's tools run on the stack (`/api/projects/{id}/rc-astro`); cleared when a new
     /// stack replaces it.
     #[serde(default)]

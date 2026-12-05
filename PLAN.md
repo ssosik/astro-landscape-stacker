@@ -1158,23 +1158,21 @@ Desktop (8.3 GB VM, Linux), batch03b:
   the real `rc-astro`: it exits at once, no helper processes left) and the run ends as
   "Cancelled" with the image as it was; refused once the run is writing its result.
 
-- **Rate frames on import** (user, 2026-12-05): when frames are loaded (upload, folder pick,
-  Refresh), assess each one and hint whether it belongs in the stack: a rating or badge per
-  frame in Frames (e.g. ✓ good / ⚠ suspect, with the reason) and a one-click "exclude the
-  flagged frames" that fills `settings.excluded`; the user decides, nothing is excluded
-  silently. Port the checks the Python tooling had (`~/.claude/skills/night-sky-batches/
-  night_sky_batches.py`, flags described in its SKILL.md): **light** (headlamp, car or
-  flashlight: part of the frame ≥ 1.5× the batch's typical level in any channel; catches red
-  headlamp spill on dark trees and green/white beams), **twilight** (exposure-normalised sky
-  level > 3× the night's dark-sky level), **dark** (lens cap, blocked), **bumped** (framing
-  moved > 2 px against the batch's foreground signature). Possible additions from the
-  stacker itself: star count and FWHM / trailing per frame (clouds, dew, wind shake), and
-  the ground-light excess the stack already logs. Run it on small thumbnails (fast, at
-  import, cached in `frame_meta`), compare each frame to the batch median rather than fixed
-  thresholds, and show the score in the frame list and the Frames grid.
-
-## Risks and open questions
-
+- **Rate frames on import** (user, 2026-12-05): **done**. `server/src/checks.rs`, a port of
+  `night-sky-batches`' checks: **light** (thumbnail share ≥ 1.5× brighter than the 30th
+  percentile of up to 6 neighbours each side, opened 3×3, minus the batch median; > 0.05 Light,
+  > 0.02 MaybeLight, a note only), **twilight** (sky ÷ exposure·ISO/f² over 3× the batch's 10th
+  percentile), **dark**, **bumped** (phase correlation of 300×200 outline edge maps against the
+  neighbours, > 2 px) and new **few stars** (local maxima over 8σ at 1/8 size, under 80 % of
+  the batch median). Each frame is decoded once (3 at a time) and its thumbnails and counts
+  kept in `<project>/checks/<name>.bin`, keyed by size and mtime; the comparisons rerun over
+  the batch each time. `POST /api/projects/{id}/frames/check` (refused while stacking); the
+  page calls it whenever the frame list changes, and a folder Refresh does too. Results in
+  `Project.checks`; a **Check** column (✓, ⚠ with reasons and numbers) and **Leave them out**
+  (adds the strongly flagged frames to `settings.excluded`). On batch05 (7.4 s for 30
+  frames): the user's three headlamp frames 0483, 0507, 0510 → Light (0.10, 0.12, 0.09);
+  0484 → MaybeLight (0.028); the rest ≤ 0.018; stars 0.93–1.01; shifts ≤ 0.3 px.
+  Later: star roundness for wind or shake; a contact sheet of the flagged frames.
 - **Stars in the preview vs the export** (user, 2026-12-05): stars look bigger and brighter
   in the preview than in the exported image. Measure first: the same stars in the preview at
   Fit and in the export viewed at the same scale. Likely cause: the preview renders from the

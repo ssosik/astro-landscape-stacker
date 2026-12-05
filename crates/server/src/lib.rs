@@ -3,6 +3,7 @@
 
 pub mod adjust;
 pub mod api;
+pub mod checks;
 pub mod jobs;
 pub mod rcastro;
 pub mod regions;
@@ -79,7 +80,8 @@ pub fn app(state: AppState) -> Router {
         .merge(api::routes())
         .merge(regions::routes())
         .merge(adjust::routes())
-        .merge(rcastro::routes());
+        .merge(rcastro::routes())
+        .merge(checks::routes());
     let router = match ui {
         // the UI's files; any other path (e.g. /p/<id>) is the app's own route: index.html
         Some(dir) => router.fallback_service(
@@ -144,6 +146,7 @@ pub fn start(cfg: Config) -> Result<AppState> {
     if n > 0 {
         tracing::warn!("{n} job(s) were interrupted by the last shutdown");
     }
+    checks::mark_interrupted(&store)?;
     let n = rcastro::mark_interrupted(&store)?;
     if n > 0 {
         tracing::warn!("RC Astro's tools were interrupted on {n} project(s) by the last shutdown");

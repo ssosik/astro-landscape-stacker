@@ -31,6 +31,58 @@ struct Uploading {
     total: f64,
 }
 
+/// Under the frame list: the checks' progress, and leaving out the frames they flag.
+#[component]
+fn CheckSummary(
+    project: RwSignal<Option<Project>>,
+    save_settings: impl Fn(Box<dyn FnOnce(&mut Settings)>) + Copy + Send + Sync + 'static,
+    busy: impl Fn() -> bool + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    // the frames flagged strongly and still stacked
+    let flagged = move || {
+        project.with(|p| {
+            let Some(p) = p else { return Vec::new() };
+            p.checks
+                .frames
+                .iter()
+                .filter(|(n, c)| {
+                    c.flags.iter().any(|f| f.suggests_excluding()) && !p.settings.excluded.contains(n)
+                })
+                .map(|(n, _)| n.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    let leave_out = move |_| {
+        let names = flagged();
+        save_settings(Box::new(move |s| {
+            for n in names {
+                if !s.excluded.contains(&n) {
+                    s.excluded.push(n);
+                }
+            }
+        }))
+    };
+    view! {
+        <p class="small check-summary">{move || project.with(|p| {
+            let c = &p.as_ref()?.checks;
+            if c.running {
+                Some(view! { <span class="muted">{format!("Checking the frames… {} of {}", c.done, c.total)}</span> }.into_any())
+            } else {
+                c.error.clone().map(|e| view! { <span class="error">{format!("Checking the frames failed: {e}")}</span> }.into_any())
+            }
+        })}
+        <Show when=move || !flagged().is_empty()>
+            <span>{move || {
+                let n = flagged().len();
+                format!("{n} frame{} look{} out of place (see Check). ", if n == 1 { "" } else { "s" }, if n == 1 { "s" } else { "" })
+            }}</span>
+            <button class="small" on:click=leave_out disabled=busy
+                title="Untick them under Stack (you can tick any back)">"Leave them out"</button>
+        </Show>
+        </p>
+    }
+}
+
 #[component]
 fn FrameTable(
     frames: RwSignal<Vec<FrameFile>>,
@@ -46,7 +98,9 @@ fn FrameTable(
                 <thead>
                     <tr>
                         <th title="Stack this frame">"Stack"</th>
-                        <th>"File"</th><th>"Time"</th><th>"Exposure"</th><th>"Aperture"</th><th>"ISO"</th>
+                        <th>"File"</th>
+                        <th title="Each frame compared with the batch: artificial light, twilight, a bumped tripod, clouds">"Check"</th>
+                        <th>"Time"</th><th>"Exposure"</th><th>"Aperture"</th><th>"ISO"</th>
                         <th>"Focal"</th><th>"Size"</th>
                         <th title="Take the whole ground from this one frame (an untracked exposure)">"Ground frame"</th>
                         <th title="Align everything to this frame (default: the middle one)">"Reference"</th>
@@ -72,6 +126,10 @@ fn FrameTable(
                                             })) }/>
                                     </td>
                                     <td>{f.name.clone()}{(!f.complete).then(|| view! { <span class="badge busy">"partial"</span> })}</td>
+                                    <td class="check">{
+                                        let n = f.name.clone();
+                                        move || project.with(|p| p.as_ref().and_then(|p| p.checks.frames.get(&n).cloned())).map(check_badge)
+                                    }</td>
                                     <td>{fmt::taken(&m)}</td>
                                     <td>{fmt::exposure(&m)}</td>
                                     <td>{fmt::aperture(&m)}</td>
@@ -101,6 +159,7 @@ fn FrameTable(
                     </For>
                 </tbody>
             </table>
+            <CheckSummary project save_settings busy/>
             <p class="muted small">{move || {
                 let s = settings();
                 let n = frames.with(|f| f.iter().filter(|f| f.complete && !s.excluded.contains(&f.name) && s.ground_frame.as_ref() != Some(&f.name)).count());
@@ -184,6 +243,48 @@ pub fn ProjectPage() -> impl IntoView {
         });
     };
     refresh();
+
+    // the frames are checked against each other whenever the list changes (the server keeps
+    // what it worked out per file, so an unchanged list is quick); progress polled meanwhile
+    let checked_list = StoredValue::new(None::<Vec<(String, u64)>>);
+    let polling = StoredValue::new(false);
+    let poll_checks = move || {
+        if polling.get_value() {
+            return;
+        }
+        polling.set_value(true);
+        let pid = id();
+        spawn_local(async move {
+            loop {
+                gloo_timers::future::TimeoutFuture::new(1000).await;
+                let Ok(p) = http::get::<Project>(&format!("/api/projects/{pid}")).await else { break };
+                let running = p.checks.running;
+                if project.try_set(Some(p)).is_some() || !running {
+                    // the page was left, or the checks are done
+                    break;
+                }
+            }
+            polling.try_set_value(false);
+        });
+    };
+    Effect::new(move |_| {
+        let list: Vec<(String, u64)> =
+            frames.with(|f| f.iter().filter(|f| f.complete).map(|f| (f.name.clone(), f.size)).collect());
+        // not before the project is loaded, nor while a stack runs (tracked: checked after it)
+        if project.with(|p| p.as_ref().map(Project::stacking)) != Some(false) {
+            return;
+        }
+        if list.is_empty() || checked_list.with_value(|l| l.as_ref() == Some(&list)) {
+            return;
+        }
+        checked_list.set_value(Some(list));
+        let pid = id();
+        spawn_local(async move {
+            if http::post_json_accepted(&format!("/api/projects/{pid}/frames/check"), &()).await.is_ok() {
+                poll_checks();
+            }
+        });
+    });
 
     // the job's events: log history then live lines, progress, status (reconnects after a drop)
     let alive = Arc::new(AtomicBool::new(true));
@@ -735,6 +836,37 @@ fn SettingsForm(
                 </div>
         </details>
     }
+}
+
+/// A frame's check, in the frame list: ✓, or what stands out (the numbers in the tooltip).
+fn check_badge(c: api::FrameCheck) -> impl IntoView {
+    use api::FrameFlag;
+    let short = |f: FrameFlag| match f {
+        FrameFlag::Light => "light",
+        FrameFlag::MaybeLight => "light?",
+        FrameFlag::Twilight => "twilight",
+        FrameFlag::Dark => "dark",
+        FrameFlag::Bumped => "moved",
+        FrameFlag::FewStars => "few stars",
+    };
+    let mut title: Vec<String> = c.flags.iter().map(|f| f.describe().to_string()).collect();
+    title.push(format!(
+        "light {:.1} % of the frame · sky ×{:.2} the night's darkest · stars ×{:.2} the batch's · moved {:.1} px",
+        c.light * 100.0,
+        c.sky,
+        c.stars,
+        c.shift
+    ));
+    let strong = c.flags.iter().any(|f| f.suggests_excluding());
+    let (cls, text) = if c.flags.is_empty() {
+        ("check ok", "✓".to_string())
+    } else {
+        (
+            if strong { "check warn" } else { "check note" },
+            format!("⚠ {}", c.flags.iter().map(|&f| short(f)).collect::<Vec<_>>().join(", ")),
+        )
+    };
+    view! { <span class=cls title=title.join("\n")>{text}</span> }
 }
 
 /// The element an event came from, as a concrete type.

@@ -101,6 +101,20 @@ corrections keep the frames aligning well. What matters is to correct the frames
    Uploads go in 16 MB pieces; if one is interrupted, add the same files again and it resumes.
 3. The table lists each frame's time, exposure, ISO, aperture and focal length. Untick
    **Stack this frame** to leave a frame out (a test shot, a bumped frame).
+4. **Check** compares each frame with the rest of the batch as soon as the frames are in
+   (about 10 seconds for 30 frames; again after **Refresh** or new uploads). ✓ means nothing
+   stands out; ⚠ says what does, with the numbers in its tooltip:
+   - **light**: a headlamp, car or flashlight lit part of the frame. **light?** is fainter
+     spill, only a note: look at the frame before leaving it out.
+   - **twilight**: the sky is over 3× as bright as the night's darkest frames (dusk, dawn or
+     moonrise).
+   - **dark**: nearly black (lens cap, or the lens covered).
+   - **moved**: the framing shifted against the frames either side (the tripod was bumped).
+   - **few stars**: under 80 % of the batch's stars (clouds, dew, haze, or focus).
+
+   **Leave them out** unticks every frame with a ⚠ (not **light?**); tick any back to keep
+   it. Nothing is left out unless you choose to. Frames are only judged against each other,
+   so a batch that is all twilight shows no twilight flags.
 
 The raw files are kept for 2 hours after a stack, then deleted to save space; the results stay.
 Upload them again to restack.

@@ -8,6 +8,7 @@
 //! | GET | `/api/projects/{id}/frames` | uploaded frames and partial uploads |
 //! | PUT | `/api/projects/{id}/frames/{name}?offset=N&complete=true` | resumable upload chunk |
 //! | DELETE | `/api/projects/{id}/frames/{name}` | |
+//! | POST | `/api/projects/{id}/frames/check` | check the frames against each other (`checks.rs`) |
 //! | POST | `/api/projects/{id}/stack` | queue a stack |
 //! | GET | `/api/projects/{id}/events` | WebSocket: log history, then live `jobs::Event`s |
 //! | GET | `/api/projects/{id}/outputs`, `…/outputs/{file}` | results of the last stack |
@@ -363,6 +364,10 @@ async fn refresh_frames(
             Ok(())
         })
         .map_err(internal)?;
+    // the frame checks follow (a frame exported again with the same size is only seen here)
+    if !(report.added.is_empty() && report.changed.is_empty() && report.removed.is_empty()) {
+        crate::checks::start(s.store.clone(), id);
+    }
     Ok(Json(report))
 }
 

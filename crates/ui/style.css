@@ -54,6 +54,11 @@ table.frames { width: 100%; border-collapse: collapse; margin-top: 10px; font-si
 table.frames th { text-align: left; color: var(--muted); font-weight: 500; border-bottom: 1px solid var(--line); padding: 4px 6px; }
 table.frames td { border-bottom: 1px solid #1c212c; padding: 4px 6px; white-space: nowrap; }
 table.frames td.num { text-align: right; }
+table.frames td.check .ok { color: var(--ok); }
+table.frames td.check .warn { color: var(--warn); }
+table.frames td.check .note { color: var(--muted); }
+.check-summary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0 0; }
+.check-summary:empty { display: none; }
 tr.excluded td { opacity: 0.45; }
 tr.partial td { color: var(--warn); }
 .upload { display: flex; gap: 10px; align-items: center; margin-top: 10px; }
