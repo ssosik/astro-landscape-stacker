@@ -1121,6 +1121,17 @@ Desktop (8.3 GB VM, Linux), batch03b:
     call.
   - Not ours to touch: RC Astro's own cache (`~/Library/Caches/rc-astro`), GraXpert, Siril.
 
+- **Star size with StarXTerminator** (user, 2026-12-05: "a slider for star size / reduction
+  rate?"). StarXTerminator has no such setting (its options: write the stars image, unscreen,
+  tile overlap; the app fixes the first two). Star size comes from elsewhere: BlurXTerminator's
+  **Sharpen Stars** and **Adjust Star Halos** (negative shrinks halos) make stars smaller in
+  the image itself, and the app's **Stars → Reduce** works on StarXTerminator's star layer once
+  applied. To do: under StarXTerminator in the RC Astro section, a **Reduce** slider (and
+  **Brightness**) that is the same setting as Stars → Reduce, with a note that it applies to
+  StarXTerminator's stars, turning on **Separate stars** when moved; depends on fixing
+  Reduce's strength in exports first (the item above: a real, scale-aware shrink), so the
+  slider means the same on screen and in the export.
+
 ## Risks and open questions
 
 - ~~**Fixed port; no Advanced checkbox**~~ Done (user, 2026-12-04): the Mac app's server is on
