@@ -12,8 +12,8 @@ use std::path::{Path as FsPath, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use api::{
-    Edit, JobState, MaskView, Mode, NewRegion, Project, Region, RegionKind, RegionPatch, RegionRef,
-    RegionSource, Shape, Stroke,
+    Edit, MaskView, Mode, NewRegion, Project, Region, RegionKind, RegionPatch, RegionRef, RegionSource,
+    Shape, Stroke,
 };
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
@@ -57,6 +57,7 @@ struct TileQuery {
 pub fn after_stack(
     store: &Store,
     id: &str,
+    stack: &FsPath,
     image: &Image,
     matte: &Plane<f32>,
     log: &mut dyn FnMut(String),
@@ -66,7 +67,7 @@ pub fn after_stack(
     if p.regions.is_empty() {
         return Ok(());
     }
-    let (dir, stack) = (regions_dir(store, id)?, store.stack_dir(id)?);
+    let dir = regions_dir(store, id)?;
     let (w, h) = (matte.width, matte.height);
     let mut rebuilt = Vec::new();
     let mut dropped = Vec::new();
@@ -75,7 +76,7 @@ pub fn after_stack(
     for r in order.iter().filter_map(|id| p.regions.iter().find(|r| &r.id == id)) {
         let rd = dir.join(&r.id);
         let base = if r.auto {
-            match mask_for(r.kind, RegionSource::Detect, matte, Some(image), &stack)? {
+            match mask_for(r.kind, RegionSource::Detect, matte, Some(image), stack)? {
                 Some(m) => m,
                 None => {
                     log(format!("  region \"{}\" dropped: not found in the new stack", r.name));
@@ -98,7 +99,7 @@ pub fn after_stack(
             }
         };
         let strokes = read_edits(&rd)?;
-        write_region(&dir, &r.id, w, h, &base, &strokes, &stack)?;
+        write_region(&dir, &r.id, w, h, &base, &strokes, stack)?;
         if r.auto {
             log(format!("  region \"{}\" detected again", r.name));
         }
@@ -827,10 +828,12 @@ pub fn routes() -> Router<AppState> {
 
 /// Regions are drawn on the finished stack, and not while a new one may rewrite it.
 fn stacked(p: &Project) -> ApiResult<()> {
-    match &p.job {
-        Some(j) if j.state == JobState::Done => Ok(()),
-        Some(j) if j.state.active() => Err(conflict("a stack of this project is queued or running")),
-        _ => Err(conflict("no finished stack: stack the frames first")),
+    if p.stacking() {
+        Err(conflict("a stack of this project is queued or running"))
+    } else if p.stack_job().is_some() {
+        Ok(())
+    } else {
+        Err(conflict("no finished stack: stack the frames first"))
     }
 }
 

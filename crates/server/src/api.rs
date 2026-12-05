@@ -65,6 +65,12 @@ pub(crate) struct Version {
     pub v: Option<String>,
 }
 
+/// Cancel the project's queued or running stack; the last finished stack stays.
+async fn cancel_stack(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<api::Project>> {
+    s.store.get(&id).map_err(not_found)?;
+    Ok(Json(s.jobs.cancel(&s.store, &id).map_err(conflict)?))
+}
+
 pub(crate) fn conflict(e: impl std::fmt::Display) -> ApiError {
     ApiError(StatusCode::CONFLICT, e.to_string())
 }
@@ -311,11 +317,11 @@ async fn refresh_frames(
     Path(id): Path<String>,
 ) -> ApiResult<Json<api::FrameRefresh>> {
     let p = s.store.get(&id).map_err(not_found)?;
-    if p.job.as_ref().is_some_and(|j| j.state.active()) {
+    if p.stacking() {
         return Err(conflict("a stack of this project is queued or running"));
     }
     let dir = s.store.frames_src(&id).map_err(internal)?;
-    let since = p.job.as_ref().and_then(|j| j.started_at);
+    let since = p.stack_job().and_then(|j| j.started_at);
     let known = p.frame_meta.clone();
     let (report, meta) = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
         let mut report = api::FrameRefresh::default();
@@ -371,6 +377,7 @@ pub fn routes() -> Router<AppState> {
             put(upload_chunk).delete(delete_frame).layer(DefaultBodyLimit::disable()),
         )
         .route("/api/projects/{id}/stack", post(start_stack))
+        .route("/api/projects/{id}/stack/cancel", post(cancel_stack))
         .route("/api/projects/{id}/source", put(put_source))
         .route("/api/projects/{id}/frames/refresh", post(refresh_frames))
         .route("/api/local", get(local_info))
@@ -393,7 +400,10 @@ async fn stream_events(s: AppState, id: String, mut socket: WebSocket) {
     // subscribe first, so nothing between the history and the live events is lost
     let mut rx = s.jobs.channel(&id).subscribe();
     let mut history: Vec<String> = Vec::new();
-    if let Ok(dir) = s.store.stack_dir(&id)
+    // a running stack's log is in its own folder until it replaces the last stack
+    let stacking = s.store.get(&id).is_ok_and(|p| p.stacking());
+    let dir = if stacking { s.store.new_stack_dir(&id) } else { s.store.stack_dir(&id) };
+    if let Ok(dir) = dir
         && let Ok(text) = tokio::fs::read_to_string(dir.join("log.jsonl")).await
     {
         history = text.lines().map(str::to_string).collect();

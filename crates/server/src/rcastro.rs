@@ -94,10 +94,7 @@ impl RunLog {
 fn begin(store: &Store, id: &str, stage: &str) -> ApiResult<()> {
     store
         .update(id, |p| {
-            ensure!(
-                p.job.as_ref().is_some_and(|j| j.state == api::JobState::Done),
-                "this project has no finished stack"
-            );
+            ensure!(p.stack_job().is_some(), "this project has no finished stack");
             ensure!(!p.busy(), "this project is busy (a stack or RC Astro's tools are running)");
             p.rc_astro.running = true;
             p.rc_astro.progress = 0.0;

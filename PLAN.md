@@ -1155,17 +1155,19 @@ Desktop (8.3 GB VM, Linux), batch03b:
   Reduce's strength in exports first (the item above: a real, scale-aware shrink), so the
   slider means the same on screen and in the export.
 
-- **Cancel a stack** (user, 2026-12-05): a **Cancel** button beside the running stack (in
-  Frames → Stack, and in the header while it runs), also for a queued one. Today there is no
-  way to stop a job: the worker runs `engine::pipeline::run` in `spawn_blocking`
-  (`server/src/jobs.rs`) to the end. Approach: a per-project cancel flag (an `AtomicBool` the
-  `Jobs` registry holds); `POST /api/projects/{id}/stack/cancel` sets it, or drops a queued
-  job; the pipeline checks it at its stage boundaries and in its per-frame loops through the
-  log callback or a new `should_stop` callback, returning a "cancelled" error; the job ends
-  as a new `JobState::Cancelled` (or Failed with "cancelled"). What it leaves: the stack
-  folder was cleared at the start, so a cancelled restack loses the previous result; to keep
-  it, stack into a temporary folder and swap it in only on success (also protects against a
-  failed restack). Same for RC Astro runs: cancel by killing the `rc-astro` child process.
+- **Cancel a stack** (user, 2026-12-05): **done**. **Cancel stack** in the header (in place
+  of Restack while a stack is queued or running) and **Cancel** beside the Stack button.
+  `POST /api/projects/{id}/stack/cancel`: a queued stack is cancelled at once (the worker skips
+  it); a running one stops at its next log line (`Emitter::line` unwinds with `jobs::Cancelled`,
+  told apart from a crash; from the regions' update on, it runs to the end). New
+  `JobState::Cancelled`. A stack is now made in `stack-new/` and replaces `stack/` only when it
+  succeeds (renamed aside, then removed), so the last stack stays viewable and editable while a
+  new one runs and survives a failure, cancel or server restart; `Project.previous` keeps its
+  job meanwhile and `Project::stack_job()` is "the stack in place" (viewer, adjust, export, RC
+  Astro, regions, frame refresh). RC Astro's state is cleared only when a new stack replaces
+  the old. Region edits are still refused while a stack runs (it rebuilds them at the end).
+  Needs about twice the stack's disk space during a run. Tested on the CI batch
+  (`check_cancel`). RC Astro runs can't be cancelled yet (kill the `rc-astro` child: to do).
 
 - **Rate frames on import** (user, 2026-12-05): when frames are loaded (upload, folder pick,
   Refresh), assess each one and hint whether it belongs in the stack: a rating or badge per
@@ -1184,6 +1186,17 @@ Desktop (8.3 GB VM, Linux), batch03b:
 
 ## Risks and open questions
 
+- **Stars in the preview vs the export** (user, 2026-12-05): stars look bigger and brighter
+  in the preview than in the exported image. Measure first: the same stars in the preview at
+  Fit and in the export viewed at the same scale. Likely cause: the preview renders from the
+  reduced proxy, so it averages the linear data and then applies the stretch and curves. The
+  export stretches at full size and is only reduced when viewed. A nonlinear stretch after
+  averaging lifts a star's faint wings, so small stars spread over a whole proxy pixel and look
+  larger. Options: render stars from a separate proxy (the star layer reduced by max or peak,
+  then a size correction); render the preview at a higher resolution when zoomed out; or apply
+  the stretch per full-size pixel when making the proxy for the star layer only. The
+  star-reduction work (2026-12-05) already matched starlight amounts; this is about apparent
+  size.
 - ~~**Fixed port; no Advanced checkbox**~~ Done (user, 2026-12-04): the Mac app's server is on
   127.0.0.1:47820 (another port if taken), so WebKit's per-address storage (the guide's
   place) lasts across launches. The Advanced settings checkbox is gone (not as useful as

@@ -6,6 +6,7 @@
 //! cache/         memory-mapped scratch files of the running job (frames, stacks)
 //! stack/         the last stack: stack.tif, stack-preview.jpg, -sky.tif, -ground.tif,
 //!                -mask.png, -skycount.png, log.jsonl
+//! stack-new/     the stack being made; it replaces stack/ only when it succeeds
 //! ```
 //!
 //! `project.json` is rewritten atomically (temp file + rename) under one lock.
@@ -44,6 +45,7 @@ impl Store {
             created: now(),
             settings: Settings::default(),
             job: None,
+            previous: None,
             raws_delete_after: None,
             raws_deleted_at: None,
             frame_meta: Default::default(),
@@ -154,6 +156,11 @@ impl Store {
         let root = data_dir.join("projects");
         std::fs::create_dir_all(&root).with_context(|| format!("creating {}", root.display()))?;
         Ok(Self { root, lock: Mutex::new(()) })
+    }
+
+    /// Where a running stack writes; it replaces `stack_dir` once it succeeds.
+    pub fn new_stack_dir(&self, id: &str) -> Result<PathBuf> {
+        Ok(self.dir(id)?.join("stack-new"))
     }
 
     pub fn stack_dir(&self, id: &str) -> Result<PathBuf> {

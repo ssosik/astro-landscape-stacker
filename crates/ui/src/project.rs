@@ -228,7 +228,9 @@ pub fn ProjectPage() -> impl IntoView {
     let done = Memo::new(move |_| {
         project.with(|p| {
             let p = p.as_ref()?;
-            let j = p.job.as_ref().filter(|j| j.state == JobState::Done)?;
+            // the stack in place: the last finished one, also while a new one runs or after one
+            // failed or was cancelled
+            let j = p.stack_job()?;
             // RC Astro's tools rewrite the image the viewer shows: a new version for its tiles
             Some((p.id.clone(), j.finished_at.unwrap_or(0.0).max(p.rc_astro.version)))
         })
@@ -430,6 +432,21 @@ pub fn ProjectPage() -> impl IntoView {
             }
         });
     };
+    // stop a queued or running stack (the last finished stack stays)
+    let cancel_stack = move |_| {
+        let pid = id();
+        spawn_local(async move {
+            match http::post_empty::<Project>(&format!("/api/projects/{pid}/stack/cancel")).await {
+                Ok(p) => {
+                    project.try_set(Some(p));
+                }
+                Err(e) => {
+                    error.try_set(Some(e));
+                }
+            }
+        });
+    };
+    let stacking = move || project.with(|p| p.as_ref().is_some_and(Project::stacking));
     // stack again from the header, asked first (what a new stack redoes)
     let confirm_restack = RwSignal::new(false);
     let restack = move |ev| {
@@ -472,6 +489,10 @@ pub fn ProjectPage() -> impl IntoView {
                     <h1 class="page-title" title=p.name.clone()>{p.name.clone()}</h1>
                     <span class=format!("badge {cls}")>{label}</span>
                     <span class="restack">
+                    <Show when=move || !stacking() fallback=move || view! {
+                        <button class="small" on:click=cancel_stack
+                            title="Stop this stack; the last finished stack stays">"Cancel stack"</button>
+                    }>
                     <Show when=move || confirm_restack.get()
                         fallback=move || view! {
                             <button class="small" on:click=move |_| confirm_restack.set(true)
@@ -487,6 +508,7 @@ pub fn ProjectPage() -> impl IntoView {
                             <button class="primary small" on:click=restack disabled=busy>"Restack"</button>
                             <button class="small" on:click=move |_| confirm_restack.set(false)>"Cancel"</button>
                         </span>
+                    </Show>
                     </Show>
                     </span>
                     <span class="spacer"></span>
@@ -595,6 +617,9 @@ pub fn ProjectPage() -> impl IntoView {
             {move || project.get().map(|p| view! { <SettingsForm settings=p.settings.clone() save_settings busy/> })}
             <div class="row">
                 <button class="primary" on:click=stack disabled=busy>"Stack"</button>
+                <Show when=stacking>
+                    <button on:click=cancel_stack title="Stop this stack; the last finished stack stays">"Cancel"</button>
+                </Show>
                 {move || project.get().and_then(|p| p.job).map(|j| {
                     let active = j.state.active();
                     let (stage, f) = progress.get();

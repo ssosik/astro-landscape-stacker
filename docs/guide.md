@@ -122,6 +122,14 @@ stage; a batch of 8 full-size frames takes about a minute.
 after asking: the detected regions are found again on the new stack (your edits on them
 replayed; duplicated and custom regions stay as they are), the adjustments are kept, and RC
 Astro's tools, if used, need running again.
+
+While a new stack runs, the last one stays on screen: you can keep adjusting it and exporting
+(drawing on regions waits until the stack finishes). It is replaced only when the new stack
+succeeds. **Cancel stack** (in the bar at the top, in place of Restack) or **Cancel** (beside
+**Stack**) stops a queued or running stack within a few seconds, and the last stack and its
+RC Astro results stay as they were. The same happens if a stack fails or the app quits
+mid-stack.
+
 The defaults under **Settings** suit most batches:
 
 | Setting | Default | What it does |

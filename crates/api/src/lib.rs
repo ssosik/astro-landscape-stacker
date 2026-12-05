@@ -198,6 +198,8 @@ pub enum JobState {
     Failed,
     /// The server stopped while the job was queued or running.
     Interrupted,
+    /// Stopped by the user (`POST …/stack/cancel`).
+    Cancelled,
 }
 
 impl JobState {
@@ -287,6 +289,11 @@ pub struct Project {
     pub settings: Settings,
     #[serde(default)]
     pub job: Option<Job>,
+    /// The finished stack still in `stack/` while `job` is a newer one that is queued or
+    /// running, or that failed or was cancelled (a new stack replaces the old only once it
+    /// succeeds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<Job>,
     /// When the uploaded raws will be deleted (2 hours after a stack finishes).
     #[serde(default)]
     pub raws_delete_after: Option<f64>,
@@ -315,7 +322,8 @@ pub struct Project {
     /// desktop app); nothing in it is ever written or deleted.
     #[serde(default)]
     pub source: Option<String>,
-    /// RC Astro's tools run on the stack (`/api/projects/{id}/rc-astro`); cleared by a new stack.
+    /// RC Astro's tools run on the stack (`/api/projects/{id}/rc-astro`); cleared when a new
+    /// stack replaces it.
     #[serde(default)]
     pub rc_astro: RcAstroState,
 }
@@ -324,6 +332,21 @@ impl Project {
     /// A stack queued or running, or RC Astro's tools running on it.
     pub fn busy(&self) -> bool {
         self.job.as_ref().is_some_and(|j| j.state.active()) || self.rc_astro.running
+    }
+
+    /// The job that made the stack in `stack/`, if there is one: the last job when it finished,
+    /// otherwise the finished one before it (kept while a newer stack runs, or after it failed
+    /// or was cancelled).
+    pub fn stack_job(&self) -> Option<&Job> {
+        match &self.job {
+            Some(j) if j.state == JobState::Done => Some(j),
+            _ => self.previous.as_ref().filter(|j| j.state == JobState::Done),
+        }
+    }
+
+    /// A stack queued or running.
+    pub fn stacking(&self) -> bool {
+        self.job.as_ref().is_some_and(|j| j.state.active())
     }
 }
 

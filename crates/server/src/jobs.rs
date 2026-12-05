@@ -1,10 +1,18 @@
 //! Stacking jobs: one worker runs them in order (a stack uses every core and several GB, so two
 //! at once would only compete). Each job's log lines and progress go to a per-project broadcast
-//! channel (the WebSocket) and to `stack/log.jsonl` (history for clients that connect later).
+//! channel (the WebSocket) and to `log.jsonl` in its stack folder (history for clients that
+//! connect later).
+//!
+//! A stack is made in `stack-new/` and replaces `stack/` only when it succeeds, so the last
+//! stack stays viewable and editable while a new one runs, and survives a failed or cancelled
+//! one (`Project::previous` keeps its job record meanwhile). Cancelling a running stack takes
+//! effect at its next log line: `Emitter::line` unwinds with [`Cancelled`], which the worker
+//! tells apart from a crash.
 
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
@@ -32,6 +40,9 @@ const STAGES: &[(&str, &str, f32)] = &[
     ("Updating the regions", "Updating the regions", 0.98),
 ];
 
+/// The unwind payload of a cancelled stack.
+pub struct Cancelled;
+
 /// Writes events to the broadcast channel and to `log.jsonl`, and keeps the project's job
 /// progress up to date.
 struct Emitter<'a> {
@@ -40,10 +51,23 @@ struct Emitter<'a> {
     events: &'a broadcast::Sender<Event>,
     log: std::fs::File,
     t0: f64,
+    /// Set by `Jobs::cancel`; checked at every log line until `committed`.
+    cancel: Arc<AtomicBool>,
+    /// From the regions' update on, the stack runs to the end (the update holds the regions'
+    /// lock and rewrites them in place).
+    committed: bool,
 }
 
 impl Emitter<'_> {
+    /// Stops the stack (unwinding to the worker) if it was cancelled. Called outside any lock.
+    fn check(&self) {
+        if !self.committed && self.cancel.load(Ordering::Relaxed) {
+            std::panic::resume_unwind(Box::new(Cancelled));
+        }
+    }
+
     fn line(&mut self, message: String) {
+        self.check();
         let stage = stage_of(&message);
         self.send(Event::Log { t: now() - self.t0, message });
         if let Some((stage, fraction)) = stage {
@@ -69,9 +93,43 @@ impl Emitter<'_> {
 pub struct Jobs {
     tx: mpsc::UnboundedSender<String>,
     channels: Mutex<HashMap<String, broadcast::Sender<Event>>>,
+    /// Each project's cancel flag for its queued or running stack.
+    cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
 }
 
 impl Jobs {
+    /// Cancel project `id`'s stack: a queued one at once (the worker then skips it), a running
+    /// one at its next log line (it ends as Cancelled; the last finished stack stays). Fails if
+    /// none is queued or running.
+    pub fn cancel(&self, store: &Store, id: &str) -> Result<Project> {
+        let (p, (state, fraction)) = store.update(id, |p| {
+            let Some(j) = p.job.as_mut().filter(|j| j.state.active()) else {
+                bail!("no stack of this project is queued or running");
+            };
+            if j.state == JobState::Queued {
+                j.state = JobState::Cancelled;
+                j.stage = "Cancelled".into();
+                j.finished_at = Some(now());
+            } else {
+                j.stage = "Cancelling".into();
+            }
+            Ok((j.state, j.progress))
+        })?;
+        if let Some(flag) = self.cancels.lock().unwrap().get(id) {
+            flag.store(true, Ordering::Relaxed);
+        }
+        if state == JobState::Cancelled {
+            let _ = self.channel(id).send(Event::Status { state, error: None });
+        } else {
+            let _ = self.channel(id).send(Event::Progress { stage: "Cancelling".into(), fraction });
+        }
+        Ok(p)
+    }
+
+    fn cancel_flag(&self, id: &str) -> Arc<AtomicBool> {
+        self.cancels.lock().unwrap().entry(id.to_string()).or_default().clone()
+    }
+
     /// The project's event channel (created on first use).
     pub fn channel(&self, id: &str) -> broadcast::Sender<Event> {
         self.channels
@@ -91,8 +149,11 @@ impl Jobs {
             if p.raws_deleted_at.is_some() {
                 bail!("the raws were deleted after the last stack; upload them again");
             }
-            // a new stack: RC Astro's tools (if any ran) start over on it
-            p.rc_astro = Default::default();
+            // the finished stack stays (in stack/, with its RC Astro state) until this one
+            // succeeds; a failed or cancelled one leaves `previous` as it was
+            if p.job.as_ref().is_some_and(|j| j.state == JobState::Done) {
+                p.previous = p.job.take();
+            }
             p.job = Some(Job {
                 state: JobState::Queued,
                 queued_at: now(),
@@ -104,16 +165,23 @@ impl Jobs {
             });
             Ok(())
         })?;
+        self.cancels.lock().unwrap().insert(id.to_string(), Arc::new(AtomicBool::new(false)));
         let _ = self.channel(id).send(Event::Status { state: JobState::Queued, error: None });
         self.tx.send(id.to_string()).context("the job worker has stopped")?;
         Ok(p)
     }
 }
 
-/// Mark jobs left queued or running by a previous server run as interrupted.
+/// Mark jobs left queued or running by a previous server run as interrupted (the last finished
+/// stack stays), and remove half-made stacks.
 pub fn mark_interrupted(store: &Store) -> Result<usize> {
     let mut n = 0;
     for p in store.list()? {
+        if let Ok(dir) = store.new_stack_dir(&p.id)
+            && dir.exists()
+        {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
         if p.job.as_ref().is_some_and(|j| j.state.active()) {
             store.update(&p.id, |p| {
                 if let Some(j) = &mut p.job {
@@ -129,8 +197,30 @@ pub fn mark_interrupted(store: &Store) -> Result<usize> {
     Ok(n)
 }
 
-/// Run one stack: the same steps as `astro-stack stack --parts`, writing into `stack/`.
-fn run(store: &Store, id: &str, events: &broadcast::Sender<Event>) -> Result<()> {
+fn panic_message(p: &Box<dyn std::any::Any + Send>) -> String {
+    p.downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| p.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic".into())
+}
+
+/// Move the new stack into place (the old one renamed aside first, then removed).
+fn replace_stack(new: &Path, stack: &Path) -> Result<()> {
+    let old = stack.with_file_name("stack-old");
+    if old.exists() {
+        std::fs::remove_dir_all(&old)?;
+    }
+    if stack.exists() {
+        std::fs::rename(stack, &old).context("moving the last stack aside")?;
+    }
+    std::fs::rename(new, stack).context("moving the new stack into place")?;
+    let _ = std::fs::remove_dir_all(&old);
+    Ok(())
+}
+
+/// Run one stack: the same steps as `astro-stack stack --parts`, writing into `stack-new/`,
+/// which then replaces `stack/`.
+fn run(store: &Store, id: &str, events: &broadcast::Sender<Event>, cancel: Arc<AtomicBool>) -> Result<()> {
     let (p, ()) = store.update(id, |p| {
         if let Some(j) = &mut p.job {
             j.state = JobState::Running;
@@ -141,16 +231,23 @@ fn run(store: &Store, id: &str, events: &broadcast::Sender<Event>) -> Result<()>
     })?;
     let _ = events.send(Event::Status { state: JobState::Running, error: None });
     // the uploads, or the source folder (read only)
-    let (frames_dir, cache, stack) = (store.frames_src(id)?, store.cache_dir(id)?, store.stack_dir(id)?);
-    // a fresh start: the last stack's outputs and any stale scratch files go
+    let (frames_dir, cache, stack) = (store.frames_src(id)?, store.cache_dir(id)?, store.new_stack_dir(id)?);
+    // a fresh start: any stale scratch files and half-made stack go
     for dir in [&cache, &stack] {
         if dir.exists() {
             std::fs::remove_dir_all(dir)?;
         }
         std::fs::create_dir_all(dir)?;
     }
-    let mut em =
-        Emitter { store, id, events, log: std::fs::File::create(stack.join("log.jsonl"))?, t0: now() };
+    let mut em = Emitter {
+        store,
+        id,
+        events,
+        log: std::fs::File::create(stack.join("log.jsonl"))?,
+        t0: now(),
+        cancel,
+        committed: false,
+    };
 
     let inputs = stack_inputs(&frames_dir, &p)?;
     let d = imageio::discover::discover(&inputs, &imageio::discover::DiscoverOptions::default())?;
@@ -160,6 +257,7 @@ fn run(store: &Store, id: &str, events: &broadcast::Sender<Event>) -> Result<()>
     let ids: Vec<String> = d.frames.iter().map(|f| f.id.clone()).collect();
     em.line(format!("Loading {} frames", d.frames.len()));
     let frames = imageio::batch::load_frames(&d, Some(&cache))?;
+    em.check();
     let space = imageio::batch::output_space(&d, false);
     let gf = match &p.settings.ground_frame {
         None => None,
@@ -195,12 +293,22 @@ fn run(store: &Store, id: &str, events: &broadcast::Sender<Event>) -> Result<()>
     imageio::batch::OutputPaths::new(&stack.join("stack.tif")).save(&o, &space, true, ids.len())?;
     em.line("Building the viewer tiles".into());
     write_tiles(&stack.join("tiles"), &o, ids.len())?;
+    em.check();
+    // no way back from here: the regions are rebuilt for the new stack, which replaces the old
+    em.committed = true;
     if !store.get(id)?.regions.is_empty() {
         em.line("Updating the regions".into());
-        crate::regions::after_stack(store, id, &o.result, &o.alpha, &mut |m| em.line(m))?;
+        crate::regions::after_stack(store, id, &stack, &o.result, &o.alpha, &mut |m| em.line(m))?;
     }
     drop(o);
     let _ = std::fs::remove_dir_all(&cache).and_then(|_| std::fs::create_dir_all(&cache));
+    replace_stack(&stack, &store.stack_dir(id)?)?;
+    // RC Astro's tools (if any ran) were on the old stack
+    store.update(id, |p| {
+        p.previous = None;
+        p.rc_astro = Default::default();
+        Ok(())
+    })?;
     em.line("Done".into());
     Ok(())
 }
@@ -229,19 +337,33 @@ pub fn stage_of(message: &str) -> Option<(&'static str, f32)> {
 /// Start the worker. `retention_s`: how long raws are kept after a stack finishes.
 pub fn start(store: Arc<Store>, retention_s: f64) -> Arc<Jobs> {
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    let jobs = Arc::new(Jobs { tx, channels: Mutex::new(HashMap::new()) });
+    let jobs =
+        Arc::new(Jobs { tx, channels: Mutex::new(HashMap::new()), cancels: Mutex::new(HashMap::new()) });
     let j = jobs.clone();
     tokio::spawn(async move {
         while let Some(id) = rx.recv().await {
-            let (st, events) = (store.clone(), j.channel(&id));
+            // cancelled (or deleted) while queued
+            if !store.get(&id).is_ok_and(|p| p.job.as_ref().is_some_and(|j| j.state == JobState::Queued)) {
+                continue;
+            }
+            let (st, events, cancel) = (store.clone(), j.channel(&id), j.cancel_flag(&id));
             let id2 = id.clone();
-            let outcome = tokio::task::spawn_blocking(move || run(&st, &id2, &events)).await;
-            let error = match outcome {
-                Ok(Ok(())) => None,
-                Ok(Err(e)) => Some(format!("{e:#}")),
-                Err(e) => Some(format!("the stack crashed: {e}")),
+            let outcome = tokio::task::spawn_blocking(move || run(&st, &id2, &events, cancel)).await;
+            let (state, error) = match outcome {
+                Ok(Ok(())) => (JobState::Done, None),
+                Ok(Err(e)) => (JobState::Failed, Some(format!("{e:#}"))),
+                Err(e) if e.is_panic() => match e.into_panic().downcast::<Cancelled>() {
+                    Ok(_) => (JobState::Cancelled, None),
+                    Err(p) => (JobState::Failed, Some(format!("the stack crashed: {}", panic_message(&p)))),
+                },
+                Err(e) => (JobState::Failed, Some(format!("the stack crashed: {e}"))),
             };
-            let state = if error.is_none() { JobState::Done } else { JobState::Failed };
+            if state != JobState::Done
+                && let Ok(dir) = store.new_stack_dir(&id)
+            {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+            j.cancels.lock().unwrap().remove(&id);
             let res = store.update(&id, |p| {
                 if let Some(job) = &mut p.job {
                     job.state = state;
@@ -250,6 +372,8 @@ pub fn start(store: Arc<Store>, retention_s: f64) -> Arc<Jobs> {
                     if state == JobState::Done {
                         job.progress = 1.0;
                         job.stage = "Done".into();
+                    } else if state == JobState::Cancelled {
+                        job.stage = "Cancelled".into();
                     }
                 }
                 // uploaded raws are deleted a while after; a source folder is never touched

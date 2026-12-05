@@ -67,7 +67,7 @@ async fn adjusted_tile(
     axum::extract::Query(q): axum::extract::Query<TileQuery>,
 ) -> ApiResult<Response> {
     let p = s.store.get(&id).map_err(not_found)?;
-    if !p.job.as_ref().is_some_and(|j| j.state == api::JobState::Done) {
+    if p.stack_job().is_none() {
         return Err(conflict("no finished stack"));
     }
     let (c, r) = tile
@@ -134,7 +134,7 @@ fn coarse(stack: &FsPath, separate: bool, full_width: usize) -> Result<Arc<adjus
 /// The stack's colours: the source profile's name, when the working colours are its.
 async fn color(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<api::ColorInfo>> {
     let p = s.store.get(&id).map_err(not_found)?;
-    if !p.job.as_ref().is_some_and(|j| j.state == api::JobState::Done) {
+    if p.stack_job().is_none() {
         return Ok(Json(api::ColorInfo::default()));
     }
     let stack = s.store.stack_dir(&id).map_err(internal)?;
@@ -258,7 +258,7 @@ async fn export(
     axum::extract::Query(q): axum::extract::Query<ExportQuery>,
 ) -> ApiResult<Response> {
     let p = s.store.get(&id).map_err(not_found)?;
-    if !p.job.as_ref().is_some_and(|j| j.state == api::JobState::Done) {
+    if p.stack_job().is_none() {
         return Err(conflict("no finished stack"));
     }
     let tiff = match file.as_str() {
@@ -408,7 +408,7 @@ fn mask_proxy(w: usize, h: usize, mask: &[u8]) -> Vec<u8> {
 
 async fn proxy(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
     let p = s.store.get(&id).map_err(not_found)?;
-    if !p.job.as_ref().is_some_and(|j| j.state == api::JobState::Done) {
+    if p.stack_job().is_none() {
         return Err(conflict("no finished stack"));
     }
     let stack = s.store.stack_dir(&id).map_err(internal)?;
@@ -921,7 +921,7 @@ fn stack_profile(stack: &FsPath) -> Result<Option<Vec<u8>>> {
 
 async fn stars_proxy(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
     let p = s.store.get(&id).map_err(not_found)?;
-    if !p.job.as_ref().is_some_and(|j| j.state == api::JobState::Done) {
+    if p.stack_job().is_none() {
         return Err(conflict("no finished stack"));
     }
     let stack = s.store.stack_dir(&id).map_err(internal)?;
@@ -940,7 +940,7 @@ async fn stars_proxy(State(s): State<AppState>, Path(id): Path<String>) -> ApiRe
 /// The fully reduced star layer at the proxy's size (the preview's Reduce).
 async fn stars_reduced_proxy(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
     let p = s.store.get(&id).map_err(not_found)?;
-    if !p.job.as_ref().is_some_and(|j| j.state == api::JobState::Done) {
+    if p.stack_job().is_none() {
         return Err(conflict("no finished stack"));
     }
     let stack = s.store.stack_dir(&id).map_err(internal)?;

@@ -138,16 +138,23 @@ fn folder_name(path: &str) -> String {
 }
 
 pub fn job_label(p: &Project) -> (&'static str, String) {
+    let stacked = |j: &api::Job| format!("Stacked {}", j.finished_at.map(fmt::when).unwrap_or_default());
+    // a stack that didn't finish, and the finished one still in place, if any
+    let ended = |cls: &'static str, what: &str| match &p.previous {
+        Some(prev) => {
+            (cls, format!("{what}; showing the stack of {}", stacked(prev).trim_start_matches("Stacked ")))
+        }
+        None => (cls, what.to_string()),
+    };
     match &p.job {
         None => ("idle", "Not stacked yet".into()),
         Some(j) => match j.state {
             JobState::Queued => ("busy", "Queued".into()),
             JobState::Running => ("busy", format!("Stacking: {} ({:.0}%)", j.stage, j.progress * 100.0)),
-            JobState::Done => {
-                ("done", format!("Stacked {}", j.finished_at.map(fmt::when).unwrap_or_default()))
-            }
-            JobState::Failed => ("failed", "Stack failed".into()),
-            JobState::Interrupted => ("failed", "Interrupted".into()),
+            JobState::Done => ("done", stacked(j)),
+            JobState::Failed => ended("failed", "Stack failed"),
+            JobState::Interrupted => ended("failed", "Interrupted"),
+            JobState::Cancelled => ended("idle", "Stack cancelled"),
         },
     }
 }

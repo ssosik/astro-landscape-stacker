@@ -358,6 +358,56 @@ async fn check_adjust(app: &Router, id: &str) {
     );
 }
 
+/// Cancelling: a queued stack at once, a running one soon; the last finished stack stays in
+/// place (viewable, its regions untouched) and nothing half-made is left.
+async fn check_cancel(app: &Router, state: &server::AppState, id: &str) {
+    let uri = |p: &str| format!("/api/projects/{id}/{p}");
+    assert_eq!(
+        call_json(app, "POST", &uri("stack/cancel"), None).await.0,
+        StatusCode::CONFLICT,
+        "nothing to cancel"
+    );
+    let before = call_json(app, "GET", &format!("/api/projects/{id}"), None).await.1;
+    let done_at = before["job"]["finished_at"].clone();
+    // a second project waits behind this one's stack: cancelled while queued
+    let other = new_project(app).await;
+    assert_eq!(call_json(app, "POST", &uri("stack"), None).await.0, StatusCode::ACCEPTED);
+    assert_eq!(
+        call_json(app, "POST", &format!("/api/projects/{other}/stack"), None).await.0,
+        StatusCode::ACCEPTED
+    );
+    let (s, p) = call_json(app, "POST", &format!("/api/projects/{other}/stack/cancel"), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(p["job"]["state"], "cancelled", "a queued stack is cancelled at once");
+    // the running one: once it has started, the last stack is still viewable meanwhile
+    let t = std::time::Instant::now();
+    loop {
+        let p = call_json(app, "GET", &format!("/api/projects/{id}"), None).await.1;
+        if p["job"]["state"] == "running" && p["job"]["stage"] != "Starting" {
+            assert_eq!(p["previous"]["finished_at"], done_at, "the finished stack's job kept");
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "{p}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (s, _) = call(app, "GET", &uri("outputs/stack-preview.jpg"), Body::empty(), false).await;
+    assert_eq!(s, StatusCode::OK, "the last stack is served while a new one runs");
+    let (s, p) = call_json(app, "POST", &uri("stack/cancel"), None).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    let p = wait_for_job(app, id, Duration::from_secs(120)).await;
+    assert_eq!(p["job"]["state"], "cancelled", "{p}");
+    assert_eq!(p["job"]["error"], Value::Null);
+    assert_eq!(p["previous"]["finished_at"], done_at);
+    assert_eq!(p["regions"], before["regions"], "regions untouched");
+    assert!(!state.store.new_stack_dir(id).unwrap().exists(), "the half-made stack is removed");
+    let (s, _) = call(app, "GET", &uri("outputs/stack-preview.jpg"), Body::empty(), false).await;
+    assert_eq!(s, StatusCode::OK, "the last stack stays");
+    let (s, _) = call_json(app, "GET", &uri("tiles/result/info.json"), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let other = wait_for_job(app, &other, Duration::from_secs(10)).await;
+    assert_eq!(other["job"]["state"], "cancelled", "the worker skipped the cancelled one");
+}
+
 /// Regions on a finished stack: create from the matte, overlay tiles, rename, delete.
 async fn check_regions(app: &Router, id: &str) {
     let base = format!("/api/projects/{id}/regions");
@@ -972,6 +1022,7 @@ async fn stacks_the_ci_batch_through_the_api() {
         state.store.cache_dir(&id).unwrap().read_dir().unwrap().next().is_none(),
         "scratch files cleaned up"
     );
+    check_cancel(&app, &state, &id).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
