@@ -1052,7 +1052,7 @@ Desktop (8.3 GB VM, Linux), batch03b:
   they show on GitHub too; trunk copies them into the UI build (a `copy-dir`), served next to
   the guide, not compiled into the wasm (keeps it small). From the user's own photos.
 
-- **Duplicate a region** (user, 2026-12-04): a **Duplicate** button on each row of the regions
+- ~~**Duplicate a region**~~ Done (2026-12-05): **Duplicate** on each regions-table row; `POST …/regions/{rid}/duplicate` copies the region folder under a new id (not auto, no redo), names it "<name> copy" (then "copy 2"…), places it after the original and its earlier copies, and copies its adjustment layers. Original note: a **Duplicate** button on each row of the regions
   table, making "<name> copy" with the same mask (`mask.png`) and edit history, as a custom
   region (so a new stack doesn't re-detect it), with its own adjustment layer. Uses: edit a
   variant of a region without losing the original (a tighter Trees for sharpening), or split a
@@ -1061,7 +1061,7 @@ Desktop (8.3 GB VM, Linux), batch03b:
   its own region). Server: `POST /api/projects/{id}/regions/{rid}/duplicate`, copying the
   region's folder under a new id.
 
-- **RC Astro runs open the Frames menu; its log belongs in the Stack log** (user, 2026-12-04).
+- ~~**RC Astro runs open the Frames menu; its log belongs in the Stack log**~~ Done (2026-12-05): Frames/Stack open only for an active stack job; `rcastro::RunLog` appends "RC Astro: …" lines to `stack/log.jsonl` and the project's event channel. Original note:
   - The bug: `api::Project::busy()` includes `rc_astro.running` (so a stack and an RC Astro run
     can't overlap), and the project page opens Frames and Stack whenever the project is busy
     (`ui/src/project.rs`, the effect after "Frames and Stack fold away"), which was meant only
@@ -1145,6 +1145,9 @@ Desktop (8.3 GB VM, Linux), batch03b:
   Ground layer, Matte, Sky frames) and the view-only Exposure/Contrast moved from above the
   image into a "Stacked Frames" section first in the right panel (the viewer renders them
   through a portal); the "Result" heading went, so the image starts under the header.
+- **RC Astro licence check** (2026-12-05): BlurXTerminator's licence came back "required: RC-Astro
+  could not verify your license" (the other two fine, the internet reachable); the app shows it
+  greyed out with that message, as designed. The user to check with `rc-astro license`.
 - **Flaky CI test** (2026-12-04): `stacks_the_ci_batch_through_the_api` failed once on Linux at
   the Grow-out check (`custom_mask()[1300 * 1600 + 800]` was 1, not 0) on a commit that didn't
   touch regions, and passed on rerun. An edge pixel left at 1/255: make the check `< 8`, or find

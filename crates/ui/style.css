@@ -246,11 +246,11 @@ details.sub.stack > summary h2 { font-size: 1.05rem; }
    then its state), the section's own heading only once */
 .result-side .regions h3 { display: none; }
 .result-side .regions-table, .result-side .regions-table tbody { display: block; }
-.result-side .regions-table tr { display: grid; grid-template-columns: 20px 28px minmax(0, 1fr) auto auto;
+.result-side .regions-table tr { display: grid; grid-template-columns: 20px 28px minmax(0, 1fr) auto auto auto;
   align-items: center; gap: 2px 6px; padding: 4px 0; border-bottom: 1px solid var(--line); }
 .result-side .regions-table tr.head { display: flex; border-bottom: none; }
 .result-side .regions-table td { padding: 0; }
-.result-side .regions-table tr:not(.head) td:nth-child(4) { grid-column: 3 / 6; grid-row: 2; font-size: 0.78rem; }
+.result-side .regions-table tr:not(.head) td:nth-child(4) { grid-column: 3 / 7; grid-row: 2; font-size: 0.78rem; }
 .result-side .regions-table input[type=color] { width: 26px; height: 22px; padding: 0; }
 .result-side .regions-table button { padding: 2px 8px; font-size: 0.8rem; }
 

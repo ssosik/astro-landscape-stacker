@@ -204,6 +204,20 @@ fn build(dir: &FsPath, rid: &str, stack: &FsPath, kind: RegionKind, from: Region
     Ok(true)
 }
 
+fn copy_dir(from: &FsPath, to: &FsPath) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from).with_context(|| format!("reading {}", from.display()))? {
+        let e = e?;
+        let target = to.join(e.file_name());
+        if e.file_type()?.is_dir() {
+            copy_dir(&e.path(), &target)?;
+        } else {
+            std::fs::copy(e.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
 async fn create(
     State(s): State<AppState>,
     Path(id): Path<String>,
@@ -311,6 +325,83 @@ fn dependents(graph: &[(String, Vec<String>)], rid: &str) -> Vec<String> {
         .map(|(id, _)| id.clone())
         .collect();
     in_use_order(graph, &deps)
+}
+
+/// A copy of a region: the same starting mask and edits (so its own undo history), as a region of
+/// its own that a new stack doesn't detect again, with copies of its adjustment layers, after
+/// the original. Named "<name> copy" (then "copy 2", …).
+async fn duplicate(
+    State(s): State<AppState>,
+    Path((id, rid)): Path<(String, String)>,
+) -> ApiResult<impl IntoResponse> {
+    let p = s.store.get(&id).map_err(not_found)?;
+    stacked(&p)?;
+    let orig = p
+        .regions
+        .iter()
+        .find(|r| r.id == rid)
+        .cloned()
+        .ok_or_else(|| not_found(format!("no region {rid}")))?;
+    let taken = |n: &str| p.regions.iter().any(|r| r.name == n);
+    let base: String = orig.name.chars().take(70).collect();
+    let orig_name = base.clone();
+    let name = std::iter::once(format!("{base} copy"))
+        .chain((2..).map(|k| format!("{base} copy {k}")))
+        .find(|n| !taken(n))
+        .unwrap_or_default();
+    let new = uuid::Uuid::new_v4().simple().to_string();
+    let dir = regions_dir(&s.store, &id).map_err(internal)?;
+    {
+        let (dir, rid, new) = (dir.clone(), rid.clone(), new.clone());
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let _g = EDITS.lock().unwrap();
+            let tmp = dir.join(format!(".{new}.tmp"));
+            let _ = std::fs::remove_dir_all(&tmp);
+            copy_dir(&dir.join(&rid), &tmp)?;
+            // nothing to redo in the copy
+            let _ = std::fs::remove_file(tmp.join("undone.json"));
+            std::fs::rename(&tmp, dir.join(&new))?;
+            Ok(())
+        })
+        .await
+        .map_err(internal)?
+        .map_err(internal)?;
+    }
+    let region = Region { id: new.clone(), name, auto: false, redo: 0, version: now(), ..orig };
+    let (p, ()) = s
+        .store
+        .update(&id, |p| {
+            // after the original and its earlier copies
+            let copy_of = format!("{} copy", orig_name);
+            let at = p
+                .regions
+                .iter()
+                .rposition(|r| r.id == rid || r.name.starts_with(&copy_of))
+                .map_or(p.regions.len(), |i| i + 1);
+            p.regions.insert(at, region);
+            // its layers too, each after the last of the original's
+            let copies: Vec<api::AdjustLayer> = p
+                .adjust
+                .iter()
+                .filter(|l| l.region.as_ref() == Some(&rid))
+                .map(|l| api::AdjustLayer {
+                    id: uuid::Uuid::new_v4().simple().to_string(),
+                    region: Some(new.clone()),
+                    ..l.clone()
+                })
+                .collect();
+            let after = p
+                .adjust
+                .iter()
+                .rposition(|l| l.region.as_ref() == Some(&rid))
+                .map_or(p.adjust.len(), |i| i + 1);
+            for (k, l) in copies.into_iter().enumerate() {
+                p.adjust.insert(after + k, l);
+            }
+            Ok(())
+        })
+        .map_err(internal)?;
+    Ok((StatusCode::CREATED, Json(p)))
 }
 
 /// Apply an edit (brush stroke, fill, gradient, line) to a region.
@@ -729,6 +820,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/projects/{id}/regions/{rid}/edits", axum::routing::post(edit))
         .route("/api/projects/{id}/regions/{rid}/undo", axum::routing::post(undo))
         .route("/api/projects/{id}/regions/{rid}/redo", axum::routing::post(redo))
+        .route("/api/projects/{id}/regions/{rid}/duplicate", axum::routing::post(duplicate))
         .route("/api/projects/{id}/regions.zip", get(masks_zip))
         .route("/api/projects/{id}/regions/{rid}/tiles/{level}/{tile}", get(tile))
 }

@@ -666,6 +666,7 @@ pub fn RegionsPanel(
                         let url = format!("{row_base}/{rid}");
                         let (r1, r2, r3, r4) = (rid.clone(), rid.clone(), rid.clone(), rid.clone());
                         let (u1, u2, u3) = (url.clone(), url.clone(), url.clone());
+                        let u4 = format!("{url}/duplicate");
                         view! {
                             <tr class:selected=move || selected.get().as_ref() == Some(&r1)
                                 on:click=move |_| selected.set(Some(r2.clone()))>
@@ -710,6 +711,14 @@ pub fn RegionsPanel(
                                     })}
                                 </td>
                                 <td><a class="small" href=format!("{url}/mask.png") download=format!("{}-mask.png", r.name)>"Mask"</a></td>
+                                <td>
+                                    <button title="A copy of this region (same mask and edits, its own undo) with a copy of its adjustment layer, to edit separately"
+                                        on:click=move |ev| {
+                                        ev.stop_propagation();
+                                        let u = u4.clone();
+                                        apply(Box::pin(async move { http::post_empty::<Project>(&u).await }));
+                                    }>"Duplicate"</button>
+                                </td>
                                 <td>
                                     <button on:click=move |ev| {
                                         ev.stop_propagation();

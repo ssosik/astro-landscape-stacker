@@ -20,7 +20,7 @@
 //!   project's `rc_astro`
 //! - `DELETE /api/projects/{id}/rc-astro` — back to the stack as made
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write as _};
 use std::path::{Path as FsPath, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -51,6 +51,43 @@ const ORDER: [&str; 3] = ["bxt", "nxt", "sxt"];
 struct InfoQuery {
     #[serde(default)]
     refresh: bool,
+}
+
+/// A run's lines in the stack's log (`stack/log.jsonl`, under Frames → Stack → Log) and to the
+/// pages watching the project's events, as the stack's own lines are.
+struct RunLog {
+    file: Option<std::fs::File>,
+    events: tokio::sync::broadcast::Sender<api::Event>,
+    t0: f64,
+    said: std::collections::HashSet<String>,
+}
+
+impl RunLog {
+    fn elapsed(&self) -> f64 {
+        now() - self.t0
+    }
+
+    fn line(&mut self, message: impl std::fmt::Display) {
+        let e = api::Event::Log { t: now() - self.t0, message: format!("RC Astro: {message}") };
+        if let (Some(f), Ok(text)) = (&mut self.file, serde_json::to_string(&e)) {
+            let _ = writeln!(f, "{text}");
+        }
+        let _ = self.events.send(e);
+    }
+
+    /// A line said once per run (the same notice from each tool).
+    fn once(&mut self, message: String) {
+        if self.said.insert(message.clone()) {
+            self.line(message);
+        }
+    }
+
+    fn open(store: &Store, id: &str, events: tokio::sync::broadcast::Sender<api::Event>) -> Self {
+        let file = store.stack_dir(id).ok().and_then(|d| {
+            std::fs::OpenOptions::new().create(true).append(true).open(d.join("log.jsonl")).ok()
+        });
+        Self { file, events, t0: now(), said: Default::default() }
+    }
 }
 
 /// Marks the project as running RC Astro's tools (refused while it is busy or has no stack).
@@ -114,7 +151,11 @@ fn describe(cli: &FsPath, refresh: bool) -> Result<(u64, RcAstroInfo)> {
 }
 
 /// Records the end of a run: the tools now applied (empty: the stack as made) or the error.
-fn finish(store: &Store, id: &str, res: Result<Vec<RcAstroStep>>) {
+fn finish(store: &Store, id: &str, res: Result<Vec<RcAstroStep>>, log: &mut RunLog) {
+    match &res {
+        Ok(_) => log.line(format_args!("done in {:.0} s", log.elapsed())),
+        Err(e) => log.line(format_args!("failed after {:.0} s: {e:#}", log.elapsed())),
+    }
     let r = store.update(id, |p| {
         let st = &mut p.rc_astro;
         st.running = false;
@@ -287,8 +328,20 @@ fn process(
     cli: &FsPath,
     schema: u64,
     steps: &[(RcAstroProduct, RcAstroStep, Vec<String>)],
+    log: &mut RunLog,
 ) -> Result<()> {
     let stack = store.stack_dir(id)?;
+    let what: Vec<String> = steps
+        .iter()
+        .map(|(p, _, o)| {
+            if o.is_empty() {
+                p.display_name.clone()
+            } else {
+                format!("{} ({})", p.display_name, o.join(" "))
+            }
+        })
+        .collect();
+    log.line(format_args!("running {}", what.join(", then ")));
     let dir = stack.join("rc-astro");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir)?;
@@ -306,9 +359,11 @@ fn process(
         for (i, (p, _, opts)) in steps.iter().enumerate() {
             let out = dir.join(format!("{}.tif", p.key));
             let stage = p.display_name.clone();
-            tool(cli, schema, &p.key, &p.display_name, &current, &out, opts, &mut |f| {
+            let t = log.elapsed();
+            tool(cli, schema, &p.key, &p.display_name, &current, &out, opts, log, &mut |f| {
                 progress(store, id, &stage, (i as f32 + f) / n)
             })?;
+            log.line(format_args!("{} done in {:.0} s", p.display_name, log.elapsed() - t));
             if p.key == "sxt" {
                 stars = Some(dir.join("sxt-stars.tif"));
             } else {
@@ -316,6 +371,7 @@ fn process(
             }
         }
         progress(store, id, "Updating the image", (n - 1.0) / n);
+        log.line("updating the image the edits work from");
         let result = if current == input {
             img
         } else {
@@ -377,7 +433,10 @@ fn query(cli: &FsPath, args: &[&str]) -> Result<Value> {
 async fn revert(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<StatusCode> {
     begin(&s.store, &id, "Going back to the stack as made")?;
     let store = s.store.clone();
+    let events = s.jobs.channel(&id);
     std::thread::spawn(move || {
+        let mut log = RunLog::open(&store, &id, events);
+        log.line("going back to the stack as made");
         let res = (|| -> Result<()> {
             let stack = store.stack_dir(&id)?;
             let img = imageio::load_image(&stack.join("stack.tif"), imageio::ReadAs::Profile)
@@ -386,7 +445,7 @@ async fn revert(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<
                 imageio::out::read_png_gray(&stack.join("stack-mask.png")).context("reading the matte")?;
             crate::adjust::rewrite_working(&stack, &img, &matte, None)
         })();
-        finish(&store, &id, res.map(|()| Vec::new()));
+        finish(&store, &id, res.map(|()| Vec::new()), &mut log);
     });
     Ok(StatusCode::ACCEPTED)
 }
@@ -413,9 +472,11 @@ async fn run(
     let steps = plan(&info, &run).map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
     begin(&s.store, &id, "Starting")?;
     let store = s.store.clone();
+    let events = s.jobs.channel(&id);
     std::thread::spawn(move || {
-        let res = process(&store, &id, &cli, schema, &steps);
-        finish(&store, &id, res.map(|()| steps.into_iter().map(|(_, s, _)| s).collect()));
+        let mut log = RunLog::open(&store, &id, events);
+        let res = process(&store, &id, &cli, schema, &steps, &mut log);
+        finish(&store, &id, res.map(|()| steps.into_iter().map(|(_, s, _)| s).collect()), &mut log);
     });
     Ok(StatusCode::ACCEPTED)
 }
@@ -430,6 +491,7 @@ fn tool(
     input: &FsPath,
     output: &FsPath,
     opts: &[String],
+    log: &mut RunLog,
     on_progress: &mut dyn FnMut(f32),
 ) -> Result<()> {
     let mut cmd = Command::new(cli);
@@ -452,6 +514,8 @@ fn tool(
     });
     let mut error = None;
     let mut last = -1.0f32;
+    let mut quarter = 0;
+    let mut version = String::new();
     for line in BufReader::new(child.stdout.take().context("the tool's output")?).lines() {
         let Ok(v) = serde_json::from_str::<Value>(&line?) else { continue };
         match v["event"].as_str() {
@@ -462,8 +526,40 @@ fn tool(
                     last = f;
                     on_progress(f);
                 }
+                // the log every quarter
+                let q = (f * 4.0).floor() as i32;
+                if (1..4).contains(&q) && q > quarter {
+                    quarter = q;
+                    log.line(format_args!("{name} {} %", q * 25));
+                }
             }
-            Some("error") => error = v["message"].as_str().map(str::to_string),
+            Some("error") => {
+                error = v["message"].as_str().map(str::to_string);
+                log.line(format_args!("{name}: {}", error.as_deref().unwrap_or("error")));
+            }
+            Some("warning") => {
+                log.line(format_args!("{name}: {}", v["message"].as_str().unwrap_or("warning")))
+            }
+            Some("info") => match v["topic"].as_str() {
+                Some("version") => version = v["cliVersion"].as_str().unwrap_or_default().to_string(),
+                Some("device") => log.line(format_args!(
+                    "{name} on the {} ({}), rc-astro {version}",
+                    v["device"].as_str().unwrap_or("?").to_uppercase(),
+                    v["provider"].as_str().unwrap_or("?")
+                )),
+                Some("modelDownload") if v["status"].as_str() == Some("downloading") => log.line(
+                    format_args!("{name}: downloading its model {}", v["file"].as_str().unwrap_or_default()),
+                ),
+                Some("license") => {
+                    log.line(format_args!("{name}: {}", v["message"].as_str().unwrap_or_default()))
+                }
+                Some("update") => log.once(format!(
+                    "rc-astro {} is available ({})",
+                    v["new"].as_str().unwrap_or("?"),
+                    v["instruction"].as_str().unwrap_or("rc-astro update --install")
+                )),
+                _ => {}
+            },
             _ => {}
         }
     }

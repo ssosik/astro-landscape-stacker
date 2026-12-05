@@ -247,7 +247,9 @@ pub fn ProjectPage() -> impl IntoView {
         finished
     });
     Effect::new(move |_| {
-        if project.with(|p| p.as_ref().is_some_and(|p| p.busy())) {
+        // a stack queued or running (not RC Astro's tools, which are busy too but have their
+        // own section)
+        if project.with(|p| p.as_ref().and_then(|p| p.job.as_ref()).is_some_and(|j| j.state.active())) {
             // the Stack section is inside Frames
             frames_open.set(true);
             stack_open.set(true);

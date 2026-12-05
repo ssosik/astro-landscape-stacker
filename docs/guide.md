@@ -122,7 +122,10 @@ layer it gives Trees a layer with the Sky layer's settings (see the
 [worked example](#suggested-edits-a-worked-example)). Undo on Ground puts the trees back.
 
 Detected regions are detected again after every new stack. Each region's row has **Show**,
-its colour, its mask as a PNG, and **Remove**; "✎ N edits" marks hand edits. **Show all**
+its colour, its mask as a PNG, **Duplicate** and **Remove**; "✎ N edits" marks hand edits.
+**Duplicate** makes "⟨name⟩ copy": the same mask and edits, with a copy of its adjustment layer,
+as a region of its own (a new stack doesn't detect it again), to edit a variant without losing
+the original, or to split a region (duplicate, then subtract). **Show all**
 toggles every region; **Download all masks** gets a ZIP. How regions are drawn over the image
 is chosen at the top of the Regions section: **Show: Tint**, **Outline**, **Solo** (only the
 selected region, the rest darkened) or **Hidden**. The selected region is drawn strongest, the
@@ -254,6 +257,9 @@ edges and the export. Your regions and adjustments stay as they are. The stack i
 **Use the stack as made** goes back to it, and **Run again** runs with new settings (always from
 the original stack, never on top of the last run). A new stack starts without them. The
 settings are the tools' own; double-click a slider to reset it to the tool's default.
+
+Each run is written to the stack's **Log** (Frames → Stack → Log): the tools and their
+settings, GPU or CPU, progress, warnings and how long each took.
 
 A server (the Docker image) doesn't offer them: RC Astro's licence is for your own use, not for
 processing images for others. On a computer you alone use, a server started with
