@@ -8,20 +8,21 @@ export, then suggests edits to start from.
 ## Contents
 
 1. [Before you shoot](#before-you-shoot)
-2. [Create a project and add frames](#create-a-project-and-add-frames)
-3. [Stack](#stack)
-4. [Look at the result](#look-at-the-result)
-5. [Regions](#regions)
-6. [Adjustment layers](#adjustment-layers)
-7. [The stretch and sky colour](#the-stretch-and-sky-colour)
-8. [Stars](#stars)
-9. [RC Astro tools](#rc-astro-tools)
-10. [Straighten and crop](#straighten-and-crop)
-11. [Export](#export)
-12. [Cheatsheet: recipes by goal](#cheatsheet-recipes-by-goal)
-13. [Suggested edits: a worked example](#suggested-edits-a-worked-example)
-14. [Example: matching a DxO PhotoLab edit](#example-matching-a-dxo-photolab-edit)
-15. [Troubleshooting](#troubleshooting)
+2. [Preparing frames in DxO PhotoLab](#preparing-frames-in-dxo-photolab)
+3. [Create a project and add frames](#create-a-project-and-add-frames)
+4. [Stack](#stack)
+5. [Look at the result](#look-at-the-result)
+6. [Regions](#regions)
+7. [Adjustment layers](#adjustment-layers)
+8. [The stretch and sky colour](#the-stretch-and-sky-colour)
+9. [Stars](#stars)
+10. [RC Astro tools](#rc-astro-tools)
+11. [Straighten and crop](#straighten-and-crop)
+12. [Export](#export)
+13. [Cheatsheet: recipes by goal](#cheatsheet-recipes-by-goal)
+14. [Suggested edits: a worked example](#suggested-edits-a-worked-example)
+15. [Example: matching a DxO PhotoLab edit](#example-matching-a-dxo-photolab-edit)
+16. [Troubleshooting](#troubleshooting)
 
 ## Before you shoot
 
@@ -36,6 +37,51 @@ export, then suggests edits to start from.
 - **Lights:** frames with a headlamp or a car on the foreground are fine; the stacker leaves
   them out of the ground (they still count for the sky).
 - File names may use letters, digits, `.`, `_` and `-` only.
+
+## Preparing frames in DxO PhotoLab
+
+The app can't develop camera raws yet, so each frame goes through a raw developer first. DxO
+PhotoLab's DNG export is the best route today: its DeepPRIME denoise on every frame, before
+stacking, adds to what stacking does (8 frames alone cut noise by about 2.8×), and its lens
+corrections keep the frames aligning well. What matters is to correct the frames, not to
+**edit** them: the look comes later, in this app, on the stack.
+
+**Turn on** (every frame of the batch, the same settings):
+
+- **Denoising: DeepPRIME** (XD or XD2s for the cleanest frames; plain DeepPRIME is faster).
+- **Optical corrections: Distortion** (keeps stars and ground aligning across the frame),
+  **Vignetting** and **Chromatic aberration** (the coloured fringes on bright stars).
+
+**Turn off:**
+
+- **Lens sharpness** (Optical corrections) and any **Unsharp mask**. Sharpening each frame
+  leaves a dark ring around every bright star (the sharpening's undershoot). It is hidden
+  under the star at first, then shows as a dark, often greenish ring once **Reduce** shrinks
+  the star, and nothing later removes it. Sharpen the stack instead (BlurXTerminator, or
+  **Sharpen** in a layer).
+- **Everything that edits the look:** exposure, white balance changes, contrast, Smart
+  Lighting, ClearView, colour rendering styles, presets, crop and horizon. They differ from
+  frame to frame or fight the stacker; leave the frames as shot. (Keeping the camera's
+  white balance is fine; set the colour in this app.)
+
+**Export:**
+
+1. Select all the frames of the batch, apply the settings above to all of them (copy and
+   paste the corrections from the first).
+2. **Export to disk** as **DNG — Denoising and optical corrections only** (the "linear DNG"
+   option), to one folder per batch.
+3. In this app, add that folder (**Use a folder in place…** in the Mac app, or upload the
+   files), then **Stack**.
+
+**Exporting again** (to change a setting, e.g. sharpening left on by mistake):
+
+1. Export the frames again from DxO **to the same folder with the same names** (replace the
+   old files).
+2. Under **Frames**, click **Refresh**: it lists them as "changed since the last stack"
+   (for an upload project, add the new files instead).
+3. **Restack** (in the bar at the top). Your regions (with your hand edits replayed),
+   adjustments and star settings stay.
+4. If you used RC Astro's tools, run them again: a new stack starts them over.
 
 ## Create a project and add frames
 
@@ -462,6 +508,14 @@ darkest corner under the big tree (up to ~20% darker here).
 - **Water region takes in dark bushes, or misses some water:** **Grow −** on the bushes or
   **Grow +** on the missed water; **Paint −** (Snap to edges on) for small bits.
 - **Trails left in the sky:** lower **Rejection (σ)** to 2.5 and stack again.
+- **Dark (often greenish) rings around bright stars**, showing once **Reduce** shrinks them:
+  the frames were sharpened in the raw developer. Export them again with **Lens sharpness**
+  and any unsharp mask off, then Refresh and Restack (see
+  [Preparing frames in DxO PhotoLab](#preparing-frames-in-dxo-photolab)). Meanwhile, a
+  lower **Reduce** or **Brightness** closer to 0 hides them.
+- **A purple or blue glow around bright stars:** an optical halo (lens colour fringing),
+  left in the starless image even by StarXTerminator. **Chromatic aberration** correction in
+  DxO reduces it; a lower **Colour boost** in the stretch keeps it from being emphasised.
 - **The colour boost turns the sky too blue:** use **Boost about: Sky**.
 - **Preview and export differ slightly:** the preview is a reduced copy; noise reduction and
   sharpening show their true effect when zoomed in, where the viewer renders full-resolution
