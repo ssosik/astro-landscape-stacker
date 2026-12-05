@@ -1121,29 +1121,15 @@ Desktop (8.3 GB VM, Linux), batch03b:
   settings without opening the Frames menu. To note in the UI: a new stack starts RC Astro's
   tools over (they ran on the old stack), re-detects the automatic regions and replays hand
   edits on them, and keeps the adjustments.
-- **Clean up what development left behind** (user, 2026-12-05). Found on 2026-12-05:
-  - Session scratch (`/private/tmp/claude-501/…/scratchpad`, 6 GB: the DxO match files, edge
-    and foliage experiments, the test server's data `uidata`, RC Astro test crops): temporary,
-    cleared on reboot; delete once nothing in it is needed (the DxO comparison scripts in
-    `wscripts` were one-off and are not in the repository).
-  - The test server (`target/release/astro-server` on 127.0.0.1:18090, its pid in the scratch
-    folder's `uiserver.pid`): stop it at the end of the work.
-  - The old Mac app's leftovers, now that the renamed app moved the projects (only
-    `~/Library/Application Support/app.astrolandscapestacker.desktop`, 2.2 GB, remains):
-    `~/Library/WebKit/app.astrostacker.desktop` (1.4 MB) and
-    `~/Library/Caches/app.astrostacker.desktop` (74 MB), safe to delete.
-  - Build outputs (regenerable): `target/` 38 GB, `crates/ui/target/` 10 GB,
-    `crates/desktop/target/` 7.2 GB (`cargo clean` in each when space is needed); in
-    `crates/desktop/target/release/bundle/macos/` a stale `rw.53483.astro-stacker_….dmg` from
-    a failed dmg build. The installed app is `/Applications/astro-landscape-stacker.app`.
-  - `crates/desktop/gen/` (Tauri's generated schemas, ignored) and `.DS_Store` files (ignored).
-  - Test data `testdata/` (5 GB, ignored: batch03b, 06a, 14a, 15a, ci, ci-release): keep what
-    the tests and the guide's examples need (`ci` for CI), drop the rest.
-  - `~/.cache/uv` (9.8 GB; uv's package cache, numpy/tifffile/pillow for the analysis scripts
-    among it): `uv cache prune` or `uv cache clean`; shared with other projects, so the user's
-    call.
-  - Not ours to touch: RC Astro's own cache (`~/Library/Caches/rc-astro`), GraXpert, Siril.
-
+- **Clean up what development left behind** (user, 2026-12-05): **done** (2026-12-05, with the
+  user's go-ahead): the test server on :18090 stopped; the session scratch (8 GB) removed except
+  the star and ring measuring scripts; the old Mac app's leftovers
+  (`~/Library/Caches|WebKit/app.astrostacker.desktop`, its Preferences plist) removed; the stale
+  `rw.53483.astro-stacker_….dmg` removed; `cargo clean` in `target/`, `crates/ui/target/` and
+  `crates/desktop/target/` (57 GB; the app rebuilt after). Left for the user: `testdata/` (5 GB,
+  ignored: `ci` is the CI's; batch03b, 06a, 14a, 15a and ci-release are test material) and
+  `~/.cache/uv` (shared with other projects: `uv cache prune`). Not ours to touch: RC Astro's
+  own cache, GraXpert, Siril.
 - ~~**Star size with StarXTerminator**~~ Done (2026-12-05): once StarXTerminator has run, "StarXTerminator's stars" Reduce and Brightness sliders in the RC Astro section, the same settings as Adjustments → Stars (the star settings now live on the project page, shared by both panels); moving them turns on Separate stars. Original note (user, 2026-12-05: "a slider for star size / reduction
   rate?"). StarXTerminator has no such setting (its options: write the stars image, unscreen,
   tile overlap; the app fixes the first two). Star size comes from elsewhere: BlurXTerminator's
