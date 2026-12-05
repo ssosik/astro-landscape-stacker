@@ -77,6 +77,9 @@ pub struct Look<'a> {
     /// The star layer (interleaved linear RGB, aligned with the pixels) and the star settings;
     /// used when `separate` is set.
     pub stars: Option<(&'a [f32], Stars)>,
+    /// The fully reduced star layer (`stars::reduced_layer`), aligned the same way; without it
+    /// Reduce falls back to the halo fade.
+    pub stars_reduced: Option<&'a [f32]>,
     /// The block's neighbourhood fields (`block_fields`), when a layer has detail settings.
     pub fields: Option<&'a Fields>,
 }
@@ -334,7 +337,11 @@ pub fn render(look: &Look, rgb: &[f32], start: usize, grid: &Grid, out: &mut [f3
         // the stars from the stretch's colour boost
         let mut sky = 1.0;
         if let (Some(s), Some((_, cfg))) = (star, stars) {
-            let s = cfg.process(s);
+            let e = look
+                .stars_reduced
+                .filter(|e| e.len() > k * 3 + 2)
+                .map(|e| std::array::from_fn(|ch| e[k * 3 + ch].max(0.0) * inv_top));
+            let s = cfg.process(s, e);
             c = match cfg.view {
                 StarView::All => {
                     let (ls, lc) = (luma(s).max(0.0), luma(c).max(0.0));
@@ -377,7 +384,14 @@ mod tests {
         let px = [0.05f32; 9];
         let mut out = [0f32; 9];
         render(
-            &Look { stretch: ST, tone: Tone::default(), layers: &l, stars: None, fields: None },
+            &Look {
+                stretch: ST,
+                tone: Tone::default(),
+                layers: &l,
+                stars: None,
+                stars_reduced: None,
+                fields: None,
+            },
             &px,
             0,
             &Grid::image(3, 1, 0),
@@ -404,7 +418,14 @@ mod tests {
         let px = [0.002f32, 0.002, 0.002, 0.006, 0.006, 0.006, 0.012, 0.012, 0.012, 0.05, 0.05, 0.05];
         let draw = |layers: &[Layer]| {
             let mut out = [0f32; 12];
-            let look = Look { stretch: ST, tone: Tone::default(), layers, stars: None, fields: None };
+            let look = Look {
+                stretch: ST,
+                tone: Tone::default(),
+                layers,
+                stars: None,
+                stars_reduced: None,
+                fields: None,
+            };
             render(&look, &px, 0, &Grid::image(4, 1, 0), &mut out);
             [out[0], out[3], out[6], out[9]]
         };
@@ -459,7 +480,14 @@ mod tests {
         let px = [0.05f32; 9];
         let mut out = [0f32; 9];
         render(
-            &Look { stretch: ST, tone: Tone::default(), layers: &l, stars: None, fields: None },
+            &Look {
+                stretch: ST,
+                tone: Tone::default(),
+                layers: &l,
+                stars: None,
+                stars_reduced: None,
+                fields: None,
+            },
             &px,
             0,
             &Grid::image(3, 1, 0),
@@ -471,7 +499,14 @@ mod tests {
         // `start` offsets into the mask
         let mut o1 = [0f32; 3];
         render(
-            &Look { stretch: ST, tone: Tone::default(), layers: &l, stars: None, fields: None },
+            &Look {
+                stretch: ST,
+                tone: Tone::default(),
+                layers: &l,
+                stars: None,
+                stars_reduced: None,
+                fields: None,
+            },
             &px[..3],
             2,
             &Grid::image(3, 1, 0),
@@ -493,7 +528,14 @@ mod tests {
     fn one(px: [f32; 3], layers: &[Layer]) -> [f32; 3] {
         let mut out = [0f32; 3];
         render(
-            &Look { stretch: ST, tone: Tone::default(), layers, stars: None, fields: None },
+            &Look {
+                stretch: ST,
+                tone: Tone::default(),
+                layers,
+                stars: None,
+                stars_reduced: None,
+                fields: None,
+            },
             &px,
             0,
             &Grid::image(3, 1, 0),
@@ -516,6 +558,7 @@ mod tests {
                 tone: Tone::default(),
                 layers,
                 stars: Some((&star, stars)),
+                stars_reduced: None,
                 fields: None,
             };
             render(&look, &px, 0, &Grid::image(3, 1, 0), &mut out);

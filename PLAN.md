@@ -1073,7 +1073,17 @@ Desktop (8.3 GB VM, Linux), batch03b:
     `stack/log.jsonl`, or its own `rc-astro.log` the UI shows in the same expander) — without
     opening the menu by itself; the RC Astro section's status line stays as it is.
 
-- **Star reduction weaker in exports than on screen** (user, 2026-12-04). Likely cause (to
+- ~~**Star reduction weaker in exports than on screen**~~ Done (2026-12-05). Confirmed on
+  batch03b: at Reduce 1 the preview kept 42 % of the starlight and the export 50 %; seen at the
+  preview's scale the export's stars covered 1.6× the preview's area; and bright stars barely
+  shrank at all (the curve only fades pixels below about 5 % of white). Now: a fully reduced
+  layer `stack/stars-reduced.f16` (+ proxy, made from it reduced in size), made once per star
+  layer (`adjust::stars::reduced_layer`: each star narrowed keeping its peak, `(y / peak)^3`
+  with the peak within `peak_radius` (4 px at 7000 wide), then the halo fade squared); Reduce
+  blends towards it, eased (`w = 1 − (1 − r)²`). The blend is linear, so the preview and the
+  export agree (total starlight equal to 4 decimals). Erosion was tried first: too strong (stars
+  gone, the starless image's flaws showing as dark rings). Export at 100 %: star pixels 1.03 %
+  → 0.69 % at Reduce 1, bright stars visibly smaller. Original note: Likely cause (to
   confirm): **Reduce** isn't a shrink but a curve on each star-layer pixel
   (`adjust::Stars::process`: `x · (x / (x + 0.05))^(4 · reduce)`, normalised linear), which
   fades faint pixels (halos) far more than bright ones (cores). That depends on resolution: the

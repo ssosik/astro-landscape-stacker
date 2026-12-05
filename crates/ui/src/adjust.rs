@@ -66,6 +66,9 @@ pub fn AdjustPanel(
     let saved_stars = RwSignal::new(true);
     // the star layer at the proxy's size, fetched when separation is first on
     let star_proxy = StoredValue::new_local(None::<Vec<f32>>);
+    // the fully reduced star layer at the same size (Reduce blends towards it), once Reduce is used
+    let reduced_proxy = StoredValue::new_local(None::<Vec<f32>>);
+    let reduced_loading = RwSignal::new(false);
     // the preview's neighbourhood fields (for detail settings), keyed by star separation
     let fields = StoredValue::new_local(None::<(bool, adjust::Fields)>);
     // the full image's width (the fields' radii are in its pixels)
@@ -194,14 +197,17 @@ pub fn AdjustPanel(
                         }
                     }
                     fields.with_value(|f| {
-                        let look = adjust::Look {
-                            stretch: px.info.stretch,
-                            tone: unboosted(tone.get_untracked()),
-                            layers: &parts,
-                            stars: star_layer.map(|s| (s, st)),
-                            fields: f.as_ref().map(|(_, f)| f).filter(|_| adjust::needs_fields(&parts)),
-                        };
-                        adjust::render(&look, &px.rgb, 0, &adjust::Grid::image(w, h, 0), &mut out);
+                        reduced_proxy.with_value(|rp| {
+                            let look = adjust::Look {
+                                stretch: px.info.stretch,
+                                tone: unboosted(tone.get_untracked()),
+                                layers: &parts,
+                                stars: star_layer.map(|s| (s, st)),
+                                stars_reduced: rp.as_deref().filter(|r| r.len() == w * h * 3),
+                                fields: f.as_ref().map(|(_, f)| f).filter(|_| adjust::needs_fields(&parts)),
+                            };
+                            adjust::render(&look, &px.rgb, 0, &adjust::Grid::image(w, h, 0), &mut out);
+                        });
                     });
                 });
                 Some((w, h, out))
@@ -357,6 +363,40 @@ pub fn AdjustPanel(
                     }
                 }
                 star_loading.try_set(false);
+            });
+        });
+    }
+    // the fully reduced star layer, the first time Reduce is used
+    {
+        let pid = pid.clone();
+        Effect::new(move |_| {
+            if !stars.with(|s| s.separate && s.reduce > 0.0)
+                || reduced_proxy.with_value(Option::is_some)
+                || reduced_loading.get_untracked()
+            {
+                return;
+            }
+            reduced_loading.set(true);
+            let url = format!("/api/projects/{pid}/stars-reduced-proxy");
+            spawn_local(async move {
+                match http::get_bytes(&url).await {
+                    Ok(b) if b.len() > 16 => {
+                        let v: Vec<f32> = b[16..]
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .map(|c| half::f16::from_le_bytes(*c).to_f32())
+                            .collect();
+                        if reduced_proxy.try_set_value(Some(v)).is_none() {
+                            loaded.try_update(|n| *n += 1);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        error.try_set(Some(e));
+                    }
+                }
+                reduced_loading.try_set(false);
             });
         });
     }

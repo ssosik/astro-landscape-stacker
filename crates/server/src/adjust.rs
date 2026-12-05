@@ -225,8 +225,23 @@ fn ensure_refined(stack: &FsPath, rd: &FsPath) -> Result<std::path::PathBuf> {
 
 /// The star layer of a stack, written from `stack.tif` and its matte if the stack predates it.
 pub fn ensure_stars(stack: &FsPath) -> Result<std::path::PathBuf> {
+    // the reduced layer needs the proxy's stretch: made first, outside the lock
+    ensure_proxy(stack)?;
     let _g = GENERATE.lock().unwrap_or_else(|e| e.into_inner());
     let path = stack.join("stars.f16");
+    if path.is_file() && stack.join("stars-proxy.f16").is_file() && !stack.join("stars-reduced.f16").is_file()
+    {
+        // a stack from before the reduced layer: made from its star layer
+        let (w, h) = linear_size(&path)?;
+        let (_, rgb) = read_linear_block(&path, 0, 0, w, h)?;
+        let mut stars = Image::new(w, h, 3);
+        for c in 0..3 {
+            for (i, v) in stars.plane_mut(c).iter_mut().enumerate() {
+                *v = rgb[i * 3 + c];
+            }
+        }
+        write_reduced(stack, &stars)?;
+    }
     if !path.is_file() || !stack.join("stars-proxy.f16").is_file() {
         let img = imageio::load_image(&stack.join("stack.tif"), imageio::ReadAs::Profile)
             .context("reading the stacked image")?;
@@ -580,15 +595,20 @@ fn read_proxy(stack: &FsPath) -> Result<(ProxyInfo, Vec<f32>)> {
     Ok((info, px.as_chunks::<2>().0.iter().map(|b| half::f16::from_le_bytes(*b).to_f32()).collect()))
 }
 
-/// The proxy's header (its stretch is the one every preview uses).
-fn read_proxy_info(stack: &FsPath) -> Result<ProxyInfo> {
+/// The header of a proxy file (without making it: for code holding `GENERATE`).
+fn read_proxy_header(path: &FsPath) -> Result<ProxyInfo> {
     use std::io::Read;
-    let mut f = std::fs::File::open(ensure_proxy(stack)?)?;
+    let mut f = std::fs::File::open(path)?;
     let mut n = [0u8; 4];
     f.read_exact(&mut n)?;
     let mut head = vec![0u8; u32::from_le_bytes(n) as usize];
     f.read_exact(&mut head)?;
     Ok(serde_json::from_slice(&head)?)
+}
+
+/// The proxy's header (its stretch is the one every preview uses).
+fn read_proxy_info(stack: &FsPath) -> Result<ProxyInfo> {
+    read_proxy_header(&ensure_proxy(stack)?)
 }
 
 /// A region's mask at the proxy size (raw bytes, row-major).
@@ -621,6 +641,8 @@ pub fn render_full(stack: &FsPath, regions: &FsPath, edits: &Edits) -> Result<(u
     let layers = edits.layers.as_slice();
     let linear = ensure_linear(stack)?;
     let stars = if edits.stars.separate { Some(ensure_stars(stack)?) } else { None };
+    let reduced_path =
+        stars.as_ref().filter(|_| edits.stars.reduce > 0.0).map(|p| p.with_file_name("stars-reduced.f16"));
     let (w, h) = linear_size(&linear)?;
     let stretch = read_proxy_info(stack)?.stretch;
     let masks: Vec<Option<std::path::PathBuf>> = layers
@@ -649,6 +671,8 @@ pub fn render_full(stack: &FsPath, regions: &FsPath, edits: &Edits) -> Result<(u
             .map(|(l, m)| adjust::Layer { params: l.params, mask: m.as_deref(), tone: l.tone })
             .collect();
         let star = stars.as_ref().map(|p| read_linear_block(p, 0, py0, w, py1)).transpose()?.map(|b| b.1);
+        let reduced =
+            reduced_path.as_ref().map(|p| read_linear_block(p, 0, py0, w, py1)).transpose()?.map(|b| b.1);
         let fields = coarse.as_ref().map(|c| {
             let sep = star.as_deref().filter(|_| edits.stars.separate);
             adjust::block_fields(&rgb, sep, &stretch, py1 - py0, 1.0, c, &adjust::Grid::image(w, h, py0))
@@ -658,6 +682,7 @@ pub fn render_full(stack: &FsPath, regions: &FsPath, edits: &Edits) -> Result<(u
             tone: edits.tone,
             layers: &parts,
             stars: star.as_deref().map(|s| (s, edits.stars)),
+            stars_reduced: reduced.as_deref(),
             fields: fields.as_ref(),
         };
         if pad == 0 {
@@ -712,6 +737,13 @@ fn render_tile(
     } else {
         None
     };
+    // the fully reduced layer, averaged the same way (the blend is linear, so this matches the
+    // export at any scale)
+    let reduced_src = if edits.stars.separate && edits.stars.reduce > 0.0 {
+        Some(read_linear_block(&ensure_stars(stack)?.with_file_name("stars-reduced.f16"), x0, y0, x1, y1)?.1)
+    } else {
+        None
+    };
     // area-average the block down to the tile: each level pixel averages the full-resolution
     // pixels it covers (block-local ranges)
     let range = |lo: usize, i: usize, map: &dyn Fn(usize) -> usize, origin: usize, len: usize| {
@@ -721,6 +753,7 @@ fn render_tile(
     };
     let mut rgb = vec![0f32; tw * th * 3];
     let mut star_rgb = star_src.as_ref().map(|_| vec![0f32; tw * th * 3]);
+    let mut reduced_rgb = reduced_src.as_ref().map(|_| vec![0f32; tw * th * 3]);
     let mut boxes = Vec::with_capacity(tw * th);
     for ty in 0..th {
         let (ya, yb) = range(ly0, ty, &sy, y0, sh);
@@ -752,6 +785,20 @@ fn render_tile(
                 }
                 for k in 0..3 {
                     sr[o + k] = acc[k] / n;
+                }
+            }
+            if let (Some(es), Some(er)) = (&reduced_src, &mut reduced_rgb) {
+                let mut acc = [0f32; 3];
+                for y in ya..yb {
+                    for x in xa..xb {
+                        let i = (y * sw + x) * 3;
+                        for k in 0..3 {
+                            acc[k] += es[i + k];
+                        }
+                    }
+                }
+                for k in 0..3 {
+                    er[o + k] = acc[k] / n;
                 }
             }
             boxes.push((xa, xb, ya, yb));
@@ -808,6 +855,7 @@ fn render_tile(
         tone: edits.tone,
         layers: &parts,
         stars: star_rgb.as_deref().map(|s| (s, edits.stars)),
+        stars_reduced: reduced_rgb.as_deref(),
         fields: fields.as_ref(),
     };
     adjust::render(&look, &rgb, 0, &grid, &mut out);
@@ -861,6 +909,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/projects/{id}/framing", put(put_framing))
         .route("/api/projects/{id}/stars", put(put_stars))
         .route("/api/projects/{id}/stars-proxy", get(stars_proxy))
+        .route("/api/projects/{id}/stars-reduced-proxy", get(stars_reduced_proxy))
         .route("/api/projects/{id}/proxy", get(proxy))
         .route("/api/projects/{id}/regions/{rid}/proxy", get(region_proxy))
 }
@@ -870,7 +919,6 @@ fn stack_profile(stack: &FsPath) -> Result<Option<Vec<u8>>> {
     imageio::tiff::read_icc(&stack.join("stack.tif"))
 }
 
-/// The star layer at the proxy's size (`ALF1` f16 rows), for the browser's preview.
 async fn stars_proxy(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
     let p = s.store.get(&id).map_err(not_found)?;
     if !p.job.as_ref().is_some_and(|j| j.state == api::JobState::Done) {
@@ -879,6 +927,25 @@ async fn stars_proxy(State(s): State<AppState>, Path(id): Path<String>) -> ApiRe
     let stack = s.store.stack_dir(&id).map_err(internal)?;
     let path = tokio::task::spawn_blocking(move || {
         ensure_stars(&stack).map(|p| p.with_file_name("stars-proxy.f16"))
+    })
+    .await
+    .map_err(internal)?
+    .map_err(internal)?;
+    let bytes = tokio::fs::read(path).await.map_err(internal)?;
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream"), (header::CACHE_CONTROL, "no-cache")], bytes)
+        .into_response())
+}
+
+/// The star layer at the proxy's size (`ALF1` f16 rows), for the browser's preview.
+/// The fully reduced star layer at the proxy's size (the preview's Reduce).
+async fn stars_reduced_proxy(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
+    let p = s.store.get(&id).map_err(not_found)?;
+    if !p.job.as_ref().is_some_and(|j| j.state == api::JobState::Done) {
+        return Err(conflict("no finished stack"));
+    }
+    let stack = s.store.stack_dir(&id).map_err(internal)?;
+    let path = tokio::task::spawn_blocking(move || {
+        ensure_stars(&stack).map(|p| p.with_file_name("stars-reduced-proxy.f16"))
     })
     .await
     .map_err(internal)?
@@ -968,7 +1035,33 @@ pub fn write_proxy(stack: &FsPath, img: &Image, stretch: &imageio::out::Stretch)
     Ok(())
 }
 
+/// `stack/stars-reduced.f16` and its proxy: the star layer fully reduced (`adjust::stars::
+/// reduced_layer`, Reduce 1), made at full size; the proxy is that, reduced in size, so the
+/// preview's Reduce matches the export's.
+fn write_reduced(stack: &FsPath, stars: &Image) -> Result<()> {
+    let (w, h) = (stars.width, stars.height);
+    // the proxy is written before the star layer (and this runs under GENERATE: no ensure_proxy)
+    let top = read_proxy_header(&stack.join("proxy.bin"))
+        .map(|i| i.stretch.top)
+        .context("the stretch, for the star layer")?;
+    let planes = [stars.plane(0), stars.plane(1), stars.plane(2)];
+    let e = adjust::stars::reduced_layer(planes, w, h, top, adjust::stars::peak_radius(w));
+    let mut full = Image::new(w, h, 3);
+    for (c, p) in e.iter().enumerate() {
+        full.plane_mut(c).copy_from_slice(p);
+    }
+    let (pw, ph) = proxy_size(w, h);
+    let mut small = Image::new(pw, ph, 3);
+    for c in 0..3 {
+        let p = engine::resize::area_by(w, h, pw, ph, |i| full.plane(c)[i]);
+        small.plane_mut(c).copy_from_slice(&p.data);
+    }
+    write_f16(&stack.join("stars-reduced-proxy.f16"), &small)?;
+    write_f16(&stack.join("stars-reduced.f16"), &full)
+}
+
 fn write_star_layer(stack: &FsPath, stars: &Image) -> Result<()> {
+    write_reduced(stack, stars)?;
     let (w, h) = (stars.width, stars.height);
     let (pw, ph) = proxy_size(w, h);
     let mut small = Image::new(pw, ph, 3);

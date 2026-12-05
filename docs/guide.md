@@ -230,7 +230,9 @@ A layer can have its **Own stretch**, which replaces the global one inside its r
 In the **Stars** tab, **Separate stars** takes the stars out before the layers and adds them back
 after, so sky edits (background removal, colour, stretch) leave them alone. Then:
 
-- **Reduce** shrinks the stars: their dim halos fade much more than their cores.
+- **Reduce** shrinks the stars: each star gets narrower (its peak kept, so bright and faint stars
+  shrink alike) and its halo fades; 1 is about half the width. Faint stars stay as pinpoints.
+  What you see on screen is what the export gets.
 - **Brightness** in stops, **Colour** for their saturation.
 - **Show:** **Both**, **Starless** or **Stars only**, to check the split.
 
