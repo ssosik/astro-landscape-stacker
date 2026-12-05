@@ -1155,6 +1155,18 @@ Desktop (8.3 GB VM, Linux), batch03b:
   Reduce's strength in exports first (the item above: a real, scale-aware shrink), so the
   slider means the same on screen and in the export.
 
+- **Cancel a stack** (user, 2026-12-05): a **Cancel** button beside the running stack (in
+  Frames → Stack, and in the header while it runs), also for a queued one. Today there is no
+  way to stop a job: the worker runs `engine::pipeline::run` in `spawn_blocking`
+  (`server/src/jobs.rs`) to the end. Approach: a per-project cancel flag (an `AtomicBool` the
+  `Jobs` registry holds); `POST /api/projects/{id}/stack/cancel` sets it, or drops a queued
+  job; the pipeline checks it at its stage boundaries and in its per-frame loops through the
+  log callback or a new `should_stop` callback, returning a "cancelled" error; the job ends
+  as a new `JobState::Cancelled` (or Failed with "cancelled"). What it leaves: the stack
+  folder was cleared at the start, so a cancelled restack loses the previous result; to keep
+  it, stack into a temporary folder and swap it in only on success (also protects against a
+  failed restack). Same for RC Astro runs: cancel by killing the `rc-astro` child process.
+
 ## Risks and open questions
 
 - ~~**Fixed port; no Advanced checkbox**~~ Done (user, 2026-12-04): the Mac app's server is on
